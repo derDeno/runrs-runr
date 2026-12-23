@@ -14,7 +14,7 @@ The [controller Compose file](compose.controller.yaml) and [client-image Compose
 
 ## Identify deployed versions
 
-Published binaries, OCI labels, and the release title include the version and source revision. `dev` uses the last stable version, or the [VERSION file](VERSION) as its starting value, and adds a commit identifier such as `0.1.0-dev+g123456789abc`. The corresponding GHCR tag is `0.1.0-dev-g123456789abc`. Set `RUNRS_RUNR_TAG` to a build-specific image tag to run the matching release and use the same reference in the Linux agent profile settings.
+Published binaries and OCI labels record the version and source revision. Both branches read the version from [VERSION](VERSION). A `dev` build displays a version such as `0.1.0-dev+g123456789abc` and publishes `:0.1.0-dev-g123456789abc` alongside `:dev`. The equivalent stable release uses `0.1.0` as its version and keeps the commit separately in build metadata. Set `RUNRS_RUNR_TAG` to the desired image tag and use the same image reference in the Linux agent profile settings.
 
 Open **Administration → Hosts** for each connected agent's last reported build. Linux profiles show the locally available image, its image ID and build, and the GitHub Actions runner version installed in it. The macOS profile reports the runner version from its local template. Older agents and images can show unknown version fields until they are updated. The controller build is shown at the top of **Administration** and in the startup log. `hostctl -data=/state list` returns the host reports as JSON.
 
@@ -25,15 +25,9 @@ runrs-runr-agent --version
 
 ## Publish a stable release
 
-Once the changes are on `main`, open [Build and publish](https://github.com/derDeno/runrs-runr/actions/workflows/publish.yml), choose **Run workflow**, select branch `main`, and choose `patch`, `minor`, or `major`. The workflow increases the last stable `vX.Y.Z` release version. If there is no stable release yet, it starts from the value in [VERSION](VERSION).
+Set the upcoming version in [VERSION](VERSION) on `dev`. For example, from `0.1.0` choose `0.1.1` for a patch, `0.2.0` for a minor release, or `1.0.0` for a major release. Push to `dev` to build the prerelease with that version and its commit identifier.
 
-| Choice | Starting from `0.1.0` |
-| --- | --- |
-| `patch` | `0.1.1` |
-| `minor` | `0.2.0` |
-| `major` | `1.0.0` |
-
-A stable release tags the exact commit, for example `v0.1.1`. After the release is available, GHCR also gets `:0.1.1` and `:latest` alongside the build-specific tag. A manual `dev` build uses `none` in the same form. Pushes to `dev` publish prereleases and refresh `:dev` automatically.
+Merge the tested version into `main`. Open [Build and publish](https://github.com/derDeno/runrs-runr/actions/workflows/publish.yml), choose **Run workflow**, and select `main`. The workflow publishes the version already set on `dev`. For example, the development image tag `0.1.0-dev-g123456789abc` becomes `:0.1.0` on GHCR, the release uses `v0.1.0`, and `:latest` points at the stable image once the release is available.
 
 ## Native downloads
 

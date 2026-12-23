@@ -4,13 +4,6 @@ on:
   push:
     branches: [dev]
   workflow_dispatch:
-    inputs:
-      bump:
-        description: Version bump for main. Select none when building dev.
-        type: choice
-        required: true
-        default: none
-        options: [none, patch, minor, major]
 
 permissions:
   contents: read
@@ -32,7 +25,6 @@ jobs:
       build: ${{ steps.version.outputs.build }}
       image-tag: ${{ steps.version.outputs.image-tag }}
       release-tag: ${{ steps.version.outputs.release-tag }}
-      stable-version: ${{ steps.version.outputs.stable-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,8 +32,7 @@ jobs:
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_BUMP: ${{ inputs.bump }}
-        run: python3 .github/scripts/release_version.py resolve >> "$GITHUB_OUTPUT"
+        run: python3 .github/scripts/release_version.py >> "$GITHUB_OUTPUT"
 
   agent:
     name: Test and build native programs
@@ -157,76 +148,15 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  publish:
-    name: Publish branch tags to GHCR
-    needs: [version, agent, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.ref_name == 'main'
-        with:
-          persist-credentials: false
-      - id: stable
-        if: github.ref_name == 'main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STABLE_VERSION: ${{ needs.version.outputs.stable-version }}
-        run: python3 .github/scripts/release_version.py check "$STABLE_VERSION" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: steps.stable.outputs.already-published != 'true'
-        with:
-          pattern: digest-*
-          merge-multiple: true
-          path: digests
-      - name: Sign in to GHCR
-        if: steps.stable.outputs.already-published != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Publish and verify image manifests
-        if: steps.stable.outputs.already-published != 'true'
-        env:
-          IMAGE_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
-          VERSION_TAG: ${{ needs.version.outputs.image-tag }}
-          STABLE_VERSION: ${{ needs.version.outputs.stable-version }}
-        run: |
-          publish() {
-            local target="$1" image="ghcr.io/${GITHUB_REPOSITORY,,}$2"
-            shift 2
-            local arch digest
-            local -a sources=()
-            local -a tags=(--tag "$image:$VERSION_TAG")
-            if [[ -z "$STABLE_VERSION" ]]; then
-              tags+=(--tag "$image:$IMAGE_TAG")
-            fi
-            for arch in "$@"; do
-              digest=$(cat "digests/$target-$arch")
-              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-              sources+=("$image@$digest")
-            done
-            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
-            docker buildx imagetools inspect --raw "$image:$VERSION_TAG" | jq -e \
-              --arg expected "$*" \
-              '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ($expected | split(" ") | sort)'
-            docker buildx imagetools inspect "$image:$VERSION_TAG"
-          }
-          publish controller -controller amd64 arm64
-          publish linux-runner-base -linux amd64 arm64
-          publish general -general amd64 arm64
-          publish android -android amd64
-
   release:
     name: Publish native release
-    needs: [version, publish]
+    needs: [version, agent, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
-      packages: write
+    outputs:
+      published-now: ${{ steps.native-release.outputs.published-now }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,8 +165,7 @@ jobs:
         if: github.ref_name == 'main'
         env:
           GH_TOKEN: ${{ github.token }}
-          STABLE_VERSION: ${{ needs.version.outputs.stable-version }}
-        run: python3 .github/scripts/release_version.py check "$STABLE_VERSION"
+        run: python3 .github/scripts/release_version.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: native-release-input
@@ -283,28 +212,75 @@ jobs:
           gh release view "$tag" --json assets,isDraft,isPrerelease,url | jq -er \
             --argjson expected "$expected" --argjson prerelease "$prerelease" \
             'select(.isDraft == false and .isPrerelease == $prerelease and ([.assets[].name] | sort) == $expected) | .url'
-      - name: Promote the stable GHCR tags
-        if: github.ref_name == 'main'
+
+  publish:
+    name: Publish branch tags to GHCR
+    needs: [version, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - name: Sign in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish and verify image manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
           RELEASE_TAG: ${{ needs.version.outputs.release-tag }}
-          STABLE_VERSION: ${{ needs.version.outputs.stable-version }}
           VERSION_TAG: ${{ needs.version.outputs.image-tag }}
-          PUBLISHED_NOW: ${{ steps.native-release.outputs.published-now }}
+          PUBLISHED_NOW: ${{ needs.release.outputs.published-now }}
         run: |
-          latest_release="$RELEASE_TAG"
-          if [[ "$PUBLISHED_NOW" != true ]]; then
+          promote_alias=true
+          if [[ "$IMAGE_TAG" == latest && "$PUBLISHED_NOW" != true ]]; then
             latest_release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+            [[ "$latest_release" == "$RELEASE_TAG" ]] || promote_alias=false
           fi
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          for profile in controller linux general android; do
-            image="ghcr.io/${GITHUB_REPOSITORY,,}-$profile"
-            tags=(--tag "$image:$STABLE_VERSION")
-            if [[ "$latest_release" == "$RELEASE_TAG" ]]; then
-              tags+=(--tag "$image:latest")
+          verify_platforms() {
+            jq -e --arg expected "$*" \
+              '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ($expected | split(" ") | sort)'
+          }
+          publish() {
+            local target="$1" image="ghcr.io/${GITHUB_REPOSITORY,,}$2"
+            shift 2
+            local arch digest existing
+            local -a sources=() tags=(--tag "$image:$VERSION_TAG")
+            if [[ "$IMAGE_TAG" == latest ]]; then
+              if existing=$(docker buildx imagetools inspect --raw "$image:$VERSION_TAG" 2>&1); then
+                verify_platforms "$@" <<<"$existing"
+                if [[ "$promote_alias" == true ]]; then
+                  docker buildx imagetools create --tag "$image:latest" "$image:$VERSION_TAG"
+                fi
+                return
+              elif [[ "$existing" != *"not found"* ]]; then
+                printf '%s\n' "$existing" >&2
+                return 1
+              fi
             fi
-            docker buildx imagetools create "${tags[@]}" "$image:$VERSION_TAG"
-          done
+            if [[ "$promote_alias" == true ]]; then
+              tags+=(--tag "$image:$IMAGE_TAG")
+            fi
+            for arch in "$@"; do
+              digest=$(cat "digests/$target-$arch")
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              sources+=("$image@$digest")
+            done
+            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+            docker buildx imagetools inspect --raw "$image:$VERSION_TAG" | verify_platforms "$@"
+            docker buildx imagetools inspect "$image:$VERSION_TAG"
+          }
+          publish controller -controller amd64 arm64
+          publish linux-runner-base -linux amd64 arm64
+          publish general -general amd64 arm64
+          publish android -android amd64
 
   cleanup:
     name: Delete temporary workflow artifacts
