@@ -97,6 +97,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}$IMAGE_SUFFIX"
           docker buildx bake --file docker-bake.hcl --metadata-file image-metadata.json \
             --set "*.platform=linux/$ARCH" \
+            --set "$TARGET.tags=$image" \
             --set "$TARGET.labels.org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --set "$TARGET.labels.org.opencontainers.image.revision=$GITHUB_SHA" \
             --set "$TARGET.output=type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
