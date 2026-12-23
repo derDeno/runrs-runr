@@ -12,16 +12,16 @@ runrs-runr — A self-hosted controller for on-demand GitHub Actions runners acr
 
 The [controller Compose file](compose.controller.yaml) and [client-image Compose file](compose.clients.yaml) pull the `dev` tags by default. Set `RUNRS_RUNR_TAG=latest` to use the images built on `main`.
 
-## Native agent downloads
+## Native downloads
 
-| Agent | `dev` | `main` |
-| --- | --- | --- |
-| Linux (amd64, arm64) | [Build artifacts](https://github.com/derDeno/runrs-runr/actions/workflows/publish.yml?query=branch%3Adev) | [Build artifacts](https://github.com/derDeno/runrs-runr/actions/workflows/publish.yml?query=branch%3Amain) |
-| macOS (Apple silicon, arm64) | [macOS prereleases](https://github.com/derDeno/runrs-runr/releases?q=prerelease%3Atrue) | [Latest stable macOS download](https://github.com/derDeno/runrs-runr/releases/latest/download/runrs-runr-agent-darwin-arm64-latest.tar.gz) |
+Open the newest **runrs-runr (dev)** [prerelease](https://github.com/derDeno/runrs-runr/releases?q=prerelease%3Atrue) or the [latest stable release](https://github.com/derDeno/runrs-runr/releases/latest) and choose your download under **Assets**. The first stable release becomes available after publishing from `main`. Each release points to the exact commit used to build the programs.
 
-For Linux, open the latest successful run for your branch and download `runrs-runr-agent-dev` or `runrs-runr-agent-latest` under **Artifacts**. Extract the archive for your CPU architecture and follow the [Linux setup](#connect-a-native-linux-host).
-
-For macOS, each published agent release points to the exact commit used to build it. Open the newest **macOS agent (dev)** prerelease and download `runrs-runr-agent-darwin-arm64-dev.tar.gz` under **Assets**. The stable download becomes available after the first publish from `main`. Extract the archive and follow the [macOS setup](#connect-a-native-macos-host).
+| Download | Use |
+| --- | --- |
+| `runrs-runr-agent-linux-*.tar.gz` | Native agent for Linux amd64 or arm64. Follow the [Linux host setup](#connect-a-native-linux-host) and pull its runner images from GHCR. |
+| `runrs-runr-agent-darwin-arm64-*.tar.gz` | Native agent for Apple silicon. Use it with the `actions-runner-osx-arm64` archive in the [macOS host setup](#connect-a-native-macos-host). |
+| `runrs-runr-controller-linux-*.tar.gz` | Native `runrs-runr-controller`, `hostctl`, and `statectl` for Linux amd64 or arm64. The controller image in GHCR also contains these programs. |
+| `actions-runner-*.tar.gz` | Original GitHub Actions runner archives for Linux x64 and arm64 and macOS arm64, verified against pinned checksums. The release includes the runner's MIT license. Linux runner images already contain the runner. [Upstream GitHub Actions runner](https://github.com/actions/runner/releases) |
 
 ## Run the local simulation
 
@@ -79,7 +79,7 @@ The host agent uses a separate HTTPS listener. The controller signs a host certi
    hostctl -data=/state invite linux-01 > enrollment.code
    ```
 
-3. [Pull the images for this host](#prepare-linux-client-images). Install the [Linux agent download](#native-agent-downloads) to `/usr/local/bin/runrs-runr-agent` or build it from source. Copy [the agent settings](examples/host-agent.json), its CA certificate, and the invitation into the agent configuration directory. The agent runs as a native Linux process with access to the local Docker socket and the filesystem containing Docker data. Use the same state directory across restarts. The [systemd example](examples/runrs-runr-agent.service) uses `/etc/runrs-runr` and `/var/lib/runrs-runr`.
+3. [Pull the images for this host](#prepare-linux-client-images). Install the [Linux agent download](#native-downloads) to `/usr/local/bin/runrs-runr-agent` or build it from source. Copy [the agent settings](examples/host-agent.json), its CA certificate, and the invitation into the agent configuration directory. The agent runs as a native Linux process with access to the local Docker socket and the filesystem containing Docker data. Use the same state directory across restarts. The [systemd example](examples/runrs-runr-agent.service) uses `/etc/runrs-runr` and `/var/lib/runrs-runr`.
 
    ```sh
    go build -o /usr/local/bin/runrs-runr-agent ./cmd/agent
@@ -173,8 +173,8 @@ To update runner tooling, build a new base tag with the published runner archive
 Use a Mac with Apple silicon. Each Mac serves one `macos` assignment at a time across its configured GitHub installations. Use one dedicated standard local CI account per installation. Keep those accounts signed out and reserve them for runrs-runr. The `launchd` service runs as root to start processes under the assigned account and clean up its remaining processes. Build steps run under the CI account. Configure the pilot for private repositories and trusted operators. CPU, RAM and disk thresholds control admission on macOS.
 
 1. Install Xcode in a root-controlled location, complete its initial setup and make the iOS SDK available. Set `developer_dir` in the agent settings to the Xcode developer directory. The agent reports Xcode, Swift and Flutter versions and opens the slot when the toolchain is ready. Set `extra_path` to trusted tool directories if your workflows need additional tools. [Xcode command-line tools settings](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings)
-2. Prepare a clean `osx-arm64` GitHub Actions runner archive and a pre-cached arm64 Flutter SDK. Verify the runner archive checksum and extract it without configuring or registering it. Run `flutter precache --ios` and `flutter --version --machine` before placing that SDK in its root-owned template directory. Keep both template trees controlled by root. The agent copies the runner and Flutter SDK into each job, using filesystem cloning on APFS when possible. [GitHub runner release](https://github.com/actions/runner/releases/tag/v2.339.1)
-3. Extract the [`darwin-arm64` release archive](#native-agent-downloads) or compile the binary on the Mac. Create the service directories and copy and edit the [agent settings](examples/macos-agent.json). Set the controller's HTTPS origin and map each installation ID to its dedicated account. Install the CA and enrollment files with the configuration. Use `hostctl -data=/state invite mac-01` on the controller to issue the enrollment code.
+2. Download `actions-runner-osx-arm64-*.tar.gz` from the [same release as the agent](#native-downloads) and prepare an arm64 Flutter SDK. Verify the runner archive checksum against the upstream release and extract it without configuring or registering it. Run `flutter precache --ios` and `flutter --version --machine` before placing that SDK in its root-owned template directory. Keep both template trees controlled by root. The agent copies the runner and Flutter SDK into each job, using filesystem cloning on APFS when possible. [GitHub runner release](https://github.com/actions/runner/releases/tag/v2.339.1)
+3. Extract the [`darwin-arm64` agent archive](#native-downloads) or compile the binary on the Mac. Create the service directories and copy and edit the [agent settings](examples/macos-agent.json). Set the controller's HTTPS origin and map each installation ID to its dedicated account. Install the CA and enrollment files with the configuration. Use `hostctl -data=/state invite mac-01` on the controller to issue the enrollment code.
 
    ```sh
    # Skip the build command if you extracted the agent archive.

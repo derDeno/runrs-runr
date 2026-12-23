@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   agent:
-    name: Test and build native agent
+    name: Test and build native programs
     if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -32,7 +32,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
-      - name: Build agent archives
+      - name: Build native archives
         run: |
           mkdir -p dist
           for platform in linux/amd64 linux/arm64 darwin/arm64; do
@@ -41,15 +41,15 @@ jobs:
             GOOS="$os" GOARCH="$arch" go build -trimpath -o dist/runrs-runr-agent ./cmd/agent
             tar -C dist -czf "dist/runrs-runr-agent-$os-$arch-$BUILD_TAG.tar.gz" runrs-runr-agent
           done
+          mkdir -p dist/controller
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH="$arch" go build -trimpath -o dist/controller/ ./cmd/runrs-runr-controller ./cmd/hostctl ./cmd/statectl
+            tar -C dist/controller -czf "dist/runrs-runr-controller-linux-$arch-$BUILD_TAG.tar.gz" runrs-runr-controller hostctl statectl
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: runrs-runr-agent-${{ env.BUILD_TAG }}
-          path: dist/runrs-runr-agent-linux-*.tar.gz
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: macos-release-input
-          path: dist/runrs-runr-agent-darwin-arm64-*.tar.gz
+          name: native-release-input
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   build:
@@ -157,27 +157,35 @@ jobs:
           publish general -general amd64 arm64
           publish android -android amd64
 
-  release-macos:
-    name: Publish macOS agent release
+  release:
+    name: Publish native release
     needs: publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: macos-release-input
+          name: native-release-input
           path: release
-      - name: Publish the Apple silicon archive
+      - name: Fetch and verify the official GitHub Actions runner archives
+        run: |
+          for platform in linux-x64 linux-arm64 osx-arm64 license; do
+            sh images/linux/fetch-actions-runner.sh "$platform" release
+          done
+      - name: Publish the native programs and runner archives
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
         run: |
-          tag="macos-agent-$BUILD_TAG-$GITHUB_SHA"
-          archive="runrs-runr-agent-darwin-arm64-$BUILD_TAG.tar.gz"
-          test -s "release/$archive"
+          tag="runrs-runr-$BUILD_TAG-$GITHUB_SHA"
+          assets=(release/*)
+          expected=$(printf '%s\n' "${assets[@]##*/}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')
           prerelease=true
           latest=false
           if [[ "$BUILD_TAG" == latest ]]; then
@@ -186,16 +194,16 @@ jobs:
           fi
           if ! release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
             gh release create "$tag" --draft --target "$GITHUB_SHA" \
-              --title "macOS agent ($BUILD_TAG) · ${GITHUB_SHA:0:8}" \
-              --notes "Apple silicon (arm64) agent built from [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA). [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
+              --title "runrs-runr ($BUILD_TAG) · ${GITHUB_SHA:0:8}" \
+              --notes "Native runrs-runr programs built from [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA), plus the original [GitHub Actions runner archives](https://github.com/actions/runner/releases) and their license. See the [installation instructions]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/README.md#native-downloads). [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
             release=$(gh release view "$tag" --json isDraft,targetCommitish)
           fi
           jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<<"$release" >/dev/null
           if jq -e '.isDraft' <<<"$release" >/dev/null; then
-            gh release upload "$tag" "release/$archive" --clobber
+            gh release upload "$tag" "${assets[@]}" --clobber
             gh release edit "$tag" --draft=false --prerelease="$prerelease" --latest="$latest"
           fi
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')" = "$GITHUB_SHA"
           gh release view "$tag" --json assets,isDraft,isPrerelease,url | jq -er \
-            --arg archive "$archive" --argjson prerelease "$prerelease" \
-            'select(.isDraft == false and .isPrerelease == $prerelease and any(.assets[]; .name == $archive)) | .url'
+            --argjson expected "$expected" --argjson prerelease "$prerelease" \
+            'select(.isDraft == false and .isPrerelease == $prerelease and ([.assets[].name] | sort) == $expected) | .url'
