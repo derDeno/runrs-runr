@@ -1,0 +1,144 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type agentConfig struct {
+	agentConnection
+	DockerSocket     string             `json:"docker_socket"`
+	Profiles         map[string]Profile `json:"profiles"`
+	Parallel         int                `json:"parallel"`
+	TrustedDocker    bool               `json:"trusted_docker"`
+	CacheHelperImage string             `json:"cache_helper_image"`
+}
+
+var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$`)
+
+func RunAgent(ctx context.Context, configPath, data string) error {
+	config, err := loadAgent(configPath)
+	if err != nil {
+		return err
+	}
+	for _, profile := range config.Profiles {
+		if profile.CacheKind != "" && (os.Getuid() != 10001 || os.Getgid() != 10001) {
+			return errors.New("managed profiles require agent UID and GID 10001")
+		}
+	}
+	return runAgent(ctx, config.agentConnection, data, config.Profiles, config.Parallel, func(host, data string) agentEngine {
+		return docker{socket: config.DockerSocket, host: host, data: data, gcImage: config.CacheHelperImage}
+	})
+}
+
+func (d docker) report(ctx context.Context, profiles map[string]Profile) (Resources, error) {
+	disk, err := d.storage(ctx)
+	if err != nil {
+		return Resources{}, err
+	}
+	if !filepath.IsAbs(disk) {
+		return Resources{}, errors.New("Docker requires an absolute local storage path")
+	}
+	snapshot, err := resources(profiles, disk, d.data)
+	snapshot.DockerRoot, snapshot.WorkRoot = disk, d.data
+	return snapshot, err
+}
+
+func loadAgent(path string) (agentConfig, error) {
+	var config agentConfig
+	file, err := os.Open(path)
+	if err != nil {
+		return config, err
+	}
+	defer file.Close()
+	reader := json.NewDecoder(file)
+	reader.DisallowUnknownFields()
+	if err := reader.Decode(&config); err != nil {
+		return config, err
+	}
+	if err := config.agentConnection.validate(path); err != nil {
+		return config, err
+	}
+	if !filepath.IsAbs(config.DockerSocket) || len(config.Profiles) == 0 {
+		return config, errors.New("absolute Docker socket path and local profiles are required")
+	}
+	if config.Parallel == 0 {
+		config.Parallel = 1
+	}
+	if config.Parallel < 1 || config.Parallel > 2 || (config.CacheHelperImage != "" && !imageName.MatchString(config.CacheHelperImage)) {
+		return config, errors.New("invalid Linux parallel limit or cache helper image")
+	}
+	for name, profile := range config.Profiles {
+		if !identifier.MatchString(name) || !imageName.MatchString(profile.Image) || profile.CPUs < 1 ||
+			profile.MemoryBytes < 6<<20 || profile.MinFreeBytes == 0 {
+			return config, fmt.Errorf("invalid local profile %q", name)
+		}
+		switch profile.CacheKind {
+		case "":
+		case "general", "android":
+			if !identifier.MatchString(profile.CacheVersion) {
+				return config, fmt.Errorf("profile %q needs a cache version", name)
+			}
+		default:
+			return config, fmt.Errorf("profile %q has an unknown local cache kind", name)
+		}
+		if profile.DockerImage != "" {
+			if !config.TrustedDocker || profile.CacheKind != "general" || !imageName.MatchString(profile.DockerImage) ||
+				profile.DockerRAM < 128<<20 || profile.MemoryBytes <= profile.DockerRAM || profile.MemoryBytes-profile.DockerRAM < 128<<20 ||
+				profile.DockerMilliCPU <= 0 || profile.DockerMilliCPU >= profile.CPUs*1000 {
+				return config, fmt.Errorf("profile %q requires trusted Docker and separate daemon resources inside its local budget", name)
+			}
+		} else if profile.DockerRAM != 0 || profile.DockerMilliCPU != 0 {
+			return config, fmt.Errorf("profile %q has Docker limits without a daemon image", name)
+		}
+	}
+	return config, nil
+}
+
+func resources(profiles map[string]Profile, paths ...string) (Resources, error) {
+	snapshot := Resources{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
+	for name := range profiles {
+		snapshot.Profiles = append(snapshot.Profiles, name)
+	}
+	sort.Strings(snapshot.Profiles)
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return snapshot, err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && (fields[0] == "MemAvailable:" || fields[0] == "MemTotal:") && fields[2] == "kB" {
+			kb, err := strconv.ParseUint(fields[1], 10, 64)
+			if err != nil {
+				return snapshot, err
+			}
+			if fields[0] == "MemTotal:" {
+				snapshot.TotalRAM = kb * 1024
+			} else {
+				snapshot.FreeRAM = kb * 1024
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, path := range paths {
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		free, err := freeAt(path)
+		if err != nil {
+			return snapshot, fmt.Errorf("measure free disk at %s: %w", path, err)
+		}
+		snapshot.Disks = append(snapshot.Disks, Disk{path, free})
+	}
+	return snapshot, nil
+}

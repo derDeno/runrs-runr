@@ -1,0 +1,61 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/derDeno/runner-runner/internal/host"
+	"github.com/derDeno/runner-runner/internal/simulation"
+)
+
+func main() {
+	url := flag.String("controller", "http://127.0.0.1:8080", "simulation controller URL")
+	data := flag.String("data", "agent-data", "persistent agent state directory")
+	hostConfig := flag.String("host-config", "", "native Linux or macOS host agent settings file")
+	nativeJob := flag.String("native-job", "", "internal native worker assignment")
+	flag.Parse()
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if *nativeJob != "" {
+		if err := host.RunNativeWorker(*data, *nativeJob); err != nil {
+			logger.Error("native worker failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *hostConfig != "" {
+		if err := host.RunAgent(ctx, *hostConfig, *data); err != nil && ctx.Err() == nil {
+			logger.Error("host agent failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if err := os.MkdirAll(*data, 0700); err != nil {
+		logger.Error("create agent state directory", "error", err)
+		os.Exit(1)
+	}
+	agent := simulation.Agent{
+		ControllerURL: *url,
+		Client:        &http.Client{Timeout: 10 * time.Second},
+		Runner:        simulation.SimulatedRunner{Dir: *data},
+	}
+	for {
+		handled, err := agent.Step(ctx)
+		if err != nil {
+			logger.Error("simulation step failed", "error", err)
+			os.Exit(1)
+		}
+		if !handled {
+			logger.Info("simulation queue drained")
+			return
+		}
+	}
+}

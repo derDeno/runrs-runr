@@ -1,0 +1,15 @@
+{
+  "installations": [1001, 1002],
+  "hosts": {
+    "linux-01": ["general"]
+  },
+  "profiles": {
+    "general": {
+      "parallel": 1,
+      "cpus": 1,
+      "memory_bytes": 1073741824,
+      "min_free_bytes": 4294967296
+    }
+  },
+  "idle_timeout": "2m"
+}

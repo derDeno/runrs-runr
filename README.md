@@ -1,2 +1,225 @@
 # runner-runner
 Runner Runner — A self-hosted controller for on-demand GitHub Actions runners across multiple organizations.
+
+## Published images
+
+| GHCR image | Linux platforms |
+| --- | --- |
+| `ghcr.io/derdeno/runner-runner` | amd64, arm64 |
+| `ghcr.io/derdeno/runner-runner-linux` | amd64, arm64 |
+| `ghcr.io/derdeno/runner-runner-general` | amd64, arm64 |
+| `ghcr.io/derdeno/runner-runner-android` | amd64 |
+
+Use the `dev` image tag with the `dev` checkout and `latest` with `main`. The same build workflow provides native Linux and macOS agent archives under the run's artifacts.
+
+After configuring GitHub mode and its certificates, set `RUNNER_RUNNER_IMAGE` to the controller image for your branch and pull it before starting Compose. For example, on `dev`:
+
+```sh
+export RUNNER_RUNNER_IMAGE=ghcr.io/derdeno/runner-runner:dev
+docker compose -p runner-runner-github -f compose.github.yaml -f compose.pilot.yaml pull
+docker compose -p runner-runner-github -f compose.github.yaml -f compose.pilot.yaml up --no-build --wait
+```
+
+On each Linux host, pull the image for each enabled profile and set `profiles.<profile>.image` to the corresponding GHCR reference with the same tag. For private packages, sign Docker in to GHCR with an account that can read the packages before pulling them.
+
+## Run the local simulation
+
+The fixture queues two jobs from fictional organizations for one General runner slot. The controller stores jobs and assignments in SQLite. The agent records simulated starts on disk and reports completion and cleanup before the controller assigns the next job.
+
+```sh
+docker compose up --build --wait controller
+docker compose run --rm agent
+docker compose logs controller
+```
+
+In the controller log, the first assignment reaches `cleaned` before the second `slot reserved` entry. Restarting the controller and running the agent again with the same volumes leaves the queue drained. `GET http://127.0.0.1:8080/readyz` checks readiness.
+
+The simulation endpoints are unauthenticated and intended for local use. Compose publishes the controller on loopback. Keep the controller database and agent start records together if you restart the simulation.
+
+## Observe GitHub Actions jobs
+
+The GitHub mode accepts signed job events, reconciles the job list through the REST API, and serves a read-only dashboard. It does not register or start runners. Jobs enter the dashboard when their labels match exactly one configured profile.
+
+1. Copy [the example settings](examples/github.json) to `config/github.json`. Set the App client ID, installation IDs, organizations, repository IDs and names, and runner group IDs. One App can have multiple installations. Grant `Actions: read`, subscribe to `Workflow job`, and install the App on the repositories you want to observe. Later JIT provisioning will also require the organization permission `Self-hosted runners: write`. [GitHub webhook events](https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_job) · [JIT configuration API](https://docs.github.com/en/rest/actions/self-hosted-runners)
+2. Keep the App private key, webhook secret and dashboard password in separate files outside Git. Their paths are relative to the settings file unless absolute. The example expects them under the ignored `config/` directory. When using Docker, make these files readable by the container's service user (UID 10001).
+3. Configure GitHub's HTTPS webhook URL as `https://<your-host>/webhooks/github/<app-name>`. Route that POST path through your HTTPS reverse proxy to port `8081`. Serve the dashboard on the private network behind HTTPS if accessed remotely. Both ports in the example are published to loopback.
+
+```sh
+docker compose -p runner-runner-github -f compose.github.yaml up --build --wait
+```
+
+Open `http://127.0.0.1:8082/` locally and sign in as `admin` with the password file's contents. Use `sync_interval` to configure the reconciliation interval. The default is one minute. The dashboard lists open jobs and up to 50 completed jobs per repository, with the last successful reconciliation per installation.
+
+Open **Administration** to pause new starts, test GitHub App access, select configured installations or repositories, enroll and drain hosts, and change resource policies. Add new GitHub App or installation references in `config/github.json` and restart the controller. Removing a repository from pilot scheduling also requires updating the effective GitHub runner group before another runner can be started for that installation.
+
+The admin listener accepts local loopback access by default. For a private HTTPS reverse proxy, set `RUNNER_RUNNER_ADMIN_ORIGIN` to the exact browser origin, preserve the `Host` header, and keep the GitHub webhook listener separate. Administrator changes are recorded with username and time. Controller and native-agent diagnostics are written to rotating files under their respective state directories.
+
+## Connect a native Linux host
+
+The host agent uses a separate HTTPS listener. The controller signs a host certificate after operator approval. The agent connects outbound, reports its local resources and assignment states, and renews its certificate before expiry. Enable this listener alongside either controller mode.
+
+1. Provide a host CA certificate and signing key, plus a TLS server certificate and key. The server certificate must cover the controller hostname in the agent settings. Give the agent only the public CA certificate. Keep controller keys in protected files readable by the controller process.
+
+   ```sh
+   controller -data=/state \
+     -host-listen=0.0.0.0:8443 \
+     -host-ca=/config/host-ca.crt -host-ca-key=/config/host-ca.key \
+     -host-cert=/config/controller.crt -host-key=/config/controller.key
+   ```
+
+   Keep this listener on the host network. If routing it through a proxy, use TLS passthrough so the controller can verify the agent certificate. The GitHub webhook listener remains separate.
+
+2. On the controller, create a 15-minute invitation. Transfer the resulting private file to the Linux host.
+
+   ```sh
+   umask 077
+   hostctl -data=/state invite linux-01 > enrollment.code
+   ```
+
+3. Build the runner image on the Linux host. Copy [the agent settings](examples/host-agent.json), its CA certificate, and the invitation into the agent configuration directory. The agent runs as a native Linux process with access to the local Docker socket and the filesystem containing Docker data. Use the same state directory across restarts. The [systemd example](examples/runner-runner-agent.service) uses `/etc/runner-runner` and `/var/lib/runner-runner`.
+
+   ```sh
+   docker build -t runner-runner-linux:2.339.1 images/linux
+   go build -o /usr/local/bin/runner-runner-agent ./cmd/agent
+   runner-runner-agent -host-config=/etc/runner-runner/host-agent.json -data=/var/lib/runner-runner
+   ```
+
+4. Compare the public key fingerprint in the agent log with the pending host shown by `hostctl list`, then confirm the enrollment. After the first successful poll, remove the invitation file from the agent. To revoke access, use `hostctl -data=/state revoke linux-01`.
+
+   ```sh
+   hostctl -data=/state list
+   hostctl -data=/state approve linux-01 VERIFIED_FINGERPRINT
+   ```
+
+Each host defaults to one execution slot. Local profiles select a prebuilt image and set CPU, memory, and disk requirements. The agent passes the JIT configuration through standard input and keeps assignment state in its SQLite journal. A launch it cannot verify keeps the slot reserved for operator review. The versioned Linux image uses the published GitHub runner archives and checksums. [GitHub runner release](https://github.com/actions/runner/releases/tag/v2.339.1)
+
+## Run a two-organization pilot
+
+Upgrade the controller and agent together for host polling protocol v2. Pilot scheduling is enabled by providing `-pilot-config`.
+
+1. Use one private test repository in each organization. Configure each pilot runner group with selected repositories, allow exactly that organization's test repository, and leave public repository access disabled. Keep workflow changes and dispatch permissions under trusted operators. Use a manually dispatched job that targets the pilot group and requires no repository token permissions. [Runner group settings](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)
+2. Fill in the installation IDs, repository IDs and group IDs in `config/github.json`. The app needs repository `Actions: read`, the `Workflow job` webhook subscription, and organization `Self-hosted runners: write`. Copy [the pilot example](examples/pilot.json) to `config/pilot.json` and set the approved installations, enrolled host names, per-profile budgets, and an idle timeout. Set up the webhook HTTPS route and the host listener certificate before dispatching jobs. [GitHub JIT configuration](https://docs.github.com/en/rest/actions/self-hosted-runners#create-configuration-for-a-just-in-time-runner-for-an-organization)
+3. Use a single shared General slot for the first run. The job should target the pilot group and the dedicated label `rr-general`. The controller checks the group's repository list and the returned runner labels before sending any JIT configuration. Set `RUNNER_RUNNER_HOST_BIND` to the controller's private interface address if agents connect from another host.
+
+   ```sh
+   docker compose -p runner-runner-github -f compose.github.yaml -f compose.pilot.yaml up --build --wait
+   ```
+
+4. Dispatch two jobs from one organization, then one from the other. Verify that the two older jobs receive slots first and each later reservation follows cleanup. Cancel one waiting job and restart the controller during another build with its state volume attached. Record runner IDs, actual job IDs, release timestamps and API usage. Finally, use a harmless manually dispatched job from a private test repository outside the group to verify GitHub's access restriction. Cancel that job once its waiting state is verified.
+
+The dashboard shows persisted reservations and the job GitHub actually assigned. If a JIT request loses its response, the controller searches by the reservation's runner name before it releases the slot. A runner that never receives a job has its routing label removed, then the controller checks again after GitHub's pickup window before requesting an idle stop. [GitHub runner routing](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#routing-precedence-for-self-hosted-runners)
+
+The controller allocates available slots in FIFO order across organizations. It uses GitHub's job creation time when available and the first observation time otherwise. Jobs whose profile or resource requirements cannot be met keep waiting while eligible jobs use free capacity. GitHub selects the actual matching job for each runner.
+
+## General and Android profiles
+
+Build the base runner and the profiles on a Linux Docker host. The Android image targets Linux x64 and accepts the Android SDK licenses while building the image.
+
+```sh
+docker build -t runner-runner-linux:2.339.1 images/linux
+docker build -f images/linux/general.Dockerfile -t runner-runner-general:2.339.1-node24.12.0 images/linux
+docker build -f images/linux/android.Dockerfile -t runner-runner-android:2.339.1-flutter3.50.1 images/linux
+docker pull docker:29.10.2-dind
+```
+
+General includes Node.js 24.12.0, npm, Python, FFmpeg, Playwright Chromium 1.62.1, and Docker CLI with Compose and Buildx. Match the repository's Playwright lockfile to the installed browser before running tests in the image. Use the runner's CPU limit for Playwright workers, for example `npm run test:e2e -- --workers="$RUNNER_RUNNER_CPUS"`. The agent reports the runner's CPU share after deducting the Docker daemon budget. Android includes Flutter 3.50.1 with Dart, JDK 21, Android APIs 34 through 36, Build Tools 36.0.0, NDK 28.2.13676358, and CMake 3.22.1.
+
+Use the [agent example for both profiles](examples/linux-profiles-agent.json) and the [matching controller example](examples/linux-profiles-pilot.json). The managed agent and runner use UID and GID 10001 for their shared workspace and cache files. The example allows one General job and one Android job concurrently, with one job per profile on each host. Size CPU, RAM and free-disk thresholds for the actual host. The General budget includes the private Docker daemon.
+
+### General on x64 and ARM64
+
+Use the [Bake target](docker-bake.hcl) to build the General image for `linux/amd64` and `linux/arm64` under one registry tag. The builder needs to support both platforms through native workers or emulation. Docker selects the platform variant when pulling. The same `rr-general` label and image reference work on both hosts. Package caches stay separate by architecture. On ARM64, configure the `general` profile and advertise `general` for that host in the pilot settings. [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
+
+```sh
+docker buildx create --name runner-runner-builds --driver docker-container
+export GENERAL_IMAGE=registry.example.net/ci/runner-runner-general:2.339.1-node24.12.0
+docker buildx bake --builder runner-runner-builds --file docker-bake.hcl --push general
+docker buildx imagetools inspect "$GENERAL_IMAGE"
+```
+
+Pull that tag and `docker:29.10.2-dind` on each runner host before enabling the profile. Set `profiles.general.image` to the shared tag. The agent requests the native Linux platform and uses the locally available images.
+
+For standalone local builds, choose separate tags and load one platform at a time.
+
+```sh
+docker buildx bake --builder runner-runner-builds --file docker-bake.hcl --load \
+  --set '*.platform=linux/amd64' --set 'general.tag=runner-runner-general:2.339.1-node24.12.0-x64' general
+docker buildx bake --builder runner-runner-builds --file docker-bake.hcl --load \
+  --set '*.platform=linux/arm64' --set 'general.tag=runner-runner-general:2.339.1-node24.12.0-arm64' general
+```
+
+General's Docker mode requires `trusted_docker: true`. The agent starts a privileged Docker daemon for each General assignment that uses Docker. Its socket and network namespace belong to the assignment. The job and daemon share `/runner/_work` so checkout mounts and published ports such as `127.0.0.1:5432` work for nested containers. Workflows using this profile need trusted repositories and operators. The agent removes the assignment's containers, networks, volumes and images from that daemon before removing the workspace. Its dedicated builder cache is pruned before the next build for entries unused for 24 hours. [Build cache pruning](https://docs.docker.com/reference/cli/docker/builder/prune/)
+
+npm, pip, Pub and Gradle reuse host caches isolated by GitHub installation, profile, architecture and toolchain version. Each job gets a fresh workspace, Pub home and Gradle home. Their download directories are linked to the local cache. Use Administration to set cache budgets and maximum idle age. When the workspace filesystem runs low, the agent reclaims inactive namespaces in order of last use and measures free space again. A namespace held by a job stays in place. Put build output in the job workspace and keep project images and Compose services in the assignment's Docker daemon.
+
+To update runner tooling, build a new base tag with the published runner archive and checksums, rebuild the profiles with `--build-arg RUNNER_BASE=<base-tag>`, and test the new images before changing the agent configuration. Bump `cache_version` when changing incompatible tools. For general projects with Docker and browser tests, verify repository lockfile versions and port requirements before rollout.
+
+## Connect a native macOS host
+
+One Mac serves one `macos` assignment at a time across its configured GitHub installations. Use one dedicated standard local CI account per installation. Keep those accounts signed out and reserve them for Runner Runner. The `launchd` service runs as root to start processes under the assigned account and clean up its remaining processes. Build steps run under the CI account. Configure the pilot for private repositories and trusted operators. CPU, RAM and disk thresholds control admission on macOS.
+
+1. Install Xcode in a root-controlled location, complete its initial setup and make the iOS SDK available. Set `developer_dir` in the agent settings to the Xcode developer directory. The agent reports Xcode, Swift and Flutter versions and opens the slot when the toolchain is ready. Set `extra_path` to trusted tool directories if your workflows need additional tools. [Xcode command-line tools settings](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings)
+2. Prepare a clean GitHub Actions runner archive of the matching architecture and a pre-cached Flutter SDK. Verify the runner archive checksum and extract it without configuring or registering it. Run `flutter precache --ios` and `flutter --version --machine` before placing that SDK in its root-owned template directory. Keep both template trees controlled by root. The agent copies the runner and Flutter SDK into each job, using filesystem cloning on APFS when possible. [GitHub runner release](https://github.com/actions/runner/releases/tag/v2.339.1)
+3. Build the binary and create the service directories. Copy and edit the [agent settings](examples/macos-agent.json). Set the controller's HTTPS origin and map each installation ID to its dedicated account. Install the CA and enrollment files with the configuration. Use `hostctl -data=/state invite mac-01` on the controller to issue the enrollment code.
+
+   ```sh
+   CGO_ENABLED=0 go build -o ./runner-runner-agent ./cmd/agent
+   sudo install -d -o root -g wheel -m 0755 /opt/runner-runner /private/etc/runner-runner /private/var/lib/runner-runner-macos
+   sudo install -d -o root -g wheel -m 0700 /private/var/lib/runner-runner-macos/state
+   sudo install -d -o root -g wheel -m 0711 /private/var/lib/runner-runner-macos/work
+   sudo install -o root -g wheel -m 0755 ./runner-runner-agent /opt/runner-runner/agent
+   ```
+
+4. Install the [LaunchDaemon](examples/com.runner-runner.agent.plist) after configuring the paths. Compare its reported fingerprint with `hostctl list` and approve it with `hostctl -data=/state approve mac-01 VERIFIED_FINGERPRINT`. Remove the invitation file after successful enrollment. [Apple LaunchDaemons](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/DesigningDaemons.html)
+
+   ```sh
+   sudo install -o root -g wheel -m 0644 examples/com.runner-runner.agent.plist /Library/LaunchDaemons/com.runner-runner.agent.plist
+   sudo launchctl bootstrap system /Library/LaunchDaemons/com.runner-runner.agent.plist
+   sudo launchctl print system/com.runner-runner.agent
+   ```
+
+5. Add the Mac and profile from the [pilot settings](examples/macos-pilot.json) to the current pilot configuration and map `macos` to `rr-macos` in the GitHub settings. Keep the existing Linux hosts and profiles in the configuration. For the pilot, dispatch an unsigned iOS build manually in an approved test repository.
+
+Each job has its own home, temp directory and working tree. Pub downloads and SwiftPM caches persist per installation and toolchain cache version. Pass `-clonedSourcePackagesDirPath "$RUNNER_RUNNER_SWIFT_PACKAGES"` and `-derivedDataPath "$RUNNER_RUNNER_DERIVED_DATA"` when calling `xcodebuild` directly. Use `$RUNNER_RUNNER_KEYCHAIN` for job-scoped keychain files. Job cleanup removes the private home including those keychain files and derived build data. Bump `cache_version` when changing the toolchain. Drain the Mac and let the job finish before changing the account mappings or service directories.
+
+## Back up and restore controller state
+
+Stop the controller and finish open `hostctl` commands before taking a snapshot. `statectl` refuses an in-use volume or an existing backup file. The archive contains the SQLite databases. Preserve deployment configuration and key files separately using their existing access controls.
+
+```sh
+statectl -data=/state backup /backups/controller.tar.gz
+statectl -data=/restored-state restore /backups/controller.tar.gz
+```
+
+Restore into an empty volume, then start the controller with the recovered volume and the matching configuration and keys. Restored state pauses new starts and invalidates stored host reports and pending invitations. Verify the fresh reports, runner registrations, and any access changes made since the backup in Administration before resuming starts. Keep agent state directories on their original hosts.
+
+## Run the tests
+
+With Go 1.26 installed, run:
+
+```sh
+go test ./...
+```
+
+The tests use temporary SQLite databases, local HTTP and TLS servers, and a simulated runner. They require no GitHub credentials or runner registration. On a Linux Docker host, an optional test also checks the real container lifecycle with intentionally unusable runner configuration.
+
+```sh
+RUNNER_RUNNER_TEST_IMAGE=runner-runner-linux:2.339.1 go test -run TestDockerRunnerLifecycle ./internal/host
+```
+
+The optional managed General test uses a local PostgreSQL image and registry image, a loopback registry for its push test, and an isolated directory on the same Linux host as Docker. Run it as the agent user with access to the Docker socket. Its fixture image keeps the runner container available for test commands.
+
+```sh
+docker pull postgres:16-alpine
+docker pull registry:3
+printf '%s\n' 'FROM runner-runner-general:2.339.1-node24.12.0' \
+  'ENTRYPOINT ["/bin/sh", "-ec", "while :; do sleep 1; done"]' | docker build -t runner-runner-general-test -
+RUNNER_RUNNER_TEST_GENERAL=runner-runner-general-test RUNNER_RUNNER_TEST_DATA="$(mktemp -d)" \
+  go test -v -run TestManagedGeneralDockerLifecycle ./internal/host
+```
+
+The native worker fixture exercises process isolation, restart recovery, cancellation and scoped cache reuse with fake runners in an isolated Linux test container. Run it as root inside that container.
+
+```sh
+RUNNER_RUNNER_TEST_NATIVE=1 go test -v -run TestNativeWorkerLifecycle ./internal/host
+```

@@ -1,0 +1,152 @@
+name: Build and publish
+
+on:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: publish-${{ github.ref }}
+
+jobs:
+  agent:
+    name: Test and build native agent
+    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: '0'
+      BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: Build agent archives
+        run: |
+          mkdir -p dist
+          for os in linux darwin; do
+            for arch in amd64 arm64; do
+              GOOS="$os" GOARCH="$arch" go build -trimpath -o dist/runner-runner-agent ./cmd/agent
+              tar -C dist -czf "dist/runner-runner-agent-$os-$arch-$BUILD_TAG.tar.gz" runner-runner-agent
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runner-runner-agent-${{ env.BUILD_TAG }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build:
+    name: Build ${{ matrix.target }} (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [controller, linux-runner-base, general, android]
+        arch: [amd64, arm64]
+        exclude:
+          - target: android
+            arch: arm64
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - target: controller
+            suffix: ''
+          - target: linux-runner-base
+            suffix: -linux
+          - target: general
+            suffix: -general
+          - target: android
+            suffix: -android
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space for the Android SDK build
+        if: matrix.target == 'android'
+        run: sudo rm -rf /usr/local/lib/android/sdk
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Sign in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and upload platform image
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          IMAGE_SUFFIX: ${{ matrix.suffix }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}$IMAGE_SUFFIX"
+          docker buildx bake --file docker-bake.hcl --metadata-file image-metadata.json \
+            --set "*.platform=linux/$ARCH" \
+            --set "$TARGET.labels.org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --set "$TARGET.labels.org.opencontainers.image.revision=$GITHUB_SHA" \
+            --set "$TARGET.output=type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
+            "$TARGET"
+          mkdir digests
+          jq -er --arg target "$TARGET" '.[$target]["containerimage.digest"]' image-metadata.json > "digests/$TARGET-$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: digest-${{ matrix.target }}-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish branch tags to GHCR
+    needs: [agent, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - name: Sign in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish and verify image manifests
+        env:
+          IMAGE_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+        run: |
+          publish() {
+            local target="$1" image="ghcr.io/${GITHUB_REPOSITORY,,}$2"
+            shift 2
+            local arch digest
+            local -a sources=()
+            for arch in "$@"; do
+              digest=$(cat "digests/$target-$arch")
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              sources+=("$image@$digest")
+            done
+            docker buildx imagetools create --tag "$image:$IMAGE_TAG" "${sources[@]}"
+            docker buildx imagetools inspect --raw "$image:$IMAGE_TAG" | jq -e \
+              --arg expected "$*" \
+              '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ($expected | split(" ") | sort)'
+            docker buildx imagetools inspect "$image:$IMAGE_TAG"
+          }
+          publish controller '' amd64 arm64
+          publish linux-runner-base -linux amd64 arm64
+          publish general -general amd64 arm64
+          publish android -android amd64

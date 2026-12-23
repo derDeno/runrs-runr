@@ -1,0 +1,31 @@
+{
+  "admin_password_file": "admin-password",
+  "sync_interval": "1m",
+  "profiles": {
+    "general": "rr-general",
+    "android": "rr-android",
+    "macos": "rr-macos"
+  },
+  "apps": [
+    {
+      "name": "example-app",
+      "client_id": "replace-with-github-app-client-id",
+      "private_key_file": "app.pem",
+      "webhook_secret_file": "webhook-secret",
+      "installations": [
+        {
+          "id": 1001,
+          "organization": "example-alpha",
+          "runner_group_id": 1,
+          "repositories": [{"id": 2001, "name": "private-ci-test"}]
+        },
+        {
+          "id": 1002,
+          "organization": "example-bravo",
+          "runner_group_id": 1,
+          "repositories": [{"id": 2002, "name": "private-ci-test"}]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=Runner Runner Linux host agent
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=runner-runner
+SupplementaryGroups=docker
+StateDirectory=runner-runner
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/runner-runner-agent -host-config=/etc/runner-runner/host-agent.json -data=/var/lib/runner-runner
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

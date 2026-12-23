@@ -1,0 +1,23 @@
+services:
+  controller:
+    build: .
+    image: ${RUNNER_RUNNER_IMAGE:-runner-runner:local}
+    command: ["-listen=0.0.0.0:8080", "-webhook-listen=0.0.0.0:8081", "-data=/state", "-github-config=/config/github.json", "-admin-origin=${RUNNER_RUNNER_ADMIN_ORIGIN:-}"]
+    ports:
+      - "127.0.0.1:8082:8080"
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - observer-state:/state
+      - ./config:/config:ro
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 1s
+      retries: 10
+volumes:
+  observer-state:

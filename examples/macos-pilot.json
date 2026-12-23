@@ -1,0 +1,16 @@
+{
+  "installations": [1001, 1002],
+  "hosts": {
+    "mac-01": ["macos"]
+  },
+  "parallel_per_host": 1,
+  "profiles": {
+    "macos": {
+      "parallel": 1,
+      "cpus": 2,
+      "memory_bytes": 6442450944,
+      "min_free_bytes": 21474836480
+    }
+  },
+  "idle_timeout": "2m"
+}

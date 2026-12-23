@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.runner-runner.agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/runner-runner/agent</string>
+        <string>-host-config</string>
+        <string>/private/etc/runner-runner/agent.json</string>
+        <string>-data</string>
+        <string>/private/var/lib/runner-runner-macos/state</string>
+    </array>
+    <key>Umask</key>
+    <integer>63</integer>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>/private/var/lib/runner-runner-macos/state/launchd.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/private/var/lib/runner-runner-macos/state/launchd.err.log</string>
+</dict>
+</plist>

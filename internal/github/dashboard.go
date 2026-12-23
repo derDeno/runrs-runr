@@ -1,0 +1,227 @@
+package github
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	_ "embed"
+	"errors"
+	"fmt"
+	"html/template"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+//go:embed queue.html
+var queueHTML string
+
+var queueTemplate = template.Must(template.New("queue").Parse(queueHTML))
+
+type dashboardJob struct {
+	Organization, Repository, Name, Profile, Conclusion, URL string
+	Attempt                                                  int
+	State                                                    jobState
+	RunnerID                                                 int64
+	ID, RepositoryID                                         int64
+	Host                                                     string
+	InstallationID                                           int64
+	Waiting                                                  Placement
+}
+
+type dashboardSync struct {
+	Organization string
+	Installation int64
+	LastSuccess  string
+}
+
+type dashboard struct {
+	Jobs                                    []dashboardJob
+	Sync                                    []dashboardSync
+	Pilot                                   bool
+	Assignments                             []AssignmentView
+	Organization, Repository, Host, Profile string
+}
+
+type AssignmentView struct {
+	ID, Organization, Profile, Host, Phase, Reason, Updated string
+	RunnerID, JobID, RepositoryID                           int64
+}
+
+type JobKey struct{ Installation, Repository, ID int64 }
+type Placement struct {
+	Reason string
+	Hosts  []string
+}
+
+func (o *Observer) Ready(w http.ResponseWriter, r *http.Request) {
+	if err := o.store.db.PingContext(r.Context()); err != nil {
+		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (o *Observer) Authenticate(username, password string) bool {
+	actual, expected := sha256.Sum256([]byte(password)), sha256.Sum256([]byte(o.settings.password))
+	return subtle.ConstantTimeCompare(actual[:], expected[:]) == 1 && username == "admin"
+}
+
+// Queue is mounted behind the controller's authenticated management session.
+func (o *Observer) Queue(w http.ResponseWriter, r *http.Request) {
+	page, err := o.dashboard(r.Context())
+	if err != nil {
+		o.log.Error("read GitHub queue", "error", err)
+		http.Error(w, "queue unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	query := r.URL.Query()
+	page.Organization, page.Repository, page.Host, page.Profile = query.Get("organization"), query.Get("repository"), query.Get("host"), query.Get("profile")
+	page.filter()
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+	if err := queueTemplate.Execute(w, page); err != nil {
+		o.log.Warn("send GitHub queue", "error", err)
+	}
+}
+
+func (d *dashboard) filter() {
+	var jobs []dashboardJob
+	for _, job := range d.Jobs {
+		for _, assignment := range d.Assignments {
+			if assignment.JobID == job.ID && assignment.RepositoryID == job.RepositoryID &&
+				assignment.Organization == job.Organization {
+				job.Host = assignment.Host
+				break
+			}
+		}
+		if match(d.Organization, job.Organization) && match(d.Repository, job.Repository) &&
+			(match(d.Host, job.Host) || slices.ContainsFunc(job.Waiting.Hosts, func(name string) bool { return match(d.Host, name) })) &&
+			match(d.Profile, job.Profile) {
+			jobs = append(jobs, job)
+		}
+	}
+	d.Jobs = jobs
+	var assignments []AssignmentView
+	for _, assignment := range d.Assignments {
+		if !match(d.Organization, assignment.Organization) || !match(d.Host, assignment.Host) || !match(d.Profile, assignment.Profile) {
+			continue
+		}
+		if d.Repository != "" {
+			found := false
+			for _, job := range d.Jobs {
+				if assignment.JobID == job.ID && assignment.RepositoryID == job.RepositoryID && assignment.Organization == job.Organization {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+		assignments = append(assignments, assignment)
+	}
+	d.Assignments = assignments
+}
+
+func match(filter, value string) bool {
+	return filter == "" || strings.EqualFold(filter, value)
+}
+
+func (o *Observer) dashboard(ctx context.Context) (dashboard, error) {
+	var page dashboard
+	var history []dashboardJob
+	for _, app := range o.settings.Apps {
+		for _, installation := range app.Installations {
+			var last int64
+			err := o.store.db.QueryRowContext(ctx, `SELECT last_success FROM sync_status
+				WHERE installation_id = ?`, installation.ID).Scan(&last)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return page, err
+			}
+			lastSuccess := "Pending"
+			if last != 0 {
+				lastSuccess = time.Unix(last, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+			}
+			page.Sync = append(page.Sync, dashboardSync{installation.Organization, installation.ID, lastSuccess})
+			for _, repo := range installation.Repositories {
+				jobs, err := o.store.dashboardJobs(ctx, installation, repo)
+				if err != nil {
+					return page, err
+				}
+				for _, job := range jobs {
+					if job.State == completed {
+						history = append(history, job)
+					} else {
+						page.Jobs = append(page.Jobs, job)
+					}
+				}
+			}
+		}
+	}
+	page.Jobs = append(page.Jobs, history...)
+	if o.placementView != nil {
+		placement, err := o.placementView(ctx)
+		if err != nil {
+			return page, err
+		}
+		policy, err := o.operator.Read(ctx)
+		if err != nil {
+			return page, err
+		}
+		for i := range page.Jobs {
+			job := &page.Jobs[i]
+			if job.State != queued {
+				continue
+			}
+			job.Waiting = placement[JobKey{job.InstallationID, job.RepositoryID, job.ID}]
+			switch {
+			case policy.StartsPaused:
+				job.Waiting.Reason = "New starts are paused"
+			case !policy.Schedules(job.InstallationID, job.RepositoryID):
+				job.Waiting.Reason = "Installation or repository is paused or excluded"
+			case job.Waiting.Reason == "":
+				job.Waiting.Reason = "Outside the pilot routing targets"
+			}
+		}
+	}
+	if o.assignmentView != nil {
+		page.Pilot = true
+		items, err := o.assignmentView(ctx)
+		if err != nil {
+			return page, err
+		}
+		page.Assignments = items
+	}
+	return page, nil
+}
+
+func (s jobStore) dashboardJobs(ctx context.Context, installation Installation, repo Repository) ([]dashboardJob, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT job_id, run_id, attempt, name, profile, state, conclusion, runner_id
+		FROM github_jobs WHERE installation_id = ? AND repository_id = ? AND state < 3
+		UNION ALL SELECT * FROM (
+			SELECT job_id, run_id, attempt, name, profile, state, conclusion, runner_id
+			FROM github_jobs WHERE installation_id = ? AND repository_id = ? AND state = 3
+			ORDER BY job_id DESC LIMIT 50
+		)`, installation.ID, repo.ID, installation.ID, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jobs []dashboardJob
+	for rows.Next() {
+		job := dashboardJob{Organization: installation.Organization, Repository: repo.Name, RepositoryID: repo.ID, InstallationID: installation.ID}
+		var id, runID int64
+		if err := rows.Scan(&id, &runID, &job.Attempt, &job.Name, &job.Profile, &job.State, &job.Conclusion, &job.RunnerID); err != nil {
+			return nil, err
+		}
+		job.URL = fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d", installation.Organization, repo.Name, runID, id)
+		job.ID = id
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}

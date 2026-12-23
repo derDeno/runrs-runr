@@ -1,0 +1,22 @@
+{
+  "installations": [1001, 1002],
+  "hosts": {
+    "linux-01": ["general", "android"]
+  },
+  "parallel_per_host": 2,
+  "profiles": {
+    "general": {
+      "parallel": 1,
+      "cpus": 2,
+      "memory_bytes": 3221225472,
+      "min_free_bytes": 8589934592
+    },
+    "android": {
+      "parallel": 1,
+      "cpus": 2,
+      "memory_bytes": 4294967296,
+      "min_free_bytes": 12884901888
+    }
+  },
+  "idle_timeout": "2m"
+}

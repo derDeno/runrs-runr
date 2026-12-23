@@ -1,0 +1,157 @@
+// Package host implements the versioned controller-to-host protocol.
+package host
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+)
+
+const Version = 2
+
+var identifier = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+
+type Disk struct {
+	Path      string `json:"path"`
+	FreeBytes uint64 `json:"free_bytes"`
+}
+
+type Resources struct {
+	OS             string            `json:"os"`
+	Arch           string            `json:"arch"`
+	CPUs           int               `json:"cpus"`
+	FreeRAM        uint64            `json:"free_ram_bytes"`
+	Disks          []Disk            `json:"disks"`
+	Profiles       []string          `json:"profiles"`
+	DockerRoot     string            `json:"docker_root,omitempty"`
+	WorkRoot       string            `json:"work_root,omitempty"`
+	TotalRAM       uint64            `json:"total_ram_bytes,omitempty"`
+	Parallel       int               `json:"parallel,omitempty"`
+	Installations  []int64           `json:"installations,omitempty"`
+	Toolchains     map[string]string `json:"toolchains,omitempty"`
+	ToolchainError string            `json:"toolchain_error,omitempty"`
+}
+
+type Assignment struct {
+	ID             string `json:"id"`
+	Profile        string `json:"profile"`
+	JIT            string `json:"jit,omitempty"`
+	Action         string `json:"action,omitempty"`
+	PolicyRevision int64  `json:"-"`
+	InstallationID int64  `json:"installation_id,omitempty"`
+	CacheBytes     uint64 `json:"cache_bytes,omitempty"`
+	CacheHours     int    `json:"cache_hours,omitempty"`
+}
+
+const (
+	Prepare = "prepare"
+	Start   = "start"
+	Cancel  = "cancel"
+	Stop    = "stop"
+)
+
+func (a Assignment) action() string {
+	if a.Action == "" {
+		return Start
+	}
+	return a.Action
+}
+
+type Status struct {
+	ID       string `json:"id"`
+	Profile  string `json:"profile"`
+	Phase    string `json:"phase"`
+	Reason   string `json:"reason,omitempty"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+}
+
+const (
+	Prepared = "prepared"
+	Starting = "starting"
+	Running  = "running"
+	Exited   = "exited"
+	Cleaned  = "cleaned"
+	Rejected = "rejected"
+	Blocked  = "blocked"
+)
+
+type Poll struct {
+	Version   int       `json:"version"`
+	Resources Resources `json:"resources"`
+	Statuses  []Status  `json:"statuses"`
+}
+
+type Reply struct {
+	Version    int         `json:"version"`
+	Assignment *Assignment `json:"assignment,omitempty"`
+	Cache      *CacheRules `json:"cache,omitempty"`
+}
+
+type CacheLimit struct {
+	Bytes       uint64
+	Hours       int
+	DiskReserve uint64
+}
+type CacheRules struct {
+	Host     CacheLimit
+	Profiles map[string]CacheLimit
+}
+
+func (p Poll) valid() bool {
+	r := p.Resources
+	if p.Version != Version || r.CPUs <= 0 || r.Parallel < 0 || r.Parallel > 2 || (r.OS != "linux" && r.OS != "darwin") {
+		return false
+	}
+	if r.OS == "darwin" {
+		if (r.Arch != "amd64" && r.Arch != "arm64") || r.Parallel != 1 || r.WorkRoot == "" || r.DockerRoot != "" ||
+			len(r.Installations) == 0 || len(r.ToolchainError) > 160 || len(r.Profiles) > 1 ||
+			(len(r.Profiles) == 1 && (r.Profiles[0] != "macos" || r.ToolchainError != "" ||
+				r.Toolchains["xcode"] == "" || r.Toolchains["swift"] == "" || r.Toolchains["flutter"] == "")) {
+			return false
+		}
+		for _, id := range r.Installations {
+			if id <= 0 {
+				return false
+			}
+		}
+		for tool, version := range r.Toolchains {
+			if (tool != "xcode" && tool != "swift" && tool != "flutter") || len(version) > 160 {
+				return false
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, status := range p.Statuses {
+		if !identifier.MatchString(status.ID) || !identifier.MatchString(status.Profile) || seen[status.ID] || len(status.Reason) > 256 {
+			return false
+		}
+		switch status.Phase {
+		case Prepared, Starting, Running, Exited, Cleaned, Rejected, Blocked:
+		default:
+			return false
+		}
+		seen[status.ID] = true
+	}
+	return true
+}
+
+func decode(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	in := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	in.DisallowUnknownFields()
+	if err := in.Decode(dst); err != nil {
+		return err
+	}
+	if in.Decode(new(any)) != io.EOF {
+		return errors.New("expected a single JSON value")
+	}
+	return nil
+}
+
+func send(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}

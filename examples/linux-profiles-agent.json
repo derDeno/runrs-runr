@@ -1,0 +1,30 @@
+{
+  "controller": "https://runner-controller.example.net:8443",
+  "ca_file": "host-ca.crt",
+  "enrollment_file": "enrollment.code",
+  "docker_socket": "/var/run/docker.sock",
+  "parallel": 2,
+  "trusted_docker": true,
+  "cache_helper_image": "docker:29.10.2-dind",
+  "profiles": {
+    "general": {
+      "image": "runner-runner-general:2.339.1-node24.12.0",
+      "cpus": 2,
+      "memory_bytes": 3221225472,
+      "min_free_bytes": 8589934592,
+      "cache_kind": "general",
+      "cache_version": "node24-py312-docker29",
+      "docker_image": "docker:29.10.2-dind",
+      "docker_memory_bytes": 1610612736,
+      "docker_millicpus": 1000
+    },
+    "android": {
+      "image": "runner-runner-android:2.339.1-flutter3.50.1",
+      "cpus": 2,
+      "memory_bytes": 4294967296,
+      "min_free_bytes": 12884901888,
+      "cache_kind": "android",
+      "cache_version": "flutter3501-java21-api36-ndk28"
+    }
+  }
+}

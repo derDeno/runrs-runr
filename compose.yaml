@@ -1,0 +1,31 @@
+services:
+  controller:
+    build: .
+    image: runner-runner:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - controller-state:/state
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 1s
+      retries: 10
+  agent:
+    profiles: ["simulation"]
+    image: runner-runner:local
+    entrypoint: ["agent"]
+    command: ["-controller=http://controller:8080", "-data=/state"]
+    depends_on:
+      controller:
+        condition: service_healthy
+    volumes:
+      - agent-state:/state
+volumes:
+  controller-state:
+  agent-state:

@@ -1,0 +1,152 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.}} · Runner Runner</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem system-ui, sans-serif; }
+  main { max-width: 76rem; margin: 2rem auto; padding: 0 1.25rem; }
+  h1 { margin: 1rem 0; } h2 { margin-top: 2rem; }
+  button, input, select { font: inherit; padding: .3rem .5rem; }
+  .inline { display: inline-flex; flex-wrap: wrap; gap: .4rem; align-items: baseline; margin: .25rem .25rem .25rem 0; }
+  .fields { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+  .fields label { display: grid; gap: .2rem; } .fields input[type=number] { width: 9em; }
+  article { padding: .6rem 0; border-top: 1px solid GrayText; }
+  .table { overflow-x: auto; } table { width: 100%; border-collapse: collapse; }
+  th, td { padding: .55rem; border-bottom: 1px solid GrayText; text-align: left; }
+  .notice { border-left: .25rem solid currentColor; padding-left: .8rem; }
+  code { overflow-wrap: anywhere; } ul { margin: .5rem 0; } summary { cursor: pointer; }
+</style></head><body><main>
+{{end}}
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.}}">{{end}}
+{{define "login"}}{{template "head" "Sign in"}}
+<h1>Sign in</h1>
+{{if .}}<p class="notice" role="status">{{.}}</p>{{end}}
+<form class="fields" method="post" action="/login">
+  <label>Username <input name="username" autocomplete="username" required></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button>Sign in</button>
+</form></main></body></html>{{end}}
+
+{{define "manage"}}{{template "head" "Administration"}}
+<nav><a href="/">Job queue</a> <form class="inline" method="post" action="/logout">{{template "csrf" .CSRF}}<button>Sign out</button></form></nav>
+<h1>Administration</h1>
+{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+{{if .Invitation}}
+<p>Enrollment code <code>{{.Invitation}}</code></p>
+<p>On the Linux host, place the code in the configured enrollment file and run <code>{{.Command}}</code>.</p>
+{{end}}
+
+<h2>Scheduling</h2>
+{{if .Pilot}}
+<form class="inline" method="post" action="/admin">{{template "csrf" .CSRF}}
+  {{if .Paused}}<span>New starts paused</span><button name="action" value="resume">Resume starts</button>
+  {{else}}<span>New starts enabled</span><button name="action" value="pause">Pause starts</button>{{end}}
+</form>
+{{else}}<p>The controller is observing GitHub jobs.</p>{{end}}
+
+<h2>GitHub installations</h2>
+<p>App keys are referenced in the controller configuration. Repository selection for a pilot must match the runner group's access settings in GitHub.</p>
+{{range .Connections}}
+{{$connection := .}}
+<article>
+  <h3>{{.Organization}}</h3>
+  <p>{{.App}} · Installation {{.ID}} · {{.State}}{{if $.Pilot}}{{if .Pilot}} · Pilot enabled{{else}} · Observe only{{end}}{{end}}</p>
+  <form class="inline" method="post" action="/admin">{{template "csrf" $.CSRF}}
+    <input type="hidden" name="target" value="{{.ID}}">
+    <button name="action" value="test connection">Test connection</button>
+  </form>
+  <form class="inline" method="post" action="/admin">{{template "csrf" $.CSRF}}
+    <input type="hidden" name="target" value="{{.ID}}">
+    <label>Access <select name="value">
+      <option{{if eq .State "active"}} selected{{end}}>active</option>
+      <option{{if eq .State "paused"}} selected{{end}}>paused</option>
+      <option{{if eq .State "disconnected"}} selected{{end}}>disconnected</option>
+    </select></label>
+    <button name="action" value="connection">Save access</button>
+  </form>
+  {{if $.Pilot}}<form class="inline" method="post" action="/admin">{{template "csrf" $.CSRF}}
+    <input type="hidden" name="target" value="{{.ID}}">
+    {{if .Pilot}}<input type="hidden" name="value" value="false"><button name="action" value="pilot">Remove from pilot</button>
+    {{else}}<input type="hidden" name="value" value="true"><button name="action" value="pilot">Enable pilot</button>{{end}}
+  </form>{{end}}
+  <ul>{{range .Repos}}<li>
+      <form class="inline" method="post" action="/admin">{{template "csrf" $.CSRF}}
+        <input type="hidden" name="target" value="{{$connection.ID}}">
+        <input type="hidden" name="repo" value="{{.ID}}">
+        <span>{{.Name}}</span>
+        {{if .Selected}}<input type="hidden" name="value" value="false"><button name="action" value="repository">Exclude repository</button>
+        {{else}}<input type="hidden" name="value" value="true"><button name="action" value="repository">Select repository</button>{{end}}
+      </form>
+    </li>{{end}}</ul>
+</article>
+{{end}}
+
+<h2>Hosts</h2>
+{{if .HasHosts}}
+<form class="inline" method="post" action="/admin">{{template "csrf" .CSRF}}
+  <label>Host name <input name="target" pattern="[a-z0-9][a-z0-9-]{0,47}" required></label>
+  <button name="action" value="invite">Create invitation</button>
+</form>
+{{range .Hosts}}<article>
+  <h3>{{.Name}}</h3>
+  <p>{{.Enrollment}}{{if .Draining}} · Draining{{end}}{{if .LastSeen}} · Last contact {{.LastSeen}}{{if not .Fresh}} · Offline or stale{{end}}{{end}}</p>
+  {{with .Poll}}<p>{{.Resources.OS}} / {{.Resources.Arch}} · {{.Resources.CPUs}} CPUs · {{.Resources.FreeRAM}} bytes available RAM{{if .Resources.Parallel}} · {{.Resources.Parallel}} agent slots{{end}}</p>
+  {{if .Resources.ToolchainError}}<p>{{.Resources.ToolchainError}}</p>{{end}}
+  {{if .Resources.Toolchains}}<ul>{{range $tool, $version := .Resources.Toolchains}}<li>{{$tool}} · {{$version}}</li>{{end}}</ul>{{end}}
+  <ul>{{range .Resources.Disks}}<li><code>{{.Path}}</code> · {{.FreeBytes}} bytes free</li>{{end}}
+      {{range .Statuses}}{{if and (ne .Phase "cleaned") (ne .Phase "rejected")}}<li><a href="/admin/runner?id={{.ID}}">{{.ID}}</a> · {{.Phase}}{{if .Reason}} · {{.Reason}}{{end}}</li>{{end}}{{end}}</ul>{{end}}
+  {{if eq .Enrollment "pending approval"}}
+    <p>Reported fingerprint <code>{{.Fingerprint}}</code></p>
+    <form class="inline" method="post" action="/admin">{{template "csrf" $.CSRF}}
+      <input type="hidden" name="target" value="{{.Name}}">
+      <label>Fingerprint from the host <input name="fingerprint" required></label>
+      <button name="action" value="approve">Approve host</button>
+    </form>
+  {{end}}
+  {{if eq .Enrollment "enrolled"}}
+    <form class="inline" method="post" action="/admin">{{template "csrf" $.CSRF}}
+      <input type="hidden" name="target" value="{{.Name}}">
+      {{if .Draining}}<button name="action" value="accept jobs">Accept new jobs</button>
+      {{else}}<button name="action" value="drain">Drain host</button>{{end}}
+    </form>
+  {{end}}
+  {{if or .Draining (eq .Enrollment "invited") (eq .Enrollment "pending approval")}}
+    {{if ne .Enrollment "revoked"}}<form class="inline" method="post" action="/admin">{{template "csrf" $.CSRF}}
+      <input type="hidden" name="target" value="{{.Name}}">
+      <button name="action" value="revoke">Revoke host access</button>
+    </form>{{end}}
+  {{end}}
+</article>{{end}}
+{{else}}<p>The host listener is disabled.</p>{{end}}
+
+{{if .Pilot}}<h2>Resource policies</h2>
+<p>Limits apply to new starts. Leave parallel slots blank to inherit the configured limit. Cache budgets apply when namespaces become idle.</p>
+{{range .Limits}}<article><details>
+  <summary>{{.Scope}} · {{.Name}}{{if .Profile}} · {{.Profile}}{{end}}</summary>
+  <form class="fields" method="post" action="/admin">
+    {{template "csrf" $.CSRF}}<input type="hidden" name="target" value="{{.Name}}">
+    <input type="hidden" name="scope" value="{{.Scope}}"><input type="hidden" name="profile" value="{{.Profile}}">
+    <label>Parallel slots <input type="number" min="0" name="parallel" {{if .Limits.Parallel}}value="{{.Limits.Parallel}}"{{end}}></label>
+    <label>CPU reserve <input type="number" min="0" name="cpu" value="{{.Limits.ReserveCPU}}"></label>
+    <label>RAM reserve (bytes) <input type="number" min="0" name="ram" value="{{.Limits.ReserveRAM}}"></label>
+    <label>Disk reserve (bytes) <input type="number" min="0" name="disk" value="{{.Limits.ReserveDisk}}"></label>
+    <label>Cache budget (bytes) <input type="number" min="0" name="cache_bytes" value="{{.Limits.CacheBytes}}"></label>
+    <label>Cache age (hours) <input type="number" min="0" name="cache_hours" value="{{.Limits.CacheHours}}"></label>
+    {{if eq .Scope "host-profile"}}<label>Clear host override <input type="checkbox" name="remove" value="true"></label>{{end}}
+    <button name="action" value="limits">Save policy</button>
+  </form>
+</details></article>{{end}}{{end}}
+
+<h2>Audit log</h2>
+<div class="table"><table><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+<tbody>{{range .History}}<tr><td>{{.At.Format "2006-01-02 15:04:05 UTC"}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td><td>{{.Detail}}</td></tr>
+{{else}}<tr><td colspan="5">No audit entries.</td></tr>{{end}}</tbody></table></div>
+</main></body></html>{{end}}
+
+{{define "runner"}}{{template "head" "Assignment history"}}
+<nav><a href="/">Job queue</a> · <a href="/admin">Administration</a></nav>
+<h1>Assignment history</h1>
+{{with index . 0}}<p><code>{{.ID}}</code> · {{.Organization}} · {{.Host}} · {{.Profile}}</p>{{end}}
+<div class="table"><table><thead><tr><th>Time</th><th>Phase</th><th>Reason</th><th>Runner ID</th><th>Job ID</th></tr></thead>
+<tbody>{{range .}}<tr><td>{{.Updated}}</td><td>{{.Phase}}</td><td>{{.Reason}}</td>
+<td>{{if .RunnerID}}{{.RunnerID}}{{else}}—{{end}}</td><td>{{if .JobID}}{{.JobID}}{{else}}—{{end}}</td></tr>{{end}}</tbody></table></div>
+</main></body></html>{{end}}

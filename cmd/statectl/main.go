@@ -1,0 +1,35 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+
+	"github.com/derDeno/runner-runner/internal/state"
+)
+
+func main() {
+	data := flag.String("data", "data", "controller state directory")
+	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, *data, flag.Args()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, data string, args []string) error {
+	if len(args) == 2 {
+		switch args[0] {
+		case "backup":
+			return state.Backup(ctx, data, args[1])
+		case "restore":
+			return state.Restore(ctx, data, args[1])
+		}
+	}
+	return errors.New("usage: statectl [-data PATH] backup ARCHIVE | restore ARCHIVE")
+}
