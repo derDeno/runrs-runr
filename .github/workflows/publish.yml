@@ -44,7 +44,12 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runrs-runr-agent-${{ env.BUILD_TAG }}
-          path: dist/*.tar.gz
+          path: dist/runrs-runr-agent-linux-*.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-release-input
+          path: dist/runrs-runr-agent-darwin-arm64-*.tar.gz
           if-no-files-found: error
 
   build:
@@ -151,3 +156,46 @@ jobs:
           publish linux-runner-base -linux amd64 arm64
           publish general -general amd64 arm64
           publish android -android amd64
+
+  release-macos:
+    name: Publish macOS agent release
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: macos-release-input
+          path: release
+      - name: Publish the Apple silicon archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+        run: |
+          tag="macos-agent-$BUILD_TAG-$GITHUB_SHA"
+          archive="runrs-runr-agent-darwin-arm64-$BUILD_TAG.tar.gz"
+          test -s "release/$archive"
+          prerelease=true
+          latest=false
+          if [[ "$BUILD_TAG" == latest ]]; then
+            prerelease=false
+            latest=true
+          fi
+          if ! release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "macOS agent ($BUILD_TAG) · ${GITHUB_SHA:0:8}" \
+              --notes "Apple silicon (arm64) agent built from [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA). [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
+            release=$(gh release view "$tag" --json isDraft,targetCommitish)
+          fi
+          jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<<"$release" >/dev/null
+          if jq -e '.isDraft' <<<"$release" >/dev/null; then
+            gh release upload "$tag" "release/$archive" --clobber
+            gh release edit "$tag" --draft=false --prerelease="$prerelease" --latest="$latest"
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')" = "$GITHUB_SHA"
+          gh release view "$tag" --json assets,isDraft,isPrerelease,url | jq -er \
+            --arg archive "$archive" --argjson prerelease "$prerelease" \
+            'select(.isDraft == false and .isPrerelease == $prerelease and any(.assets[]; .name == $archive)) | .url'
