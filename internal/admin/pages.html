@@ -30,6 +30,7 @@
 <nav><a href="/">Job queue</a> <form class="inline" method="post" action="/logout">{{template "csrf" .CSRF}}<button>Sign out</button></form></nav>
 <h1>Administration</h1>
 <p>Controller build <code>{{.ControllerBuild}}</code></p>
+{{if .Managed}}<p><a href="/admin/configuration">Controller setup</a></p>{{end}}
 {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Invitation}}
 <p>Enrollment code <code>{{.Invitation}}</code></p>
@@ -45,7 +46,7 @@
 {{else}}<p>The controller is observing GitHub jobs.</p>{{end}}
 
 <h2>GitHub installations</h2>
-<p>App keys are referenced in the controller configuration. Repository selection for a pilot must match the runner group's access settings in GitHub.</p>
+<p>Repository selection must match the runner group's access settings in GitHub.</p>
 {{range .Connections}}
 {{$connection := .}}
 <article>

@@ -198,12 +198,16 @@ func (p *Pilot) VerifyGroup(ctx context.Context, installation int64) error {
 	if policy.Installation(installation) != control.Active {
 		return errors.New("installation is paused or disconnected")
 	}
-	expected := 0
+	expected := make(map[int64]bool)
 	for _, repo := range client.installation.Repositories {
 		if policy.Observes(installation, repo.ID) {
-			expected++
+			expected[repo.ID] = true
 		}
 	}
+	return verifyGroup(ctx, client, root, expected)
+}
+
+func verifyGroup(ctx context.Context, client *api, root string, expected map[int64]bool) error {
 	route := fmt.Sprintf("%s/runner-groups/%d", root, client.installation.RunnerGroupID)
 	var group struct {
 		ID           int64
@@ -224,9 +228,9 @@ func (p *Pilot) VerifyGroup(ctx context.Context, installation int64) error {
 		FullName string `json:"full_name"`
 	}
 	var selected []int64
-	err = list(ctx, client, route+"/repositories?per_page=100", "repositories", func(remote remoteRepo) error {
+	err := list(ctx, client, route+"/repositories?per_page=100", "repositories", func(remote remoteRepo) error {
 		repo := allowedRepo(client.installation, remote.ID)
-		if repo == nil || !policy.Observes(installation, remote.ID) || !remote.Private ||
+		if repo == nil || !expected[remote.ID] || !remote.Private ||
 			!strings.EqualFold(remote.FullName, client.installation.Organization+"/"+repo.Name) {
 			return errors.New("runner group grants access outside the private pilot repositories")
 		}
@@ -237,7 +241,7 @@ func (p *Pilot) VerifyGroup(ctx context.Context, installation int64) error {
 		return err
 	}
 	sort.Slice(selected, func(i, j int) bool { return selected[i] < selected[j] })
-	if expected == 0 || len(selected) != expected {
+	if len(expected) == 0 || len(selected) != len(expected) {
 		return errors.New("runner group repository list differs from the pilot allowlist")
 	}
 	for i := 1; i < len(selected); i++ {

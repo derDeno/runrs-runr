@@ -43,7 +43,7 @@ type limitView struct {
 type managementPage struct {
 	ControllerBuild                   buildinfo.Info
 	CSRF, Notice, Invitation, Command string
-	Pilot, Paused, HasHosts           bool
+	Pilot, Paused, HasHosts, Managed  bool
 	Connections                       []connectionView
 	Hosts                             []hostView
 	Limits                            []limitView
@@ -64,7 +64,7 @@ func (s *Server) management(w http.ResponseWriter, r *http.Request, notice, invi
 	data := managementPage{
 		ControllerBuild: buildinfo.Current(),
 		CSRF:            ctx.Value(sessionKey{}).(session).csrf, Notice: notice, Invitation: invitation, Command: command,
-		Pilot: s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
+		Pilot: s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil, Managed: s.Managed,
 	}
 	for _, connection := range s.Observer.Connections() {
 		entry := connectionView{Connection: connection, State: state.Installation(connection.ID),

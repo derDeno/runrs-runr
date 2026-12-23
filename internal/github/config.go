@@ -69,6 +69,59 @@ func (s *Settings) prepare(base string) error {
 		return fmt.Errorf("admin password: %w", err)
 	}
 	s.password = string(password)
+	return s.prepareApps(func(app *App) error {
+		key, err := readSecret(base, app.PrivateKeyFile)
+		if err != nil {
+			return err
+		}
+		app.key, err = parseKey(key)
+		if err != nil {
+			return err
+		}
+		app.secret, err = readSecret(base, app.WebhookSecretFile)
+		return err
+	})
+}
+
+type Credentials struct {
+	Name, ClientID, PrivateKey, WebhookSecret string
+}
+
+func (c Credentials) app() (App, error) {
+	if !segment.MatchString(c.Name) || c.ClientID == "" || c.WebhookSecret == "" {
+		return App{}, errors.New("app name, client ID and webhook secret are required")
+	}
+	key, err := parseKey([]byte(c.PrivateKey))
+	return App{Name: c.Name, ClientID: c.ClientID, key: key, secret: []byte(c.WebhookSecret)}, err
+}
+
+type ManagedApp struct {
+	Credentials
+	Installations []Installation
+}
+
+func ManagedSettings(profiles map[string]string, apps []ManagedApp) (Settings, error) {
+	settings := Settings{Profiles: profiles, interval: time.Minute}
+	for _, spec := range apps {
+		if len(spec.Installations) == 0 {
+			continue
+		}
+		app, err := spec.Credentials.app()
+		if err != nil {
+			return settings, err
+		}
+		app.Installations = spec.Installations
+		settings.Apps = append(settings.Apps, app)
+	}
+	if len(settings.Apps) == 0 {
+		return settings, nil
+	}
+	err := settings.prepareApps(func(*App) error { return nil })
+	return settings, err
+}
+
+func (s *Settings) prepareApps(load func(*App) error) error {
+	var err error
 	s.interval = time.Minute
 	if s.SyncInterval != "" {
 		s.interval, err = time.ParseDuration(s.SyncInterval)
@@ -95,15 +148,8 @@ func (s *Settings) prepare(base string) error {
 			return fmt.Errorf("invalid or duplicate app %q", app.Name)
 		}
 		seenApps[app.Name] = true
-		key, err := readSecret(base, app.PrivateKeyFile)
-		if err != nil {
-			return fmt.Errorf("app %s private key: %w", app.Name, err)
-		}
-		if app.key, err = parseKey(key); err != nil {
-			return fmt.Errorf("app %s: %w", app.Name, err)
-		}
-		if app.secret, err = readSecret(base, app.WebhookSecretFile); err != nil {
-			return fmt.Errorf("app %s webhook secret: %w", app.Name, err)
+		if err := load(app); err != nil {
+			return fmt.Errorf("app %s credentials: %w", app.Name, err)
 		}
 		for _, install := range app.Installations {
 			if install.ID <= 0 || seenInstallations[install.ID] || !segment.MatchString(install.Organization) ||

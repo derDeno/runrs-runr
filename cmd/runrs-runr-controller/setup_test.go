@@ -1,0 +1,92 @@
+package main
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/derDeno/runrs-runr/internal/host"
+)
+
+func TestBootstrapWindowAndOrigin(t *testing.T) {
+	data := t.TempDir()
+	if err := writeSetupCode(data, "first-code"); err != nil {
+		t.Fatal(err)
+	}
+	server := &managedServer{data: data, deadline: time.Now().Add(setupWindow)}
+	request := func(method, address, origin, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, address, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", origin)
+		server.bootstrap(w, r)
+		return w
+	}
+	if w := request("GET", "http://localhost:8082/setup", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "One-time setup code") {
+		t.Fatalf("unexpected setup response: %d %s", w.Code, w.Body)
+	}
+	if w := request("POST", "http://localhost:8082/setup", "http://example.test", "code=first-code"); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin POST returned %d", w.Code)
+	}
+	server.deadline = time.Now().Add(-time.Second)
+	for _, method := range []string{"GET", "POST"} {
+		if w := request(method, "http://localhost:8082/setup", "http://localhost:8082", "code=first-code"); w.Code != http.StatusGone {
+			t.Fatalf("expired setup %s returned %d", method, w.Code)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(data, setupCodeFile)); !os.IsNotExist(err) {
+		t.Fatalf("expired code file should no longer exist: %v", err)
+	}
+}
+
+func TestSharedPortUsesTLSForAgents(t *testing.T) {
+	cert, key, err := host.CreateAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := host.ManagedAuthority(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsListener := sharePort(listener, ca.ServerTLS("127.0.0.1"))
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil {
+			io.WriteString(w, "agent")
+			return
+		}
+		io.WriteString(w, "web")
+	})}
+	go server.Serve(tlsListener)
+	t.Cleanup(func() { _ = server.Close() })
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(cert) {
+		t.Fatal("generated CA could not be loaded")
+	}
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
+	}}
+	for _, tt := range []struct{ scheme, body string }{{"http", "web"}, {"https", "agent"}} {
+		response, err := client.Get(tt.scheme + "://" + listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || string(body) != tt.body {
+			t.Fatalf("%s: returned %q, err=%v", tt.scheme, body, err)
+		}
+	}
+}

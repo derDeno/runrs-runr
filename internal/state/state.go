@@ -18,7 +18,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
-var databases = []string{"state.db", "github.db", "hosts.db", "pilot.db", "control.db"}
+var databases = []string{"state.db", "github.db", "hosts.db", "pilot.db", "control.db", "setup.db"}
 
 const controllerLock = ".controller.lock"
 const operatorLock = ".operator.lock"

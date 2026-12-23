@@ -12,6 +12,27 @@ runrs-runr — A self-hosted controller for on-demand GitHub Actions runners acr
 
 The [controller Compose file](compose.controller.yaml) and [client-image Compose file](compose.clients.yaml) pull the `dev` tags by default. Set `RUNRS_RUNR_TAG=latest` to use the images built on `main`.
 
+
+## Set up the controller in a browser
+
+Copy [compose.controller.yaml](compose.controller.yaml) to the Docker host. Choose the published port and a writable mount at `/state`. The example uses a Docker volume and publishes the port on loopback. Agents on other machines also connect to this port, so bind it to a reachable private interface or publish it on the host and restrict access with your firewall. For a bind mount, give the service user (UID `10001` with standard Docker UID mapping) access to the directory before starting Compose.
+
+```sh
+docker compose -f compose.controller.yaml up -d --wait
+docker compose -f compose.controller.yaml exec -T runrs-runr-controller cat /state/.setup-code
+```
+
+Open `http://localhost:8082/` on the Docker host or through an SSH tunnel to that port. The unclaimed controller opens a 15-minute window on each start. Enter the one-time code and set the password for `admin`. If the window closes first, restart the service and read the new code. Once the administrator account exists, the initial setup stays closed across restarts. The remaining setup pages require sign-in and are available without a time limit.
+
+In **Controller setup**:
+
+1. Enter the private HTTPS address agents use on the published port. The controller creates its own host CA and serves agent HTTPS on the same TCP port as the local HTTP interface. Host agents trust that CA from their enrollment bundle. If you use an HTTPS reverse proxy for remote administration, enter its private HTTPS origin and preserve the original `Host` header. For GitHub webhooks, forward `POST /webhooks/github/*` from your public HTTPS reverse proxy to the same controller HTTP port. GitHub needs a public HTTPS route for webhook delivery. API discovery and reconciliation use outbound HTTPS.
+2. Create a GitHub App through GitHub’s registration screen or import an existing App. Install the App in each organization in GitHub, then select private repositories and choose or create a restricted runner group. The UI discovers installation, repository and group IDs.
+3. Pick each host’s platform and profiles, save the resource budgets, and download the host bundle. Transfer it securely and run its installer with the corresponding release assets. macOS still needs Xcode, a prepared Apple silicon Flutter SDK and a standard account per installation. Approve the reported fingerprint under **Administration** within 15 minutes.
+4. Use **Resume starts** after checking the host report and GitHub connection. Run the provided test workflow in a selected private repository. Pause starts and wait for cleanup before changing a running scheduler’s configuration.
+
+Keep the mount when replacing or restarting the controller. The managed setup, App credentials, host CA and SQLite state all live there. Controller backups include the managed setup database. Restrict access to those backups as you would the original data. The [file-based deployment](#observe-github-actions-jobs-with-config-files) remains available for existing installations.
+
 ## Identify deployed versions
 
 Published binaries and OCI labels record the version and source revision. Both branches read the version from [VERSION](VERSION). A `dev` build displays a version such as `0.1.0-dev+g123456789abc` and publishes `:0.1.0-dev-g123456789abc` alongside `:dev`. The equivalent stable release uses `0.1.0` as its version and keeps the commit separately in build metadata. Set `RUNRS_RUNR_TAG` to the desired image tag and use the same image reference in the Linux agent profile settings.
@@ -56,7 +77,9 @@ In the controller log, the first assignment reaches `cleaned` before the second 
 
 The simulation endpoints are unauthenticated and intended for local use. Compose publishes the controller on loopback. Keep the controller database and agent start records together if you restart the simulation.
 
-## Observe GitHub Actions jobs
+## Observe GitHub Actions jobs with config files
+
+These instructions apply to the file-based deployment. For new Docker deployments, use [browser setup](#set-up-the-controller-in-a-browser).
 
 The GitHub mode accepts signed job events, reconciles the job list through the REST API, and serves a read-only dashboard. It does not register or start runners. Jobs enter the dashboard when their labels match exactly one configured profile.
 
@@ -65,10 +88,10 @@ The GitHub mode accepts signed job events, reconciles the job list through the R
 3. Configure GitHub's HTTPS webhook URL as `https://<your-host>/webhooks/github/<app-name>`. Route that POST path through your HTTPS reverse proxy to port `8081`. Serve the dashboard on the private network behind HTTPS if accessed remotely. Both ports in the example are published to loopback.
 
 ```sh
-docker compose -f compose.controller.yaml up --pull always -d --wait
+docker compose -p runrs-runr-github -f compose.github.yaml up --build -d --wait
 ```
 
-Set `RUNRS_RUNR_CONTROLLER_IMAGE` to deploy a specific controller image. To build from source, run `docker compose -p runrs-runr-github -f compose.github.yaml up --build -d --wait`.
+The file-based Compose deployment builds the controller locally by default. Keep the existing Compose project name to reuse its state volume.
 
 Open `http://127.0.0.1:8082/` locally and sign in as `admin` with the password file's contents. Use `sync_interval` to configure the reconciliation interval. The default is one minute. The dashboard lists open jobs and up to 50 completed jobs per repository, with the last successful reconciliation per installation.
 
@@ -123,7 +146,7 @@ Upgrade the controller and agent together for host polling protocol v2. Pilot sc
 3. Use a single shared General slot for the first run. The job should target the pilot group and the dedicated label `rr-general`. The controller checks the group's repository list and the returned runner labels before sending any JIT configuration. Set `RUNRS_RUNR_HOST_BIND` to the controller's private interface address if agents connect from another host.
 
    ```sh
-   docker compose -f compose.controller.yaml -f compose.pilot.yaml up --pull always -d --wait
+   docker compose -p runrs-runr-github -f compose.github.yaml -f compose.pilot.yaml up --build -d --wait
    ```
 
 4. Dispatch two jobs from one organization, then one from the other. Verify that the two older jobs receive slots first and each later reservation follows cleanup. Cancel one waiting job and restart the controller during another build with its state volume attached. Record runner IDs, actual job IDs, release timestamps and API usage. Finally, use a harmless manually dispatched job from a private test repository outside the group to verify GitHub's access restriction. Cancel that job once its waiting state is verified.
@@ -218,7 +241,7 @@ Each job has its own home, temp directory and working tree. Pub downloads and Sw
 
 ## Back up and restore controller state
 
-Stop the controller and finish open `hostctl` commands before taking a snapshot. `statectl` refuses an in-use volume or an existing backup file. The archive contains the SQLite databases. Preserve deployment configuration and key files separately using their existing access controls.
+Stop the controller and finish open `hostctl` commands before taking a snapshot. `statectl` refuses an in-use volume or an existing backup file. The archive contains the SQLite databases, including managed configuration and secrets from browser setup. For file-based deployments, preserve deployment configuration and key files separately using their existing access controls.
 
 ```sh
 statectl -data=/state backup /backups/controller.tar.gz

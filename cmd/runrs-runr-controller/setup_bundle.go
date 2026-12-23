@@ -1,0 +1,225 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
+	"github.com/derDeno/runrs-runr/internal/host"
+)
+
+const dind = "docker:29.10.2-dind"
+
+var releasedVersion = regexp.MustCompile("^[0-9]+[.][0-9]+[.][0-9]+(-dev[+]g[0-9a-f]{12})?$")
+
+func releaseImageTag() string {
+	version := buildinfo.Current().Version
+	if releasedVersion.MatchString(version) {
+		return strings.Replace(version, "+", "-", 1)
+	}
+	return "dev"
+}
+
+func (m *managedServer) downloadBundle(w http.ResponseWriter, r *http.Request) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	name := value(r, "name")
+	if revision(r) != m.revision {
+		return errors.New("configuration changed; reload this page")
+	}
+	entry, exists := m.config.Hosts[name]
+	if !exists || m.config.AgentOrigin == "" {
+		return errors.New("save the host and agent address before downloading a bundle")
+	}
+	cfg := m.config
+	config := map[string]any{
+		"controller": cfg.AgentOrigin, "ca_file": "host-ca.crt", "enrollment_file": "enrollment.code",
+	}
+	tag := releaseImageTag()
+	script := linuxInstaller
+	files := []bundleFile{}
+	if entry.Platform == "darwin-arm64" {
+		p := cfg.Profiles["macos"]
+		config["installations"], config["profile"] = entry.Accounts, host.Profile{
+			CPUs: p.CPUs, MemoryBytes: p.MemoryBytes, MinFreeBytes: p.MinFreeBytes, CacheVersion: "xcode-flutter",
+		}
+		config["work_root"] = "/private/var/lib/runrs-runr-macos/work"
+		config["runner_template"] = "/opt/runrs-runr/runner"
+		config["flutter_template"] = "/opt/runrs-runr/flutter"
+		config["developer_dir"] = "/Applications/Xcode.app/Contents/Developer"
+		script = macInstaller
+		files = append(files, bundleFile{"com.runrs-runr.agent.plist", macService, 0644})
+	} else {
+		config["docker_socket"], config["parallel"] = "/var/run/docker.sock", cfg.Parallel
+		profiles := make(map[string]host.Profile)
+		var pulls []string
+		for _, name := range entry.Profiles {
+			p := cfg.Profiles[name]
+			image := "ghcr.io/derdeno/runrs-runr-" + name + ":" + tag
+			local := host.Profile{Image: image, CPUs: p.CPUs, MemoryBytes: p.MemoryBytes, MinFreeBytes: p.MinFreeBytes}
+			if name != "linux" {
+				local.CacheKind = name
+				local.CacheVersion = map[string]string{
+					"general": "node24-py312-docker29", "android": "flutter3501-java21-api36-ndk28",
+				}[name]
+			}
+			if name == "general" && entry.TrustedDocker {
+				local.DockerImage, local.DockerRAM, local.DockerMilliCPU = dind, p.MemoryBytes/2, p.CPUs*500
+				if local.DockerRAM < 128<<20 {
+					return errors.New("General with Docker needs at least 256 MiB for runner and daemon combined")
+				}
+			}
+			pulls = append(pulls, "docker pull "+image)
+			profiles[name] = local
+		}
+		if slices.Contains(entry.Profiles, "general") || slices.Contains(entry.Profiles, "android") {
+			config["cache_helper_image"], config["trusted_docker"] = dind, entry.TrustedDocker
+			pulls = append(pulls, "docker pull "+dind)
+		}
+		config["profiles"] = profiles
+		script = strings.ReplaceAll(script, "{{ARCH}}", strings.TrimPrefix(entry.Platform, "linux-"))
+		script = strings.Replace(script, "{{PULLS}}", strings.Join(pulls, "\n"), 1)
+		files = append(files, bundleFile{"runrs-runr-agent.service", linuxService, 0644})
+	}
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return err
+	}
+	invitation, err := m.registry.Invite(r.Context(), name)
+	if err != nil {
+		return err
+	}
+	files = append(files, bundleFile{"agent.json", string(data) + "\n", 0600},
+		bundleFile{"host-ca.crt", string(cfg.CACert), 0644},
+		bundleFile{"enrollment.code", invitation + "\n", 0600},
+		bundleFile{"install.sh", script, 0700})
+	bundle, err := packBundle(files)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+"-runrs-runr.tar.gz"))
+	_, err = w.Write(bundle)
+	return err
+}
+
+type bundleFile struct {
+	name, content string
+	mode          int64
+}
+
+func packBundle(files []bundleFile) ([]byte, error) {
+	var buffer bytes.Buffer
+	zip := gzip.NewWriter(&buffer)
+	archive := tar.NewWriter(zip)
+	for _, file := range files {
+		err := archive.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.content))})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := archive.Write([]byte(file.content)); err != nil {
+			return nil, err
+		}
+	}
+	err := errors.Join(archive.Close(), zip.Close())
+	return buffer.Bytes(), err
+}
+
+const linuxInstaller = `#!/bin/sh
+set -eu
+[ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
+case "$(uname -m):{{ARCH}}" in x86_64:amd64|aarch64:arm64) ;; *) echo "Wrong host architecture."; exit 1;; esac
+command -v systemctl >/dev/null
+docker version >/dev/null
+[ ! -e /etc/runrs-runr/host-agent.json ] || { echo "A host agent is already configured."; exit 1; }
+bundle_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+umask 077
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tar -xzf "${1:?Pass the Linux agent archive from the corresponding GitHub release.}" -C "$work" runrs-runr-agent
+getent group runrs-runr >/dev/null || groupadd --gid 10001 runrs-runr
+id runrs-runr >/dev/null 2>&1 || useradd --uid 10001 --gid runrs-runr --system --no-create-home --shell /usr/sbin/nologin runrs-runr
+[ "$(id -u runrs-runr):$(id -g runrs-runr)" = "10001:10001" ] || { echo "The service account needs UID and GID 10001."; exit 1; }
+install -m 0755 "$work/runrs-runr-agent" /usr/local/bin/runrs-runr-agent
+install -d -o root -g runrs-runr -m 0750 /etc/runrs-runr
+install -o root -g runrs-runr -m 0640 "$bundle_dir/agent.json" /etc/runrs-runr/host-agent.json
+install -o root -g runrs-runr -m 0640 "$bundle_dir/host-ca.crt" "$bundle_dir/enrollment.code" /etc/runrs-runr/
+install -m 0644 "$bundle_dir/runrs-runr-agent.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now runrs-runr-agent.service
+echo "Compare the agent fingerprint in journalctl -u runrs-runr-agent with Administration > Hosts."
+{{PULLS}}
+`
+
+const linuxService = `[Unit]
+Description=runrs-runr Linux host agent
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+User=runrs-runr
+SupplementaryGroups=docker
+StateDirectory=runrs-runr
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/runrs-runr-agent -host-config=/etc/runrs-runr/host-agent.json -data=/var/lib/runrs-runr
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+`
+
+const macInstaller = `#!/bin/sh
+set -eu
+[ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
+[ "$(uname -m)" = arm64 ] || { echo "This bundle requires Apple silicon."; exit 1; }
+[ ! -e /private/etc/runrs-runr/agent.json ] || { echo "A host agent is already configured."; exit 1; }
+agent=${1:?Pass the Apple silicon agent archive.}
+runner=${2:?Pass the matching actions-runner-osx-arm64 archive.}
+flutter=${3:?Pass the absolute path to the prepared arm64 Flutter SDK directory.}
+[ -x "$flutter/bin/flutter" ]
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -showsdks
+bundle_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+umask 077
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tar -xzf "$agent" -C "$work" runrs-runr-agent
+install -d -o root -g wheel -m 0755 /opt/runrs-runr /private/etc/runrs-runr /private/var/lib/runrs-runr-macos
+install -d -o root -g wheel -m 0700 /private/var/lib/runrs-runr-macos/state
+install -d -o root -g wheel -m 0711 /private/var/lib/runrs-runr-macos/work
+[ ! -e /opt/runrs-runr/runner ] && [ ! -e /opt/runrs-runr/flutter ]
+install -d -m 0755 /opt/runrs-runr/runner /opt/runrs-runr/flutter
+tar -xzf "$runner" -C /opt/runrs-runr/runner
+ditto "$flutter" /opt/runrs-runr/flutter
+chown -R root:wheel /opt/runrs-runr/runner /opt/runrs-runr/flutter
+chmod -R go-w /opt/runrs-runr/runner /opt/runrs-runr/flutter
+install -o root -g wheel -m 0755 "$work/runrs-runr-agent" /opt/runrs-runr/agent
+install -o root -g wheel -m 0600 "$bundle_dir/agent.json" "$bundle_dir/enrollment.code" "$bundle_dir/host-ca.crt" /private/etc/runrs-runr/
+install -o root -g wheel -m 0644 "$bundle_dir/com.runrs-runr.agent.plist" /Library/LaunchDaemons/
+launchctl bootstrap system /Library/LaunchDaemons/com.runrs-runr.agent.plist
+echo "Compare the fingerprint in the agent launchd log with Administration > Hosts."
+`
+
+const macService = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.runrs-runr.agent</string>
+<key>ProgramArguments</key><array><string>/opt/runrs-runr/agent</string><string>-host-config</string><string>/private/etc/runrs-runr/agent.json</string><string>-data</string><string>/private/var/lib/runrs-runr-macos/state</string></array>
+<key>Umask</key><integer>63</integer>
+<key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>10</integer>
+<key>StandardOutPath</key><string>/private/var/lib/runrs-runr-macos/state/launchd.out.log</string>
+<key>StandardErrorPath</key><string>/private/var/lib/runrs-runr-macos/state/launchd.err.log</string>
+</dict></plist>
+`

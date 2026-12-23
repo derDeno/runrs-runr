@@ -1,0 +1,148 @@
+{{define "start"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controller setup · runrs-runr</title>
+<style>
+:root{color-scheme:light dark;--paper:light-dark(#f5f6f7,#15181d);--panel:light-dark(#fff,#20242b);--ink:light-dark(#182233,#edf1f7);--muted:light-dark(#4a5669,#abb7c8);--line:light-dark(#dce2e9,#3b4454);--accent:light-dark(#16479e,#aec9ff);--danger:light-dark(#942c23,#ffb5ad)}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{width:min(980px,100% - 2rem);margin:2rem auto 4rem}main.narrow{max-width:570px;margin-top:8vh}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem;margin-bottom:1.75rem}
+h1,h2,h3{line-height:1.18}h1{font-size:clamp(1.7rem,5vw,2.4rem);margin:0}h2{font-size:1.25rem;margin:0 0 .75rem}h3{font-size:1rem;margin:0 0 .5rem}
+section,.card{background:var(--panel);border:1px solid var(--line);border-radius:.7rem;padding:clamp(1rem,3vw,1.5rem);margin-bottom:1rem}
+fieldset{border:1px solid var(--line);padding:.75rem;margin:.75rem 0;border-radius:.45rem;min-inline-size:0}legend{padding:0 .45rem}
+p{margin:.5rem 0 1rem;color:var(--muted)}p:last-child{margin-bottom:0}a{color:var(--accent);text-underline-offset:.18em}
+form{margin:.75rem 0 0}label{display:grid;gap:.28rem;margin:.65rem 0}label.check{display:flex;align-items:center;gap:.55rem}
+input:not([type=checkbox]),textarea,select,button{font:inherit;border:1px solid var(--line);border-radius:.38rem;padding:.45rem .62rem;background:var(--paper);color:var(--ink);min-width:0}
+input[type=checkbox]{width:1rem;height:1rem}textarea{width:100%;font-family:ui-monospace,monospace}
+button{color:light-dark(white,#122039);background:var(--accent);border-color:transparent;font-weight:650;cursor:pointer;margin-top:.4rem}button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:.5rem 1rem}.error{color:var(--danger);border-color:var(--danger)}
+code,pre{font: .92em ui-monospace,monospace}pre{padding:.75rem;background:var(--paper);border:1px solid var(--line);border-radius:.35rem;overflow:auto}
+summary{cursor:pointer;color:var(--accent);font-weight:600}details{margin:.75rem 0}
+</style></head><body>{{end}}
+{{define "end"}}</main></body></html>{{end}}
+{{define "bootstrap"}}{{template "start"}}<main class="narrow">
+<header><h1>Set up runrs-runr</h1></header>
+<section>
+{{if .Expired}}<h2>Setup window closed</h2><p>Restart the controller to open a new 15-minute window. Use the new setup code after the restart.</p>
+{{else}}<h2>Create the administrator account</h2>
+<p>Initial setup is open for approximately {{.Minutes}} more minutes. Read the one-time code on the Docker host and enter it here.</p>
+<pre>docker compose -f compose.controller.yaml exec -T runrs-runr-controller cat /state/.setup-code</pre>
+{{if .Error}}<div role="alert" class="card error">{{.Error}}</div>{{end}}
+<form method="post" action="/setup">
+<label>One-time setup code<input name="code" type="password" required autocomplete="off"></label>
+<label>Administrator password<input name="password" type="password" minlength="12" maxlength="1024" required autocomplete="new-password"></label>
+<label>Repeat password<input name="confirmation" type="password" minlength="12" maxlength="1024" required autocomplete="new-password"></label>
+<button>Create account</button>
+</form>
+{{end}}</section>{{template "end"}}{{end}}
+{{define "fields"}}<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}">{{end}}
+{{define "configuration"}}{{template "start"}}<main>
+<header><h1>Controller setup</h1><nav><a href="/admin">Administration</a> · <a href="/">Job queue</a></nav></header>
+{{if .Error}}<div class="card error" role="alert">{{.Error}}</div>{{end}}
+<section id="network">
+<h2>Network</h2>
+<p>Agents use HTTPS on the same published port. Enter the private address your hosts will use. For GitHub webhooks, forward <code>/webhooks/github/*</code> from your public HTTPS proxy to this controller’s HTTP port. An administration proxy may use a separate private address.</p>
+<form method="post" action="/admin/configuration">{{template "fields" .}}
+<div class="grid">
+<label>Private agent address<input name="agent_origin" type="url" placeholder="https://ci.example.net:8082" value="{{.AgentOrigin}}"></label>
+<label>Public webhook address<input name="webhook_origin" type="url" placeholder="https://hooks.example.net" value="{{.WebhookOrigin}}"></label>
+<label>Private admin HTTPS address<input name="admin_origin" type="url" placeholder="https://ci-admin.example.net" value="{{.AdminOrigin}}"></label>
+<label>Parallel jobs per Linux host<select name="parallel"><option value="1" {{if eq .Parallel 1}}selected{{end}}>1</option><option value="2" {{if eq .Parallel 2}}selected{{end}}>2</option></select></label>
+</div><button name="action" value="network">Save network</button></form>
+</section>
+<section id="github">
+<h2>GitHub Apps and organizations</h2>
+{{range .Apps}}
+<div class="card"><h3>{{.Name}}</h3>
+<a href="https://github.com/apps/{{.Slug}}/installations/new">Install on GitHub</a> · <a href="/admin/configuration?app={{.Name}}#github">Choose organization</a>
+{{if .HookURL}}<p>Webhook URL <code>{{.HookURL}}</code></p>{{end}}
+{{range .Installations}}<p><strong>{{.Organization}}</strong> · {{index $.Groups .ID}} · {{len .Repositories}} selected repositories</p>{{end}}</div>
+{{end}}
+{{if .SelectedApp}}
+{{if .Installations}}<form method="get" action="/admin/configuration#github"><input type="hidden" name="app" value="{{.SelectedApp}}">
+<label>GitHub organization<select name="installation" required><option value="">Select an organization</option>
+{{range .Installations}}<option value="{{.ID}}" {{if eq .ID $.SelectedInstallation.ID}}selected{{end}}>{{.Organization}}</option>{{end}}</select></label>
+<button>Load repositories and runner groups</button></form>
+{{else}}<p>Install this App in the GitHub organization, then choose the organization again.</p>{{end}}
+{{end}}
+{{if .SelectedInstallation.ID}}
+<form method="post" action="/admin/configuration">{{template "fields" .}}
+<input type="hidden" name="app" value="{{.SelectedApp}}"><input type="hidden" name="installation" value="{{.SelectedInstallation.ID}}">
+<fieldset><legend>Private repositories for {{.SelectedInstallation.Organization}}</legend>
+{{range .Repositories}}<label class="check"><input type="checkbox" name="repositories" value="{{.ID}}">{{.Name}}</label>
+{{else}}<p>Give the App access to a private repository from its installation settings on GitHub.</p>{{end}}
+</fieldset>
+<div class="grid">
+<label>Runner group<select name="group"><option value="create">Create a new private group</option>{{range .RunnerGroups}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
+<label>New group name<input name="group_name" value="runrs-runr" pattern="[a-z0-9][a-z0-9-]{0,47}"></label>
+</div><button name="action" value="connect">Save organization and runner group</button></form>
+{{end}}
+<details><summary>Create a GitHub App</summary>
+<form method="post" action="/admin/configuration">{{template "fields" .}}
+<div class="grid">
+<label>App name<input name="name" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="runrs-runr-ci"></label>
+<label>Owning organization, optional<input name="owner" pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="Leave empty for your GitHub account"></label>
+</div>
+<label class="check"><input type="checkbox" name="multi_org" value="true">Allow installation in other organizations</label>
+<button name="action" value="manifest">Prepare GitHub registration</button></form></details>
+<details><summary>Import an existing GitHub App</summary>
+<p>Use the same app name when replacing its credentials. The app needs Actions read, organization Self-hosted runners write, and the Workflow job webhook subscription.</p>
+<form method="post" action="/admin/configuration">{{template "fields" .}}
+<div class="grid"><label>Local app name<input name="name" required pattern="[a-z0-9][a-z0-9-]{0,47}"></label>
+<label>GitHub Client ID<input name="client_id" required></label></div>
+<label>Private key (PEM)<textarea name="private_key" rows="4" required spellcheck="false"></textarea></label>
+<label>Webhook secret<input name="webhook_secret" type="password" required autocomplete="off"></label>
+<button name="action" value="app">Verify and save App</button></form></details>
+</section>
+<section id="hosts"><h2>Runner hosts</h2>
+{{range $name,$host := .Hosts}}<div class="card">
+<h3>{{$name}}</h3><p>{{$host.Platform}}{{range $host.Profiles}} · {{.}}{{end}}</p>
+<form method="post" action="/admin/configuration">{{template "fields" $}}<input type="hidden" name="name" value="{{$name}}">
+<button name="action" value="bundle">Download enrollment bundle</button></form></div>{{end}}
+<details {{if not .Hosts}}open{{end}}><summary>Configure a host</summary>
+<form method="post" action="/admin/configuration">{{template "fields" .}}
+<div class="grid"><label>Host name<input name="name" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="linux-01"></label>
+<label>Platform<select name="platform"><option value="linux-amd64">Linux x64</option><option value="linux-arm64">Linux ARM64</option><option value="darwin-arm64">macOS Apple silicon</option></select></label></div>
+<fieldset><legend>Runner profiles</legend>
+<label class="check"><input type="checkbox" name="profiles" value="linux">Linux base</label>
+<label class="check"><input type="checkbox" name="profiles" value="general" checked>General</label>
+<label class="check"><input type="checkbox" name="profiles" value="android">Android (Linux x64)</label>
+<label class="check"><input type="checkbox" name="profiles" value="macos">macOS (Apple silicon)</label>
+<label class="check"><input type="checkbox" name="docker" value="true">Give trusted General jobs a private Docker daemon</label>
+</fieldset>
+<details><summary>macOS CI accounts</summary>
+<p>Enter the local standard account for each organization this Mac should serve.</p>
+{{range .Apps}}{{range .Installations}}<label>{{.Organization}}<input name="account_{{.ID}}" placeholder="rr-ci"></label>{{end}}{{end}}
+</details><button name="action" value="host">Save host</button></form></details>
+<p>Transfer the bundle to the host, extract it, and run <code>sudo sh install.sh AGENT_ARCHIVE</code> with the matching <a href="https://github.com/derDeno/runrs-runr/releases">agent release asset</a>. On macOS, pass the matching runner archive and the path to a prepared Apple silicon Flutter SDK as two further arguments. Install and initialize Xcode on the Mac before running the installer.</p>
+<p>The enrollment code is valid for 15 minutes. Compare the fingerprint with the agent log and approve it in <a href="/admin">Administration</a>.</p></section>
+<section id="profiles"><h2>Resource budgets</h2>
+<p>Choose budgets before downloading the host bundle. To change the runtime limits on a provisioned host, update its agent configuration as part of maintenance.</p>
+{{range $name,$profile := .Profiles}}<details><summary>{{$name}}</summary>
+<form method="post" action="/admin/configuration">{{template "fields" $}}<input type="hidden" name="name" value="{{$name}}">
+<div class="grid">
+<label>CPU cores<input name="cpus" type="number" min="1" max="256" value="{{$profile.CPUs}}" required></label>
+<label>RAM (MiB)<input name="ram_mib" type="number" min="128" value="{{mib $profile.MemoryBytes}}" required></label>
+<label>Minimum free disk (MiB)<input name="disk_mib" type="number" min="1" value="{{mib $profile.MinFreeBytes}}" required></label>
+<label>Concurrent jobs for this profile<input name="profile_parallel" type="number" min="1" max="64" value="{{$profile.Parallel}}" required></label>
+</div><button name="action" value="profile">Save budget</button></form></details>{{end}}
+<p><a href="/admin">Manage host reserves, cache budgets and job starts</a>.</p></section>
+<section id="verify"><h2>Run a test job</h2>
+<p>Before enabling starts in Administration, confirm that a private repository is selected and an approved host reports the requested profile. Save this workflow on the repository’s default branch. For the other profiles, use <code>rr-linux</code>, <code>rr-android</code>, or <code>rr-macos</code>.</p>
+{{range .Apps}}{{range .Installations}}<details><summary>{{.Organization}} test workflow</summary>
+<pre>name: runrs-runr test
+on: workflow_dispatch
+permissions: {}
+jobs:
+  smoke:
+    runs-on:
+      group: {{printf "%q" (index $.Groups .ID)}}
+      labels: rr-general
+    timeout-minutes: 5
+    steps:
+      - run: uname -sm</pre></details>{{end}}{{end}}
+<p><a href="/">Check observed jobs and runner assignments</a>.</p>
+</section>{{template "end"}}{{end}}
+{{define "manifest"}}{{template "start"}}<main class="narrow"><header><h1>Create a GitHub App</h1></header>
+<section><p>Review the App permissions at GitHub. After returning, install the App in the organization you want to connect.</p>
+<form method="post" action="{{.Target}}"><input type="hidden" name="manifest" value="{{.Manifest}}"><button>Continue to GitHub</button></form>
+<p><a href="/admin/configuration">Cancel</a></p></section>{{template "end"}}{{end}}

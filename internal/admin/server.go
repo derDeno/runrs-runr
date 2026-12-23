@@ -31,13 +31,17 @@ const sessionName = "runner_session"
 const sessionLifetime = 8 * time.Hour
 
 type Options struct {
-	Origin    string
-	Observer  *github.Observer
-	Store     *control.Store
-	Hosts     *host.Registry
-	Scheduler *scheduler.Scheduler
-	Pilot     scheduler.Config
-	Logger    *slog.Logger
+	Origin       string
+	Observer     *github.Observer
+	Store        *control.Store
+	Hosts        *host.Registry
+	Scheduler    *scheduler.Scheduler
+	Pilot        scheduler.Config
+	Logger       *slog.Logger
+	Access       *Access
+	Authenticate func(string, string) bool
+	Configure    http.Handler
+	Managed      bool
 }
 
 type session struct {
@@ -47,6 +51,10 @@ type session struct {
 
 type Server struct {
 	Options
+	*Access
+}
+
+type Access struct {
 	mu        sync.Mutex
 	sessions  map[string]session
 	nextLogin time.Time
@@ -62,7 +70,13 @@ func New(options Options) (*Server, error) {
 			return nil, errors.New("admin-origin must be an HTTPS origin without a path")
 		}
 	}
-	return &Server{Options: options, sessions: make(map[string]session)}, nil
+	if options.Access == nil {
+		options.Access = NewAccess()
+	}
+	if options.Authenticate == nil {
+		options.Authenticate = options.Observer.Authenticate
+	}
+	return &Server{Options: options, Access: options.Access}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -77,6 +91,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /admin", s.protected(http.HandlerFunc(s.page)))
 	mux.Handle("POST /admin", s.protected(http.HandlerFunc(s.change)))
 	mux.Handle("GET /admin/runner", s.protected(http.HandlerFunc(s.runner)))
+	if s.Configure != nil {
+		mux.Handle("/admin/configuration", s.protected(s.Configure))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -92,20 +109,24 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) validOrigin(r *http.Request) bool {
 	expected := s.Origin
-	if expected == "" {
-		origin, err := url.Parse("http://" + r.Host)
-		if err != nil || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
+	if expected == "" || (s.Managed && localHost(r.Host)) {
+		if !localHost(r.Host) {
 			return false
 		}
-		hostname := origin.Hostname()
-		if ip := net.ParseIP(hostname); hostname != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			return false
-		}
-		expected = origin.String()
+		expected = "http://" + r.Host
 	} else if u, _ := url.Parse(expected); !strings.EqualFold(u.Host, r.Host) {
 		return false
 	}
 	return r.Method != http.MethodPost || r.Header.Get("Origin") == expected
+}
+
+func localHost(host string) bool {
+	origin, err := url.Parse("http://" + host)
+	if err != nil || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
+		return false
+	}
+	ip := net.ParseIP(origin.Hostname())
+	return origin.Hostname() == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +143,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "try again shortly", http.StatusTooManyRequests)
 		return
 	}
-	if !s.Observer.Authenticate(r.PostForm.Get("username"), r.PostForm.Get("password")) {
+	if !s.Authenticate(r.PostForm.Get("username"), r.PostForm.Get("password")) {
 		s.nextLogin = now.Add(time.Second)
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -153,8 +174,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "administrator audit unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	http.SetCookie(w, s.cookie(item.key, int(sessionLifetime.Seconds())))
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.SetCookie(w, s.cookie(r, item.key, int(sessionLifetime.Seconds())))
+	destination := "/"
+	if s.Managed && len(s.Observer.Connections()) == 0 {
+		destination = "/admin/configuration"
+	}
+	http.Redirect(w, r, destination, http.StatusSeeOther)
 }
 
 func (s *Server) protected(next http.Handler) http.Handler {
@@ -175,7 +200,11 @@ func (s *Server) protected(next http.Handler) http.Handler {
 			return
 		}
 		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+			limit := int64(16 << 10)
+			if r.URL.Path == "/admin/configuration" {
+				limit = 128 << 10
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			if r.ParseForm() != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(current.csrf)) != 1 {
 				http.Error(w, "invalid write request", http.StatusForbidden)
 				return
@@ -190,13 +219,24 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	delete(s.sessions, current.key)
 	s.mu.Unlock()
-	http.SetCookie(w, s.cookie("", -1))
+	http.SetCookie(w, s.cookie(r, "", -1))
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-func (s *Server) cookie(value string, maxAge int) *http.Cookie {
+func (s *Server) cookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	mode := http.SameSiteStrictMode
+	if s.Managed {
+		mode = http.SameSiteLaxMode
+	}
 	return &http.Cookie{Name: sessionName, Value: value, Path: "/", MaxAge: maxAge,
-		HttpOnly: true, Secure: s.Origin != "", SameSite: http.SameSiteStrictMode}
+		HttpOnly: true, Secure: s.Origin != "" && !(s.Managed && localHost(r.Host)), SameSite: mode}
+}
+
+func NewAccess() *Access { return &Access{sessions: make(map[string]session)} }
+
+func CSRF(r *http.Request) string {
+	current, _ := r.Context().Value(sessionKey{}).(session)
+	return current.csrf
 }
 
 func (s *Server) render(w http.ResponseWriter, page string, data any) {

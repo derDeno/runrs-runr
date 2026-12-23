@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 )
 
 func main() {
+	managed := flag.Bool("managed", false, "configure the controller from the web interface")
 	addr := flag.String("listen", "127.0.0.1:8080", "private HTTP listen address")
 	adminOrigin := flag.String("admin-origin", "", "private HTTPS origin of the administration interface")
 	webhookAddr := flag.String("webhook-listen", "127.0.0.1:8081", "GitHub webhook listener address")
@@ -47,9 +49,18 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err := run(ctx, *addr, *adminOrigin, *webhookAddr, *githubConfig, *pilotConfig, *data, hostListener{
-		*hostAddr, *hostCA, *hostCAKey, *hostCert, *hostKey,
-	})
+	var err error
+	if *managed {
+		if *githubConfig != "" || *pilotConfig != "" || *hostAddr != "" || *adminOrigin != "" {
+			err = errors.New("managed setup and file-based configuration cannot be combined")
+		} else {
+			err = runManaged(ctx, *addr, *data, logger)
+		}
+	} else {
+		err = run(ctx, *addr, *adminOrigin, *webhookAddr, *githubConfig, *pilotConfig, *data, hostListener{
+			*hostAddr, *hostCA, *hostCAKey, *hostCert, *hostKey,
+		})
+	}
 	if err != nil {
 		logger.Error("runrs-runr-controller failed", "error", err)
 		os.Exit(1)
@@ -57,8 +68,10 @@ func main() {
 }
 
 type endpoint struct {
-	handler http.Handler
-	tls     *tls.Config
+	handler      http.Handler
+	tls          *tls.Config
+	listen       func(net.Listener) net.Listener
+	writeTimeout time.Duration
 }
 
 type hostListener struct{ address, ca, caKey, cert, key string }
@@ -99,7 +112,7 @@ func run(ctx context.Context, adminAddr, adminOrigin, webhookAddr, githubConfig,
 		}
 		defer registry.Close()
 		controller = host.NewController(registry, authority)
-		routes[hosts.address] = endpoint{controller.Handler(), authority.TLS(cert)}
+		routes[hosts.address] = endpoint{handler: controller.Handler(), tls: authority.TLS(cert)}
 	}
 	if githubConfig != "" {
 		return runObserver(ctx, adminAddr, adminOrigin, webhookAddr, data, githubConfig, pilotConfig, registry, controller, logger, routes)
@@ -130,35 +143,80 @@ func runObserver(ctx context.Context, adminAddr, adminOrigin, webhookAddr, data,
 	if err != nil {
 		return err
 	}
+	var pilot scheduler.Config
+	if pilotConfig != "" {
+		pilot, err = scheduler.Load(pilotConfig)
+		if err != nil {
+			return err
+		}
+	}
+	active, err := openRuntime(ctx, data, settings, pilot, registry, relay, admin.Options{Origin: adminOrigin, Logger: logger})
+	if err != nil {
+		return err
+	}
+	defer active.close()
+	active.start()
+	routes[adminAddr] = endpoint{handler: active.admin}
+	routes[webhookAddr] = endpoint{handler: active.webhooks}
+	return serve(ctx, logger, routes)
+}
+
+type runtime struct {
+	admin, webhooks    http.Handler
+	hasActive          func(context.Context) (bool, error)
+	start, stop, close func()
+}
+
+func openRuntime(ctx context.Context, data string, settings github.Settings, conf scheduler.Config,
+	registry *host.Registry, relay *host.Controller, options admin.Options) (_ runtime, result error) {
+	logger := options.Logger
 	observer, err := github.Open(ctx, filepath.Join(data, "github.db"), settings, logger)
 	if err != nil {
-		return err
+		return runtime{}, err
 	}
-	defer observer.Close()
 	operator, err := control.Open(ctx, filepath.Join(data, "control.db"))
 	if err != nil {
-		return err
+		_ = observer.Close()
+		return runtime{}, err
 	}
-	defer operator.Close()
 	observer.SetOperator(operator)
-	adminOptions := admin.Options{Origin: adminOrigin, Observer: observer, Store: operator, Hosts: registry, Logger: logger}
-	background, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if pilotConfig != "" {
-		conf, err := scheduler.Load(pilotConfig)
-		if err != nil {
-			return err
+	options.Observer, options.Store, options.Hosts = observer, operator, registry
+	active := runtime{webhooks: observer.WebhookHandler()}
+	var workers sync.WaitGroup
+	var planner *scheduler.Scheduler
+	var cancel context.CancelFunc
+	active.stop = func() {
+		if cancel != nil {
+			cancel()
+			workers.Wait()
+			cancel = nil
 		}
+	}
+	active.close = func() {
+		active.stop()
+		if planner != nil {
+			_ = planner.Close()
+		}
+		_ = observer.Close()
+		_ = operator.Close()
+	}
+	defer func() {
+		if result != nil {
+			active.close()
+		}
+	}()
+	if len(conf.Installations) > 0 && len(conf.Hosts) > 0 {
 		pilot, err := observer.Pilot(conf.Installations, conf.ProfileNames())
 		if err != nil {
-			return err
+			return runtime{}, err
 		}
-		planner, err := scheduler.Open(ctx, filepath.Join(data, "pilot.db"), conf, pilot, registry, relay, logger)
+		planner, err = scheduler.Open(ctx, filepath.Join(data, "pilot.db"), conf, pilot, registry, relay, logger)
 		if err != nil {
-			return err
+			return runtime{}, err
 		}
 		planner.SetOperator(operator)
-		adminOptions.Scheduler, adminOptions.Pilot = planner, conf
+		options.Scheduler, options.Pilot = planner, conf
+		active.hasActive = planner.HasReservations
 		relay.SetStartGate(func(ctx context.Context, revision int64) bool {
 			policy, err := operator.Read(ctx)
 			return err == nil && !policy.StartsPaused && policy.Revision == revision
@@ -189,33 +247,21 @@ func runObserver(ctx context.Context, adminAddr, adminOrigin, webhookAddr, data,
 		})
 		observer.SetAssignmentView(planner.View)
 		observer.SetPlacementView(planner.Placement)
-		scheduled := make(chan struct{})
-		go func() {
-			defer close(scheduled)
-			planner.Run(background)
-		}()
-		defer func() {
-			cancel()
-			<-scheduled
-			_ = planner.Close()
-		}()
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		observer.Background(background)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-	private, err := admin.New(adminOptions)
+	private, err := admin.New(options)
 	if err != nil {
-		return err
+		return runtime{}, err
 	}
-	routes[adminAddr] = endpoint{handler: private.Handler()}
-	routes[webhookAddr] = endpoint{handler: observer.WebhookHandler()}
-	return serve(ctx, logger, routes)
+	active.admin = private.Handler()
+	active.start = func() {
+		var background context.Context
+		background, cancel = context.WithCancel(ctx)
+		if planner != nil {
+			workers.Go(func() { planner.Run(background) })
+		}
+		workers.Go(func() { observer.Background(background) })
+	}
+	return active, nil
 }
 
 func serve(ctx context.Context, logger *slog.Logger, routes map[string]endpoint) error {
@@ -231,16 +277,23 @@ func serve(ctx context.Context, logger *slog.Logger, routes map[string]endpoint)
 		if routes[addr].tls != nil {
 			listener = tls.NewListener(listener, routes[addr].tls)
 		}
+		if routes[addr].listen != nil {
+			listener = routes[addr].listen(listener)
+		}
 		listeners[addr] = listener
 	}
 	exits := make(chan error, len(routes))
 	var servers []*http.Server
 	for addr, endpoint := range routes {
+		timeout := endpoint.writeTimeout
+		if timeout == 0 {
+			timeout = 9 * time.Second
+		}
 		server := &http.Server{
 			Handler:           endpoint.handler,
 			ReadHeaderTimeout: 3 * time.Second,
 			ReadTimeout:       4 * time.Second,
-			WriteTimeout:      9 * time.Second,
+			WriteTimeout:      timeout,
 			IdleTimeout:       30 * time.Second,
 		}
 		servers = append(servers, server)

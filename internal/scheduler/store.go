@@ -165,6 +165,12 @@ func (s *Scheduler) View(ctx context.Context) ([]github.AssignmentView, error) {
 	return result, nil
 }
 
+func (s *Scheduler) HasReservations(ctx context.Context) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM reservations WHERE phase != 'closed')").Scan(&exists)
+	return exists, err
+}
+
 func (s *Scheduler) Active(ctx context.Context, name string, installation int64) (bool, error) {
 	var exists bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM reservations WHERE phase != 'closed'

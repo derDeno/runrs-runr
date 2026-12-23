@@ -127,7 +127,9 @@ func (a *api) request(ctx context.Context, method, endpoint, token string, body 
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "runrs-runr")
 	req.Header.Set("X-GitHub-Api-Version", "2026-03-10")
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -169,6 +171,26 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 func list[T any](ctx context.Context, client *api, endpoint, key string, visit func(T) error) error {
+	return paginate(endpoint, func(endpoint string) (string, error) {
+		var page map[string]json.RawMessage
+		headers, err := client.get(ctx, endpoint, &page)
+		if err != nil {
+			return "", err
+		}
+		var items []T
+		if err := json.Unmarshal(page[key], &items); err != nil {
+			return "", fmt.Errorf("read GitHub %s page: %w", key, err)
+		}
+		for _, item := range items {
+			if err := visit(item); err != nil {
+				return "", err
+			}
+		}
+		return nextLink(headers.Get("Link")), nil
+	})
+}
+
+func paginate(endpoint string, read func(string) (string, error)) error {
 	first, err := url.Parse(endpoint)
 	if err != nil {
 		return err
@@ -181,21 +203,10 @@ func list[T any](ctx context.Context, client *api, endpoint, key string, visit f
 			return fmt.Errorf("unexpected GitHub pagination link")
 		}
 		seen[endpoint] = true
-		var page map[string]json.RawMessage
-		headers, err := client.get(ctx, endpoint, &page)
+		endpoint, err = read(endpoint)
 		if err != nil {
 			return err
 		}
-		var items []T
-		if err := json.Unmarshal(page[key], &items); err != nil {
-			return fmt.Errorf("read GitHub %s page: %w", key, err)
-		}
-		for _, item := range items {
-			if err := visit(item); err != nil {
-				return err
-			}
-		}
-		endpoint = nextLink(headers.Get("Link"))
 	}
 	return nil
 }

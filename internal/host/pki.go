@@ -31,6 +31,10 @@ func LoadAuthority(certFile, keyFile string) (*Authority, error) {
 	if err != nil {
 		return nil, err
 	}
+	return authority(pair)
+}
+
+func authority(pair tls.Certificate) (*Authority, error) {
 	key, ok := pair.PrivateKey.(crypto.Signer)
 	if !ok || !pair.Leaf.IsCA || pair.Leaf.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return nil, errors.New("expected a CA certificate and signing key")
