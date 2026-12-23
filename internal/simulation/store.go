@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/sqlite"
+	"github.com/derDeno/runrs-runr/internal/sqlite"
 )
 
 //go:embed migrations/001_initial.sql

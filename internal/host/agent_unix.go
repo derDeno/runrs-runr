@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/diagnostics"
+	"github.com/derDeno/runrs-runr/internal/diagnostics"
 	"golang.org/x/sys/unix"
 )
 

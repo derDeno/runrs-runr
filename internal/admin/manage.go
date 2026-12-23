@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/control"
-	"github.com/derDeno/runner-runner/internal/github"
-	"github.com/derDeno/runner-runner/internal/host"
+	"github.com/derDeno/runrs-runr/internal/control"
+	"github.com/derDeno/runrs-runr/internal/github"
+	"github.com/derDeno/runrs-runr/internal/host"
 )
 
 type connectionView struct {
@@ -134,7 +134,7 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 	case "invite", "approve", "revoke", "drain", "accept jobs":
 		invitation, err = s.changeHost(r, audit)
 		if invitation != "" {
-			command = "agent -host-config=/etc/runner-runner/host-agent.json -data=/var/lib/runner-runner"
+			command = "runrs-runr-agent -host-config=/etc/runrs-runr/host-agent.json -data=/var/lib/runrs-runr"
 		}
 	case "limits":
 		err = s.changeLimits(r, audit)

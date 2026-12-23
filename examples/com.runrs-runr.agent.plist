@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.runner-runner.agent</string>
+    <string>com.runrs-runr.agent</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/runner-runner/agent</string>
+        <string>/opt/runrs-runr/agent</string>
         <string>-host-config</string>
-        <string>/private/etc/runner-runner/agent.json</string>
+        <string>/private/etc/runrs-runr/agent.json</string>
         <string>-data</string>
-        <string>/private/var/lib/runner-runner-macos/state</string>
+        <string>/private/var/lib/runrs-runr-macos/state</string>
     </array>
     <key>Umask</key>
     <integer>63</integer>
@@ -19,8 +19,8 @@
     <key>ThrottleInterval</key>
     <integer>10</integer>
     <key>StandardOutPath</key>
-    <string>/private/var/lib/runner-runner-macos/state/launchd.out.log</string>
+    <string>/private/var/lib/runrs-runr-macos/state/launchd.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/private/var/lib/runner-runner-macos/state/launchd.err.log</string>
+    <string>/private/var/lib/runrs-runr-macos/state/launchd.err.log</string>
 </dict>
 </plist>

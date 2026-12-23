@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/derDeno/runner-runner/internal/host"
-	"github.com/derDeno/runner-runner/internal/state"
+	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/state"
 )
 
 func main() {

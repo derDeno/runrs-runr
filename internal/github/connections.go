@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/derDeno/runner-runner/internal/control"
+	"github.com/derDeno/runrs-runr/internal/control"
 )
 
 type Connection struct {

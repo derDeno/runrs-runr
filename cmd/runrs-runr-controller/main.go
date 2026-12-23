@@ -14,14 +14,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/admin"
-	"github.com/derDeno/runner-runner/internal/control"
-	"github.com/derDeno/runner-runner/internal/diagnostics"
-	"github.com/derDeno/runner-runner/internal/github"
-	"github.com/derDeno/runner-runner/internal/host"
-	"github.com/derDeno/runner-runner/internal/scheduler"
-	"github.com/derDeno/runner-runner/internal/simulation"
-	"github.com/derDeno/runner-runner/internal/state"
+	"github.com/derDeno/runrs-runr/internal/admin"
+	"github.com/derDeno/runrs-runr/internal/control"
+	"github.com/derDeno/runrs-runr/internal/diagnostics"
+	"github.com/derDeno/runrs-runr/internal/github"
+	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/scheduler"
+	"github.com/derDeno/runrs-runr/internal/simulation"
+	"github.com/derDeno/runrs-runr/internal/state"
 )
 
 func main() {
@@ -44,7 +44,7 @@ func main() {
 		*hostAddr, *hostCA, *hostCAKey, *hostCert, *hostKey,
 	})
 	if err != nil {
-		logger.Error("controller failed", "error", err)
+		logger.Error("runrs-runr-controller failed", "error", err)
 		os.Exit(1)
 	}
 }

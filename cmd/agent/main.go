@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/host"
-	"github.com/derDeno/runner-runner/internal/simulation"
+	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/simulation"
 )
 
 func main() {

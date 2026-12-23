@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/derDeno/runner-runner/internal/control"
+	"github.com/derDeno/runrs-runr/internal/control"
 )
 
 type Demand struct {

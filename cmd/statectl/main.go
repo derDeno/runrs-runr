@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/derDeno/runner-runner/internal/state"
+	"github.com/derDeno/runrs-runr/internal/state"
 )
 
 func main() {

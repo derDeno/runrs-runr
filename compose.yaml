@@ -1,7 +1,7 @@
 services:
-  controller:
+  runrs-runr-controller:
     build: .
-    image: runner-runner:local
+    image: runrs-runr-controller:local
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -18,11 +18,11 @@ services:
       retries: 10
   agent:
     profiles: ["simulation"]
-    image: runner-runner:local
+    image: runrs-runr-controller:local
     entrypoint: ["agent"]
-    command: ["-controller=http://controller:8080", "-data=/state"]
+    command: ["-controller=http://runrs-runr-controller:8080", "-data=/state"]
     depends_on:
-      controller:
+      runrs-runr-controller:
         condition: service_healthy
     volumes:
       - agent-state:/state

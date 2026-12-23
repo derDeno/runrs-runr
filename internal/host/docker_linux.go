@@ -66,12 +66,12 @@ func (d docker) inspect(ctx context.Context, id, name string) (container, error)
 		return container{}, errors.New("unexpected Docker inspection response")
 	}
 	item := result[0]
-	if item.Name != "/"+name || item.Config.Labels["io.runner-runner.host"] != d.host ||
-		item.Config.Labels["io.runner-runner.assignment"] != id || item.ID != idText {
+	if item.Name != "/"+name || item.Config.Labels["io.runrs-runr.host"] != d.host ||
+		item.Config.Labels["io.runrs-runr.assignment"] != id || item.ID != idText {
 		return container{}, errors.New("Docker container identity does not match the assignment")
 	}
 	return container{ID: item.ID, State: item.State.Status, ExitCode: item.State.ExitCode,
-		ProfileHash: item.Config.Labels["io.runner-runner.profile"]}, nil
+		ProfileHash: item.Config.Labels["io.runrs-runr.profile"]}, nil
 }
 
 func (d docker) Create(ctx context.Context, id string, profile Profile) (container, error) {
@@ -98,8 +98,8 @@ func (d docker) Create(ctx context.Context, id string, profile Profile) (contain
 }
 
 func (d docker) labels(id string, profile Profile) []string {
-	return []string{"--label", "io.runner-runner.host=" + d.host, "--label", "io.runner-runner.assignment=" + id,
-		"--label", "io.runner-runner.profile=" + profileHash(profile)}
+	return []string{"--label", "io.runrs-runr.host=" + d.host, "--label", "io.runrs-runr.assignment=" + id,
+		"--label", "io.runrs-runr.profile=" + profileHash(profile)}
 }
 
 func resourceArgs(milliCPU int, ram uint64) []string {

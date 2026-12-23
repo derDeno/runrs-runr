@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/sqlite"
+	"github.com/derDeno/runrs-runr/internal/sqlite"
 )
 
 const schema = `

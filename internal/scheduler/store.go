@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/github"
-	"github.com/derDeno/runner-runner/internal/host"
+	"github.com/derDeno/runrs-runr/internal/github"
+	"github.com/derDeno/runrs-runr/internal/host"
 )
 
 //go:embed reservations.sql

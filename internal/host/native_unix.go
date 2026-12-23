@@ -213,7 +213,7 @@ func (n *nativeEngine) Clean(ctx context.Context, id string) error {
 }
 
 func stopNativeAccount(ctx context.Context, account nativeAccount) error {
-	// These UIDs belong exclusively to Runner Runner and are never shared
+	// These UIDs belong exclusively to runrs-runr and are never shared
 	// between installations. Include descendants that left the process group.
 	uid := strconv.FormatUint(uint64(account.UID), 10)
 	for _, signal := range []string{"-TERM", "-KILL"} {
@@ -368,9 +368,9 @@ func (job nativeJob) environment(root, home string) []string {
 		"USER=" + job.Account.Name, "LOGNAME=" + job.Account.Name, "LANG=en_US.UTF-8", "CI=true",
 		"TMPDIR=" + filepath.Join(root, "tmp"), "DEVELOPER_DIR=" + job.DeveloperDir, "FLUTTER_SUPPRESS_ANALYTICS=true",
 		"PUB_CACHE=" + filepath.Join(home, ".pub-cache"),
-		"RUNNER_RUNNER_KEYCHAIN=" + filepath.Join(home, "Library", "Keychains", "runner-runner.keychain-db"),
-		"RUNNER_RUNNER_DERIVED_DATA=" + filepath.Join(home, "Library", "Developer", "Xcode", "DerivedData"),
-		"RUNNER_RUNNER_SWIFT_PACKAGES=" + filepath.Join(job.Work, "caches", job.Scope, "swift-packages"),
+		"RUNRS_RUNR_KEYCHAIN=" + filepath.Join(home, "Library", "Keychains", "runrs-runr.keychain-db"),
+		"RUNRS_RUNR_DERIVED_DATA=" + filepath.Join(home, "Library", "Developer", "Xcode", "DerivedData"),
+		"RUNRS_RUNR_SWIFT_PACKAGES=" + filepath.Join(job.Work, "caches", job.Scope, "swift-packages"),
 	}
 }
 

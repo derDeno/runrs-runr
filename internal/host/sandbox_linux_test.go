@@ -13,9 +13,9 @@ import (
 )
 
 func TestManagedGeneralDockerLifecycle(t *testing.T) {
-	image, data := os.Getenv("RUNNER_RUNNER_TEST_GENERAL"), os.Getenv("RUNNER_RUNNER_TEST_DATA")
+	image, data := os.Getenv("RUNRS_RUNR_TEST_GENERAL"), os.Getenv("RUNRS_RUNR_TEST_DATA")
 	if image == "" || data == "" {
-		t.Skip("set RUNNER_RUNNER_TEST_GENERAL and RUNNER_RUNNER_TEST_DATA on a Linux Docker host")
+		t.Skip("set RUNRS_RUNR_TEST_GENERAL and RUNRS_RUNR_TEST_DATA on a Linux Docker host")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()

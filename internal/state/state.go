@@ -14,8 +14,8 @@ import (
 
 	"github.com/gofrs/flock"
 
-	"github.com/derDeno/runner-runner/internal/control"
-	"github.com/derDeno/runner-runner/internal/host"
+	"github.com/derDeno/runrs-runr/internal/control"
+	"github.com/derDeno/runrs-runr/internal/host"
 )
 
 var databases = []string{"state.db", "github.db", "hosts.db", "pilot.db", "control.db"}

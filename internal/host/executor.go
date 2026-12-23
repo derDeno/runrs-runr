@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/derDeno/runner-runner/internal/sqlite"
+	"github.com/derDeno/runrs-runr/internal/sqlite"
 )
 
 //go:embed tasks.sql

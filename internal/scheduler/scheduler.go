@@ -9,10 +9,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/control"
-	"github.com/derDeno/runner-runner/internal/github"
-	"github.com/derDeno/runner-runner/internal/host"
-	"github.com/derDeno/runner-runner/internal/sqlite"
+	"github.com/derDeno/runrs-runr/internal/control"
+	"github.com/derDeno/runrs-runr/internal/github"
+	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/sqlite"
 )
 
 const (

@@ -29,7 +29,7 @@ func (d docker) prepareSandbox(ctx context.Context, id string, profile Profile) 
 	}
 	args := appendMount(nil, workspace, imageWork)
 	runnerCPUs := max(1, (profile.CPUs*1000-profile.DockerMilliCPU)/1000)
-	args = append(args, "--env", "RUNNER_RUNNER_CPUS="+strconv.Itoa(runnerCPUs))
+	args = append(args, "--env", "RUNRS_RUNR_CPUS="+strconv.Itoa(runnerCPUs))
 	switch profile.CacheKind {
 	case "android":
 		packages := filepath.Join(cache, "packages")

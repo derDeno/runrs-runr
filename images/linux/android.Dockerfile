@@ -1,4 +1,4 @@
-ARG RUNNER_BASE=runner-runner-linux:2.339.1
+ARG RUNNER_BASE=runrs-runr-linux:2.339.1
 FROM ${RUNNER_BASE}
 ARG TARGETARCH
 USER root

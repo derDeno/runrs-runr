@@ -31,7 +31,7 @@ func TestNativeHelperProcess(t *testing.T) {
 }
 
 func TestNativeWorkerLifecycle(t *testing.T) {
-	if os.Getenv("RUNNER_RUNNER_TEST_NATIVE") == "" || runtime.GOOS != "linux" || os.Geteuid() != 0 {
+	if os.Getenv("RUNRS_RUNR_TEST_NATIVE") == "" || runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		t.Skip("run the process fixture as root in an isolated Linux test container")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -58,14 +58,14 @@ func TestNativeWorkerLifecycle(t *testing.T) {
 set -eu
 test "$HOME" = "$CFFIXED_USER_HOME"
 test "$DEVELOPER_DIR" = '/opt/fixture Xcode'
-test ! -e "$RUNNER_RUNNER_KEYCHAIN"
-test ! -e "$RUNNER_RUNNER_DERIVED_DATA/stale"
-touch "$RUNNER_RUNNER_KEYCHAIN" "$RUNNER_RUNNER_DERIVED_DATA/stale"
+test ! -e "$RUNRS_RUNR_KEYCHAIN"
+test ! -e "$RUNRS_RUNR_DERIVED_DATA/stale"
+touch "$RUNRS_RUNR_KEYCHAIN" "$RUNRS_RUNR_DERIVED_DATA/stale"
 case "$(printf '%s' "$ACTIONS_RUNNER_INPUT_JITCONFIG" | base64 -d)" in
   fixture-stop)
     test "$(id -u)" = 60831
     printf 'first\n' >>"$PUB_CACHE/hosted/cache-marker"
-    printf 'swift\n' >"$RUNNER_RUNNER_SWIFT_PACKAGES/cache-marker"
+    printf 'swift\n' >"$RUNRS_RUNR_SWIFT_PACKAGES/cache-marker"
     setsid sleep 120 </dev/null >/dev/null 2>&1 &
     echo "$!" >"$HOME/escaped-child"
     touch "$TMPDIR/ready"
@@ -73,11 +73,11 @@ case "$(printf '%s' "$ACTIONS_RUNNER_INPUT_JITCONFIG" | base64 -d)" in
   fixture-reuse)
     test "$(id -u)" = 60831
     test "$(cat "$PUB_CACHE/hosted/cache-marker")" = first
-    test "$(cat "$RUNNER_RUNNER_SWIFT_PACKAGES/cache-marker")" = swift ;;
+    test "$(cat "$RUNRS_RUNR_SWIFT_PACKAGES/cache-marker")" = swift ;;
   fixture-other)
     test "$(id -u)" = 60832
     test ! -e "$PUB_CACHE/hosted/cache-marker"
-    test ! -e "$RUNNER_RUNNER_SWIFT_PACKAGES/cache-marker" ;;
+    test ! -e "$RUNRS_RUNR_SWIFT_PACKAGES/cache-marker" ;;
   *) exit 99 ;;
 esac
 `

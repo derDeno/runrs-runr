@@ -1,4 +1,4 @@
-module github.com/derDeno/runner-runner
+module github.com/derDeno/runrs-runr
 
 go 1.26.0
 

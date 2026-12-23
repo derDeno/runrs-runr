@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/control"
+	"github.com/derDeno/runrs-runr/internal/control"
 )
 
 type workflowRun struct {

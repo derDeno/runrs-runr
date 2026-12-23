@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/sqlite"
+	"github.com/derDeno/runrs-runr/internal/sqlite"
 )
 
 //go:embed hosts.sql

@@ -125,7 +125,7 @@ func (a *api) request(ctx context.Context, method, endpoint, token string, body 
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "runner-runner")
+	req.Header.Set("User-Agent", "runrs-runr")
 	req.Header.Set("X-GitHub-Api-Version", "2026-03-10")
 	req.Header.Set("Authorization", "Bearer "+token)
 	if body != nil {

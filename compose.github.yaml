@@ -1,8 +1,8 @@
 services:
-  controller:
+  runrs-runr-controller:
     build: .
-    image: ${RUNNER_RUNNER_IMAGE:-runner-runner:local}
-    command: ["-listen=0.0.0.0:8080", "-webhook-listen=0.0.0.0:8081", "-data=/state", "-github-config=/config/github.json", "-admin-origin=${RUNNER_RUNNER_ADMIN_ORIGIN:-}"]
+    image: ${RUNRS_RUNR_CONTROLLER_IMAGE:-runrs-runr-controller:local}
+    command: ["-listen=0.0.0.0:8080", "-webhook-listen=0.0.0.0:8081", "-data=/state", "-github-config=/config/github.json", "-admin-origin=${RUNRS_RUNR_ADMIN_ORIGIN:-}"]
     ports:
       - "127.0.0.1:8082:8080"
       - "127.0.0.1:8081:8081"

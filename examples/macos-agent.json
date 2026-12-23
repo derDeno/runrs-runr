@@ -2,10 +2,10 @@
   "controller": "https://runner-controller.example.net:8443",
   "ca_file": "host-ca.crt",
   "enrollment_file": "enrollment.code",
-  "work_root": "/private/var/lib/runner-runner-macos/work",
-  "runner_template": "/opt/runner-runner/runner-2.339.1",
+  "work_root": "/private/var/lib/runrs-runr-macos/work",
+  "runner_template": "/opt/runrs-runr/runner-2.339.1",
   "developer_dir": "/Applications/Xcode.app/Contents/Developer",
-  "flutter_template": "/opt/runner-runner/flutter-3.50.1",
+  "flutter_template": "/opt/runrs-runr/flutter-3.50.1",
   "installations": {
     "1001": "rr-ci-first",
     "1002": "rr-ci-second"

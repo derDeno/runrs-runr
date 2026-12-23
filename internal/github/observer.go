@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/derDeno/runner-runner/internal/control"
-	"github.com/derDeno/runner-runner/internal/sqlite"
+	"github.com/derDeno/runrs-runr/internal/control"
+	"github.com/derDeno/runrs-runr/internal/sqlite"
 )
 
 type Observer struct {

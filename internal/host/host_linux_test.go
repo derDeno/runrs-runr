@@ -278,9 +278,9 @@ func TestUncertainStartDoesNotRetry(t *testing.T) {
 }
 
 func TestDockerRunnerLifecycle(t *testing.T) {
-	image := os.Getenv("RUNNER_RUNNER_TEST_IMAGE")
+	image := os.Getenv("RUNRS_RUNR_TEST_IMAGE")
 	if image == "" {
-		t.Skip("set RUNNER_RUNNER_TEST_IMAGE to a locally built runner image")
+		t.Skip("set RUNRS_RUNR_TEST_IMAGE to a locally built runner image")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
