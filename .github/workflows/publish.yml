@@ -266,5 +266,13 @@ jobs:
             gh api --method DELETE "$artifact_api/$artifact_id" --silent
             printf 'Deleted workflow artifact %s\n' "$artifact_id"
           done <<<"$artifact_ids"
-          gh api "$run_artifacts" --jq '.total_count' | grep -Fxq 0
-          printf 'No workflow artifacts remain for run %s\n' "$GITHUB_RUN_ID"
+          for ((attempt = 0; attempt < 5; attempt++)); do
+            remaining=$(gh api "$run_artifacts" --jq '.total_count')
+            if [[ "$remaining" == 0 ]]; then
+              printf 'No workflow artifacts remain for run %s\n' "$GITHUB_RUN_ID"
+              exit 0
+            fi
+            sleep 2
+          done
+          printf 'GitHub still lists %s workflow artifacts for run %s\n' "$remaining" "$GITHUB_RUN_ID" >&2
+          exit 1
