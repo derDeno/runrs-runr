@@ -10,7 +10,7 @@ runrs-runr — A self-hosted controller for on-demand GitHub Actions runners acr
 | `ghcr.io/derdeno/runrs-runr-general` | amd64, arm64 |
 | `ghcr.io/derdeno/runrs-runr-android` | amd64 |
 
-Use the `dev` image tag with the `dev` checkout and `latest` with `main`. The same build workflow provides native Linux and macOS agent archives under the run's artifacts.
+Use the `dev` image tag with the `dev` checkout and `latest` with `main`. The build workflow provides native agent archives for Linux (amd64 and arm64) and macOS (Apple silicon, arm64) under the run's artifacts.
 
 After configuring GitHub mode and its certificates, set `RUNRS_RUNR_CONTROLLER_IMAGE` to the controller image for your branch and pull it before starting Compose. For example, on `dev`:
 
@@ -156,13 +156,14 @@ To update runner tooling, build a new base tag with the published runner archive
 
 ## Connect a native macOS host
 
-One Mac serves one `macos` assignment at a time across its configured GitHub installations. Use one dedicated standard local CI account per installation. Keep those accounts signed out and reserve them for runrs-runr. The `launchd` service runs as root to start processes under the assigned account and clean up its remaining processes. Build steps run under the CI account. Configure the pilot for private repositories and trusted operators. CPU, RAM and disk thresholds control admission on macOS.
+Use a Mac with Apple silicon. Each Mac serves one `macos` assignment at a time across its configured GitHub installations. Use one dedicated standard local CI account per installation. Keep those accounts signed out and reserve them for runrs-runr. The `launchd` service runs as root to start processes under the assigned account and clean up its remaining processes. Build steps run under the CI account. Configure the pilot for private repositories and trusted operators. CPU, RAM and disk thresholds control admission on macOS.
 
 1. Install Xcode in a root-controlled location, complete its initial setup and make the iOS SDK available. Set `developer_dir` in the agent settings to the Xcode developer directory. The agent reports Xcode, Swift and Flutter versions and opens the slot when the toolchain is ready. Set `extra_path` to trusted tool directories if your workflows need additional tools. [Xcode command-line tools settings](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings)
-2. Prepare a clean GitHub Actions runner archive of the matching architecture and a pre-cached Flutter SDK. Verify the runner archive checksum and extract it without configuring or registering it. Run `flutter precache --ios` and `flutter --version --machine` before placing that SDK in its root-owned template directory. Keep both template trees controlled by root. The agent copies the runner and Flutter SDK into each job, using filesystem cloning on APFS when possible. [GitHub runner release](https://github.com/actions/runner/releases/tag/v2.339.1)
-3. Build the binary and create the service directories. Copy and edit the [agent settings](examples/macos-agent.json). Set the controller's HTTPS origin and map each installation ID to its dedicated account. Install the CA and enrollment files with the configuration. Use `hostctl -data=/state invite mac-01` on the controller to issue the enrollment code.
+2. Prepare a clean `osx-arm64` GitHub Actions runner archive and a pre-cached arm64 Flutter SDK. Verify the runner archive checksum and extract it without configuring or registering it. Run `flutter precache --ios` and `flutter --version --machine` before placing that SDK in its root-owned template directory. Keep both template trees controlled by root. The agent copies the runner and Flutter SDK into each job, using filesystem cloning on APFS when possible. [GitHub runner release](https://github.com/actions/runner/releases/tag/v2.339.1)
+3. Extract the `darwin-arm64` agent archive from the build artifacts or compile the binary on the Mac. Create the service directories and copy and edit the [agent settings](examples/macos-agent.json). Set the controller's HTTPS origin and map each installation ID to its dedicated account. Install the CA and enrollment files with the configuration. Use `hostctl -data=/state invite mac-01` on the controller to issue the enrollment code.
 
    ```sh
+   # Skip the build command if you extracted the agent archive.
    CGO_ENABLED=0 go build -o ./runrs-runr-agent ./cmd/agent
    sudo install -d -o root -g wheel -m 0755 /opt/runrs-runr /private/etc/runrs-runr /private/var/lib/runrs-runr-macos
    sudo install -d -o root -g wheel -m 0700 /private/var/lib/runrs-runr-macos/state
