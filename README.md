@@ -10,17 +10,7 @@ runrs-runr — A self-hosted controller for on-demand GitHub Actions runners acr
 | `ghcr.io/derdeno/runrs-runr-general` | amd64, arm64 |
 | `ghcr.io/derdeno/runrs-runr-android` | amd64 |
 
-Use the `dev` image tag with the `dev` checkout and `latest` with `main`. The build workflow provides native agent archives for Linux (amd64 and arm64) and macOS (Apple silicon, arm64) under the run's artifacts.
-
-After configuring GitHub mode and its certificates, set `RUNRS_RUNR_CONTROLLER_IMAGE` to the controller image for your branch and pull it before starting Compose. For example, on `dev`:
-
-```sh
-export RUNRS_RUNR_CONTROLLER_IMAGE=ghcr.io/derdeno/runrs-runr-controller:dev
-docker compose -p runrs-runr-github -f compose.github.yaml -f compose.pilot.yaml pull
-docker compose -p runrs-runr-github -f compose.github.yaml -f compose.pilot.yaml up --no-build --wait
-```
-
-On each Linux host, pull the image for each enabled profile and set `profiles.<profile>.image` to the corresponding GHCR reference with the same tag. For private packages, sign Docker in to GHCR with an account that can read the packages before pulling them.
+The [controller Compose file](compose.controller.yaml) and [client-image Compose file](compose.clients.yaml) pull the `dev` tags by default. Set `RUNRS_RUNR_TAG=latest` to use the images built on `main`. The build workflow provides native agent archives for Linux (amd64 and arm64) and macOS (Apple silicon, arm64) under the run's artifacts.
 
 ## Run the local simulation
 
@@ -45,8 +35,10 @@ The GitHub mode accepts signed job events, reconciles the job list through the R
 3. Configure GitHub's HTTPS webhook URL as `https://<your-host>/webhooks/github/<app-name>`. Route that POST path through your HTTPS reverse proxy to port `8081`. Serve the dashboard on the private network behind HTTPS if accessed remotely. Both ports in the example are published to loopback.
 
 ```sh
-docker compose -p runrs-runr-github -f compose.github.yaml up --build --wait
+docker compose -f compose.controller.yaml up --pull always -d --wait
 ```
+
+Set `RUNRS_RUNR_CONTROLLER_IMAGE` to deploy a specific controller image. To build from source, run `docker compose -p runrs-runr-github -f compose.github.yaml up --build -d --wait`.
 
 Open `http://127.0.0.1:8082/` locally and sign in as `admin` with the password file's contents. Use `sync_interval` to configure the reconciliation interval. The default is one minute. The dashboard lists open jobs and up to 50 completed jobs per repository, with the last successful reconciliation per installation.
 
@@ -76,10 +68,9 @@ The host agent uses a separate HTTPS listener. The controller signs a host certi
    hostctl -data=/state invite linux-01 > enrollment.code
    ```
 
-3. Build the runner image on the Linux host. Copy [the agent settings](examples/host-agent.json), its CA certificate, and the invitation into the agent configuration directory. The agent runs as a native Linux process with access to the local Docker socket and the filesystem containing Docker data. Use the same state directory across restarts. The [systemd example](examples/runrs-runr-agent.service) uses `/etc/runrs-runr` and `/var/lib/runrs-runr`.
+3. [Pull the images for this host](#prepare-linux-client-images). Copy [the agent settings](examples/host-agent.json), its CA certificate, and the invitation into the agent configuration directory. The agent runs as a native Linux process with access to the local Docker socket and the filesystem containing Docker data. Use the same state directory across restarts. The [systemd example](examples/runrs-runr-agent.service) uses `/etc/runrs-runr` and `/var/lib/runrs-runr`.
 
    ```sh
-   docker build -t runrs-runr-linux:2.339.1 images/linux
    go build -o /usr/local/bin/runrs-runr-agent ./cmd/agent
    runrs-runr-agent -host-config=/etc/runrs-runr/host-agent.json -data=/var/lib/runrs-runr
    ```
@@ -102,7 +93,7 @@ Upgrade the controller and agent together for host polling protocol v2. Pilot sc
 3. Use a single shared General slot for the first run. The job should target the pilot group and the dedicated label `rr-general`. The controller checks the group's repository list and the returned runner labels before sending any JIT configuration. Set `RUNRS_RUNR_HOST_BIND` to the controller's private interface address if agents connect from another host.
 
    ```sh
-   docker compose -p runrs-runr-github -f compose.github.yaml -f compose.pilot.yaml up --build --wait
+   docker compose -f compose.controller.yaml -f compose.pilot.yaml up --pull always -d --wait
    ```
 
 4. Dispatch two jobs from one organization, then one from the other. Verify that the two older jobs receive slots first and each later reservation follows cleanup. Cancel one waiting job and restart the controller during another build with its state volume attached. Record runner IDs, actual job IDs, release timestamps and API usage. Finally, use a harmless manually dispatched job from a private test repository outside the group to verify GitHub's access restriction. Cancel that job once its waiting state is verified.
@@ -111,9 +102,21 @@ The dashboard shows persisted reservations and the job GitHub actually assigned.
 
 The controller allocates available slots in FIFO order across organizations. It uses GitHub's job creation time when available and the first observation time otherwise. Jobs whose profile or resource requirements cannot be met keep waiting while eligible jobs use free capacity. GitHub selects the actual matching job for each runner.
 
+## Prepare Linux client images
+
+Run the matching `pull` command on the Docker host that runs the native agent. Enable one or more profiles per host.
+
+```sh
+docker compose -f compose.clients.yaml --profile linux pull
+docker compose -f compose.clients.yaml --profile general pull
+docker compose -f compose.clients.yaml --profile android pull
+```
+
+Linux base and General support amd64 and arm64. Use the Android profile on Linux amd64. The General and Android profiles also download the Docker image the agent uses for cache maintenance. Set `profiles.<profile>.image` in the agent settings to the image and tag you pulled. The examples use `dev`. The native agent starts the runner containers when the controller assigns jobs. A macOS host follows the [native agent setup](#connect-a-native-macos-host).
+
 ## General and Android profiles
 
-Build the base runner and the profiles on a Linux Docker host. The Android image targets Linux x64 and accepts the Android SDK licenses while building the image.
+To build the images from source, run the following on a Linux Docker host and use the resulting tags in the agent settings. The Android image targets Linux x64 and accepts the Android SDK licenses during the build.
 
 ```sh
 docker build -t runrs-runr-linux:2.339.1 images/linux

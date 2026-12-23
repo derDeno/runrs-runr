@@ -1,0 +1,20 @@
+name: runrs-runr-clients
+
+# Use compose pull. The native host agent creates containers for assigned jobs.
+services:
+  linux:
+    image: ghcr.io/derdeno/runrs-runr-linux:${RUNRS_RUNR_TAG:-dev}
+    profiles: [linux]
+    scale: 0
+  general:
+    image: ghcr.io/derdeno/runrs-runr-general:${RUNRS_RUNR_TAG:-dev}
+    profiles: [general]
+    scale: 0
+  android:
+    image: ghcr.io/derdeno/runrs-runr-android:${RUNRS_RUNR_TAG:-dev}
+    profiles: [android]
+    scale: 0
+  cache-helper:
+    image: docker:29.10.2-dind
+    profiles: [general, android]
+    scale: 0

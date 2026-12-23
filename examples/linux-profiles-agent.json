@@ -8,7 +8,7 @@
   "cache_helper_image": "docker:29.10.2-dind",
   "profiles": {
     "general": {
-      "image": "runrs-runr-general:2.339.1-node24.12.0",
+      "image": "ghcr.io/derdeno/runrs-runr-general:dev",
       "cpus": 2,
       "memory_bytes": 3221225472,
       "min_free_bytes": 8589934592,
@@ -19,7 +19,7 @@
       "docker_millicpus": 1000
     },
     "android": {
-      "image": "runrs-runr-android:2.339.1-flutter3.50.1",
+      "image": "ghcr.io/derdeno/runrs-runr-android:dev",
       "cpus": 2,
       "memory_bytes": 4294967296,
       "min_free_bytes": 12884901888,

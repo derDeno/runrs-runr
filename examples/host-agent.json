@@ -5,7 +5,7 @@
   "docker_socket": "/var/run/docker.sock",
   "profiles": {
     "general": {
-      "image": "runrs-runr-linux:2.339.1",
+      "image": "ghcr.io/derdeno/runrs-runr-linux:dev",
       "cpus": 1,
       "memory_bytes": 1073741824,
       "min_free_bytes": 4294967296
