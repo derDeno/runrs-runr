@@ -51,6 +51,7 @@ jobs:
           name: native-release-input
           path: dist/*.tar.gz
           if-no-files-found: error
+          retention-days: 1
 
   build:
     name: Build ${{ matrix.target }} (${{ matrix.arch }})
@@ -114,6 +115,7 @@ jobs:
           name: digest-${{ matrix.target }}-${{ matrix.arch }}
           path: digests/*
           if-no-files-found: error
+          retention-days: 1
 
   publish:
     name: Publish branch tags to GHCR
@@ -207,3 +209,26 @@ jobs:
           gh release view "$tag" --json assets,isDraft,isPrerelease,url | jq -er \
             --argjson expected "$expected" --argjson prerelease "$prerelease" \
             'select(.isDraft == false and .isPrerelease == $prerelease and ([.assets[].name] | sort) == $expected) | .url'
+
+  cleanup:
+    name: Delete temporary workflow artifacts
+    needs: [publish, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete artifacts from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact_api="repos/$GITHUB_REPOSITORY/actions/artifacts"
+          run_artifacts="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100"
+          artifact_ids=$(gh api --paginate "$run_artifacts" --jq '.artifacts[].id')
+          while IFS= read -r artifact_id; do
+            [[ -n "$artifact_id" ]] || continue
+            gh api --method DELETE "$artifact_api/$artifact_id" --silent
+            printf 'Deleted workflow artifact %s\n' "$artifact_id"
+          done <<<"$artifact_ids"
+          gh api "$run_artifacts" --jq '.total_count' | grep -Fxq 0
+          printf 'No workflow artifacts remain for run %s\n' "$GITHUB_RUN_ID"

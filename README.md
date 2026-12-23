@@ -16,6 +16,8 @@ The [controller Compose file](compose.controller.yaml) and [client-image Compose
 
 Open the newest **runrs-runr (dev)** [prerelease](https://github.com/derDeno/runrs-runr/releases?q=prerelease%3Atrue) or the [latest stable release](https://github.com/derDeno/runrs-runr/releases/latest) and choose your download under **Assets**. The first stable release becomes available after publishing from `main`. Each release points to the exact commit used to build the programs.
 
+The workflow deletes its temporary Actions artifacts after publishing the release and the GHCR images. Artifacts left by failed or cancelled runs expire after one day.
+
 | Download | Use |
 | --- | --- |
 | `runrs-runr-agent-linux-*.tar.gz` | Native agent for Linux amd64 or arm64. Follow the [Linux host setup](#connect-a-native-linux-host) and pull its runner images from GHCR. |
