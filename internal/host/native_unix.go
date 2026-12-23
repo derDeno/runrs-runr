@@ -42,6 +42,7 @@ type nativeEngine struct {
 	probed         time.Time
 	toolchains     map[string]string
 	toolchainError string
+	runnerVersion  string
 }
 
 func nativeState(data, id string) string { return filepath.Join(data, "native-jobs", id) }

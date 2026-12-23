@@ -12,6 +12,17 @@ runrs-runr — A self-hosted controller for on-demand GitHub Actions runners acr
 
 The [controller Compose file](compose.controller.yaml) and [client-image Compose file](compose.clients.yaml) pull the `dev` tags by default. Set `RUNRS_RUNR_TAG=latest` to use the images built on `main`.
 
+## Identify deployed versions
+
+The [VERSION file](VERSION) sets the runrs-runr version. Published binaries, OCI labels, and the release title include the version and source revision. A `dev` build uses a version such as `0.1.0-dev+g123456789abc`, with the image tag `0.1.0-dev-g123456789abc`. A `main` build uses `0.1.0+g123456789abc` and `0.1.0-g123456789abc`. Set `RUNRS_RUNR_TAG` to a build-specific image tag to run the matching release and use the same reference in the Linux agent profile settings.
+
+Open **Administration → Hosts** for each connected agent's last reported build. Linux profiles show the locally available image, its image ID and build, and the GitHub Actions runner version installed in it. The macOS profile reports the runner version from its local template. Older agents and images can show unknown version fields until they are updated. The controller build is shown at the top of **Administration** and in the startup log. `hostctl -data=/state list` returns the host reports as JSON.
+
+```sh
+docker compose -f compose.controller.yaml exec runrs-runr-controller runrs-runr-controller --version
+runrs-runr-agent --version
+```
+
 ## Native downloads
 
 Open the newest **runrs-runr (dev)** [prerelease](https://github.com/derDeno/runrs-runr/releases?q=prerelease%3Atrue) or the [latest stable release](https://github.com/derDeno/runrs-runr/releases/latest) and choose your download under **Assets**. The first stable release becomes available after publishing from `main`. Each release points to the exact commit used to build the programs.
@@ -168,7 +179,7 @@ General's Docker mode requires `trusted_docker: true`. The agent starts a privil
 
 npm, pip, Pub and Gradle reuse host caches isolated by GitHub installation, profile, architecture and toolchain version. Each job gets a fresh workspace, Pub home and Gradle home. Their download directories are linked to the local cache. Use Administration to set cache budgets and maximum idle age. When the workspace filesystem runs low, the agent reclaims inactive namespaces in order of last use and measures free space again. A namespace held by a job stays in place. Put build output in the job workspace and keep project images and Compose services in the assignment's Docker daemon.
 
-To update runner tooling, build a new base tag with the published runner archive and checksums, rebuild the profiles with `--build-arg RUNNER_BASE=<base-tag>`, and test the new images before changing the agent configuration. Bump `cache_version` when changing incompatible tools. For general projects with Docker and browser tests, verify repository lockfile versions and port requirements before rollout.
+To update runner tooling, bump the version and checksums in `images/linux/fetch-actions-runner.sh` and the matching `GITHUB_RUNNER_VERSION` in `images/linux/Dockerfile`. Rebuild the profiles with `--build-arg RUNNER_BASE=<base-tag>` and test the new images before changing the agent configuration. Bump `cache_version` when changing incompatible tools. For general projects with Docker and browser tests, verify repository lockfile versions and port requirements before rollout.
 
 ## Connect a native macOS host
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -195,15 +196,39 @@ func (n *nativeEngine) report(ctx context.Context, _ map[string]Profile) (Resour
 		return snapshot, err
 	}
 	snapshot.FreeRAM = min(snapshot.TotalRAM, macAvailableRAM(string(raw), uint64(os.Getpagesize())))
-	if time.Since(n.probed) >= 30*time.Second {
+	if time.Since(n.probed) >= inventoryInterval {
 		n.toolchains, n.toolchainError = n.template.probe(ctx)
+		n.runnerVersion = templateRunnerVersion(n.template.Runner)
 		n.probed = time.Now()
 	}
 	snapshot.Toolchains, snapshot.ToolchainError = n.toolchains, n.toolchainError
+	snapshot.runnerBuilds = map[string]RunnerBuild{"macos": {GitHubRunner: n.runnerVersion}}
 	if n.toolchainError == "" {
 		snapshot.Profiles = []string{"macos"}
 	}
 	return snapshot, nil
+}
+
+func templateRunnerVersion(template string) string {
+	path, err := trustedMacPath(filepath.Join(template, "bin", "Runner.Listener.deps.json"), false)
+	if err != nil {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	var metadata struct{ Libraries map[string]json.RawMessage }
+	if json.NewDecoder(io.LimitReader(file, 1<<20)).Decode(&metadata) != nil {
+		return ""
+	}
+	for library := range metadata.Libraries {
+		if version, ok := strings.CutPrefix(library, "Runner.Listener/"); ok && len(version) <= 64 {
+			return version
+		}
+	}
+	return ""
 }
 
 func (job nativeJob) probe(ctx context.Context) (map[string]string, string) {

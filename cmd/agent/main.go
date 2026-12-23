@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/host"
 	"github.com/derDeno/runrs-runr/internal/simulation"
 )
@@ -19,7 +21,12 @@ func main() {
 	data := flag.String("data", "agent-data", "persistent agent state directory")
 	hostConfig := flag.String("host-config", "", "native Linux or macOS host agent settings file")
 	nativeJob := flag.String("native-job", "", "internal native worker assignment")
+	version := flag.Bool("version", false, "print build version and exit")
 	flag.Parse()
+	if *version {
+		fmt.Println("runrs-runr-agent", buildinfo.Current())
+		return
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if *nativeJob != "" {
 		if err := host.RunNativeWorker(*data, *nativeJob); err != nil {

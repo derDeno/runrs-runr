@@ -32,6 +32,7 @@ type Resources struct {
 	Installations  []int64           `json:"installations,omitempty"`
 	Toolchains     map[string]string `json:"toolchains,omitempty"`
 	ToolchainError string            `json:"toolchain_error,omitempty"`
+	runnerBuilds   map[string]RunnerBuild
 }
 
 type Assignment struct {
@@ -78,9 +79,10 @@ const (
 )
 
 type Poll struct {
-	Version   int       `json:"version"`
-	Resources Resources `json:"resources"`
-	Statuses  []Status  `json:"statuses"`
+	Version   int        `json:"version"`
+	Resources Resources  `json:"resources"`
+	Statuses  []Status   `json:"statuses"`
+	Inventory *Inventory `json:"inventory,omitempty"`
 }
 
 type Reply struct {

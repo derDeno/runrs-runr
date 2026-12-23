@@ -29,6 +29,7 @@
 {{define "manage"}}{{template "head" "Administration"}}
 <nav><a href="/">Job queue</a> <form class="inline" method="post" action="/logout">{{template "csrf" .CSRF}}<button>Sign out</button></form></nav>
 <h1>Administration</h1>
+<p>Controller build <code>{{.ControllerBuild}}</code></p>
 {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Invitation}}
 <p>Enrollment code <code>{{.Invitation}}</code></p>
@@ -90,6 +91,14 @@
   <h3>{{.Name}}</h3>
   <p>{{.Enrollment}}{{if .Draining}} · Draining{{end}}{{if .LastSeen}} · Last contact {{.LastSeen}}{{if not .Fresh}} · Offline or stale{{end}}{{end}}</p>
   {{with .Poll}}<p>{{.Resources.OS}} / {{.Resources.Arch}} · {{.Resources.CPUs}} CPUs · {{.Resources.FreeRAM}} bytes available RAM{{if .Resources.Parallel}} · {{.Resources.Parallel}} agent slots{{end}}</p>
+  {{with .Inventory}}
+  <p>Agent build <code>{{.Agent}}</code></p>
+  {{if .Runners}}<ul>{{range $profile, $runner := .Runners}}<li><strong>{{$profile}}</strong>
+    {{if $runner.Image}} · <code>{{$runner.Image}}</code>
+    {{if $runner.ImageID}} · Image build <code>{{$runner.ImageBuild}}</code> · <code>{{$runner.ImageID}}</code>
+    {{else}} · Local image unavailable{{end}}{{end}}
+    · GitHub runner {{if $runner.GitHubRunner}}<code>{{$runner.GitHubRunner}}</code>{{else}}unknown{{end}}</li>{{end}}</ul>{{end}}
+  {{else}}<p>Agent and runner versions are unavailable.</p>{{end}}
   {{if .Resources.ToolchainError}}<p>{{.Resources.ToolchainError}}</p>{{end}}
   {{if .Resources.Toolchains}}<ul>{{range $tool, $version := .Resources.Toolchains}}<li>{{$tool}} · {{$version}}</li>{{end}}</ul>{{end}}
   <ul>{{range .Resources.Disks}}<li><code>{{.Path}}</code> · {{.FreeBytes}} bytes free</li>{{end}}

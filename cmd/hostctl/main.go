@@ -9,13 +9,19 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/host"
 	"github.com/derDeno/runrs-runr/internal/state"
 )
 
 func main() {
 	data := flag.String("data", "data", "controller state directory")
+	version := flag.Bool("version", false, "print build version and exit")
 	flag.Parse()
+	if *version {
+		fmt.Println("hostctl", buildinfo.Current())
+		return
+	}
 	if err := run(*data, flag.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

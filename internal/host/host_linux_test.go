@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
 )
 
 func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
@@ -85,6 +87,19 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 	report := Poll{Version: Version, Resources: Resources{OS: "linux", Arch: "amd64", CPUs: 4}}
 	reply := Reply{}
 	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
+	report.Inventory = &Inventory{
+		Agent:   buildinfo.Info{Version: "0.1.0-dev+g123456789abc"},
+		Runners: map[string]RunnerBuild{"general": {Image: "fixture/general:dev", GitHubRunner: "2.339.1"}},
+	}
+	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
+	hosts, err := registry.List(ctx)
+	if err != nil || len(hosts) != 1 || hosts[0].Poll == nil || hosts[0].Poll.Inventory == nil {
+		t.Fatalf("host inventory was not stored: %+v, %v", hosts, err)
+	}
+	inventory := hosts[0].Poll.Inventory
+	if inventory.Agent != report.Inventory.Agent || inventory.Runners["general"] != report.Inventory.Runners["general"] {
+		t.Fatalf("unexpected stored inventory: %+v", inventory)
+	}
 	postStatus(t, client, bootstrap, "/v1/enroll", enrollment{code, csr}, &response, 403)
 
 	command := Assignment{ID: "job-1", Profile: "general", JIT: base64.StdEncoding.EncodeToString([]byte("fictional jit input"))}
@@ -158,6 +173,25 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 	}
 	clock.Store(now.Add(16 * time.Minute).Unix())
 	postStatus(t, client, bootstrap, "/v1/enroll", enrollment{expired, csr}, &identity{}, 403)
+}
+
+func TestInventoryPreservesLegacyPollBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var legacy struct {
+			Version   int       `json:"version"`
+			Resources Resources `json:"resources"`
+			Statuses  []Status  `json:"statuses"`
+		}
+		if decode(w, r, &legacy, 1<<20) != nil || legacy.Version != Version {
+			http.Error(w, "legacy poll rejected", http.StatusBadRequest)
+			return
+		}
+		send(w, http.StatusOK, Reply{Version: Version})
+	}))
+	defer server.Close()
+	client := hostClient{url: server.URL}
+	report := Poll{Version: Version, Inventory: &Inventory{Agent: buildinfo.Info{Version: "fixture"}}}
+	postStatus(t, client, server.Client(), "/v2/poll", report, &Reply{}, 200)
 }
 
 func TestExecutorRestartUsesExistingContainerAndRetainsExit(t *testing.T) {

@@ -2,6 +2,10 @@
 set -eu
 
 version=2.339.1
+if [ "$1" = --version ]; then
+    printf '%s\n' "$version"
+    exit 0
+fi
 platform=$1
 directory=$2
 filename="actions-runner-$platform-$version.tar.gz"

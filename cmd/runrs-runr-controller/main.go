@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/derDeno/runrs-runr/internal/admin"
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/diagnostics"
 	"github.com/derDeno/runrs-runr/internal/github"
@@ -36,7 +38,12 @@ func main() {
 	hostCert := flag.String("host-cert", "", "PEM TLS certificate for the host listener")
 	hostKey := flag.String("host-key", "", "PEM TLS private key for the host listener")
 	data := flag.String("data", "data", "persistent state directory")
+	version := flag.Bool("version", false, "print build version and exit")
 	flag.Parse()
+	if *version {
+		fmt.Println("runrs-runr-controller", buildinfo.Current())
+		return
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -70,6 +77,7 @@ func run(ctx context.Context, adminAddr, adminOrigin, webhookAddr, githubConfig,
 		return err
 	}
 	defer logs.Close()
+	logger.Info("controller starting", "build", buildinfo.Current())
 	routes := make(map[string]endpoint)
 	var registry *host.Registry
 	var controller *host.Controller

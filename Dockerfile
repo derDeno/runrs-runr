@@ -4,9 +4,16 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/runrs-runr-controller ./cmd/agent ./cmd/hostctl ./cmd/statectl
+ARG RUNRS_RUNR_VERSION=devel
+ARG RUNRS_RUNR_REVISION
+RUN CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X github.com/derDeno/runrs-runr/internal/buildinfo.Version=$RUNRS_RUNR_VERSION -X github.com/derDeno/runrs-runr/internal/buildinfo.Revision=$RUNRS_RUNR_REVISION" \
+    -o /out/ ./cmd/runrs-runr-controller ./cmd/agent ./cmd/hostctl ./cmd/statectl
 
 FROM alpine:3.23
+ARG RUNRS_RUNR_VERSION=devel
+ARG RUNRS_RUNR_REVISION
+LABEL org.opencontainers.image.version=$RUNRS_RUNR_VERSION org.opencontainers.image.revision=$RUNRS_RUNR_REVISION
 RUN adduser -D -u 10001 runner && install -d -o runner -g runner -m 0700 /state
 COPY --from=build /out/ /usr/local/bin/
 USER runner

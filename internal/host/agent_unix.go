@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/diagnostics"
 	"golang.org/x/sys/unix"
 )
@@ -121,7 +123,7 @@ func runAgent(ctx context.Context, config agentConnection, data string, profiles
 	exec.parallel = parallel
 	var lastMaintenance time.Time
 	var rules *CacheRules
-	log.Info("host agent connected", "host", hostName, "protocol", Version)
+	log.Info("host agent connected", "host", hostName, "protocol", Version, "build", buildinfo.Current())
 	for ctx.Err() == nil {
 		if time.Until(pair.Leaf.NotAfter) <= renewBefore {
 			var renewal identity
@@ -213,7 +215,8 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 		return err
 	}
 	var response Reply
-	_, pollErr := client.post(ctx, transport, "/v2/poll", Poll{Version, snapshot, statuses}, &response)
+	_, pollErr := client.post(ctx, transport, "/v2/poll", Poll{Version: Version, Resources: snapshot, Statuses: statuses,
+		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds}}, &response)
 	if err := errors.Join(pollErr, exec.cleanup(ctx, statuses)); err != nil {
 		return err
 	}
@@ -301,6 +304,18 @@ func (c hostClient) httpClient(certs []tls.Certificate) *http.Client {
 }
 
 func (c hostClient) post(ctx context.Context, client *http.Client, path string, body, response any) (int, error) {
+	var inventory string
+	if poll, ok := body.(Poll); ok && poll.Inventory != nil {
+		data, err := json.Marshal(poll.Inventory)
+		if err != nil {
+			return 0, err
+		}
+		if base64.RawStdEncoding.EncodedLen(len(data)) <= inventoryHeaderLimit {
+			inventory = base64.RawStdEncoding.EncodeToString(data)
+		}
+		poll.Inventory = nil
+		body = poll
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return 0, err
@@ -310,6 +325,9 @@ func (c hostClient) post(ctx context.Context, client *http.Client, path string, 
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if inventory != "" {
+		req.Header.Set(inventoryHeader, inventory)
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return 0, err

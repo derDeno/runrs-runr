@@ -381,6 +381,7 @@ func (c *Controller) poll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid host protocol version or report", http.StatusBadRequest)
 		return
 	}
+	report.Inventory = readInventory(r.Header.Get(inventoryHeader))
 	name := cert.Subject.CommonName
 	data, _ := json.Marshal(report)
 	var generation int64

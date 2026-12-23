@@ -12,9 +12,14 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
-type docker struct{ socket, host, data, gcImage string }
+type docker struct {
+	socket, host, data, gcImage string
+	lastInventory               time.Time
+	runnerBuilds                map[string]RunnerBuild
+}
 
 const nativeLinuxPlatform = "linux/" + runtime.GOARCH
 
@@ -33,6 +38,30 @@ func (d docker) storage(ctx context.Context) (string, error) {
 		return "", errors.New("cannot determine the local Docker data directory")
 	}
 	return strings.TrimSpace(string(raw)), nil
+}
+
+func (d docker) runnerBuild(ctx context.Context, image string) RunnerBuild {
+	build := RunnerBuild{Image: image}
+	data, err := d.command(ctx, "image", "inspect", "--", image).Output()
+	if err != nil {
+		return build
+	}
+	var result []struct {
+		ID, OS, Architecture string
+		Config               struct{ Labels map[string]string }
+	}
+	if json.Unmarshal(data, &result) != nil || len(result) != 1 ||
+		result[0].OS != "linux" || result[0].Architecture != runtime.GOARCH {
+		return build
+	}
+	item := result[0]
+	build.ImageID = item.ID
+	build.ImageBuild.Revision = item.Config.Labels["org.opencontainers.image.revision"]
+	build.GitHubRunner = item.Config.Labels["io.runrs-runr.github-runner.version"]
+	if build.GitHubRunner != "" {
+		build.ImageBuild.Version = item.Config.Labels["org.opencontainers.image.version"]
+	}
+	return build
 }
 
 func (d docker) Inspect(ctx context.Context, id string) (container, error) {

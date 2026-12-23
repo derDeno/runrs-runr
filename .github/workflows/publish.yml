@@ -16,14 +16,37 @@ concurrency:
   group: publish-${{ github.ref }}
 
 jobs:
+  version:
+    name: Resolve version
+    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.version.outputs.build }}
+      image-tag: ${{ steps.version.outputs.image-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          version=$(cat VERSION)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_REF_NAME" == dev ]]; then
+            version="$version-dev"
+          fi
+          printf 'build=%s+g%s\nimage-tag=%s-g%s\n' "$version" "${GITHUB_SHA:0:12}" \
+            "$version" "${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+
   agent:
     name: Test and build native programs
-    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       CGO_ENABLED: '0'
       BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+      BUILD_VERSION: ${{ needs.version.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,16 +57,18 @@ jobs:
       - run: go test ./...
       - name: Build native archives
         run: |
+          pkg=github.com/derDeno/runrs-runr/internal/buildinfo
+          linker_flags="-X $pkg.Version=$BUILD_VERSION -X $pkg.Revision=$GITHUB_SHA"
           mkdir -p dist
           for platform in linux/amd64 linux/arm64 darwin/arm64; do
             os=${platform%/*}
             arch=${platform#*/}
-            GOOS="$os" GOARCH="$arch" go build -trimpath -o dist/runrs-runr-agent ./cmd/agent
+            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$linker_flags" -o dist/runrs-runr-agent ./cmd/agent
             tar -C dist -czf "dist/runrs-runr-agent-$os-$arch-$BUILD_TAG.tar.gz" runrs-runr-agent
           done
           mkdir -p dist/controller
           for arch in amd64 arm64; do
-            GOOS=linux GOARCH="$arch" go build -trimpath -o dist/controller/ ./cmd/runrs-runr-controller ./cmd/hostctl ./cmd/statectl
+            GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$linker_flags" -o dist/controller/ ./cmd/runrs-runr-controller ./cmd/hostctl ./cmd/statectl
             tar -C dist/controller -czf "dist/runrs-runr-controller-linux-$arch-$BUILD_TAG.tar.gz" runrs-runr-controller hostctl statectl
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -55,7 +80,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }} (${{ matrix.arch }})
-    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -99,12 +124,20 @@ jobs:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
           IMAGE_SUFFIX: ${{ matrix.suffix }}
+          BUILD_VERSION: ${{ needs.version.outputs.build }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}$IMAGE_SUFFIX"
+          build_args=()
+          if [[ "$TARGET" == controller ]]; then
+            build_args+=(--set "controller.args.RUNRS_RUNR_VERSION=$BUILD_VERSION"
+                         --set "controller.args.RUNRS_RUNR_REVISION=$GITHUB_SHA")
+          fi
           docker buildx bake --file docker-bake.hcl --metadata-file image-metadata.json \
             --set "*.platform=linux/$ARCH" \
+            "${build_args[@]}" \
             --set "$TARGET.tags=$image" \
             --set "$TARGET.labels.org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --set "$TARGET.labels.org.opencontainers.image.version=$BUILD_VERSION" \
             --set "$TARGET.labels.org.opencontainers.image.revision=$GITHUB_SHA" \
             --set "$TARGET.output=type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
             "$TARGET"
@@ -119,7 +152,7 @@ jobs:
 
   publish:
     name: Publish branch tags to GHCR
-    needs: [agent, build]
+    needs: [version, agent, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -137,6 +170,7 @@ jobs:
       - name: Publish and verify image manifests
         env:
           IMAGE_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+          VERSION_TAG: ${{ needs.version.outputs.image-tag }}
         run: |
           publish() {
             local target="$1" image="ghcr.io/${GITHUB_REPOSITORY,,}$2"
@@ -148,7 +182,7 @@ jobs:
               [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
               sources+=("$image@$digest")
             done
-            docker buildx imagetools create --tag "$image:$IMAGE_TAG" "${sources[@]}"
+            docker buildx imagetools create --tag "$image:$IMAGE_TAG" --tag "$image:$VERSION_TAG" "${sources[@]}"
             docker buildx imagetools inspect --raw "$image:$IMAGE_TAG" | jq -e \
               --arg expected "$*" \
               '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ($expected | split(" ") | sort)'
@@ -161,7 +195,7 @@ jobs:
 
   release:
     name: Publish native release
-    needs: publish
+    needs: [version, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -184,6 +218,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+          BUILD_VERSION: ${{ needs.version.outputs.build }}
+          VERSION_TAG: ${{ needs.version.outputs.image-tag }}
         run: |
           tag="runrs-runr-$BUILD_TAG-$GITHUB_SHA"
           assets=(release/*)
@@ -196,8 +232,8 @@ jobs:
           fi
           if ! release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
             gh release create "$tag" --draft --target "$GITHUB_SHA" \
-              --title "runrs-runr ($BUILD_TAG) · ${GITHUB_SHA:0:8}" \
-              --notes "Native runrs-runr programs built from [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA), plus the original [GitHub Actions runner archives](https://github.com/actions/runner/releases) and their license. See the [installation instructions]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/README.md#native-downloads). [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
+              --title "runrs-runr ($BUILD_TAG) · $BUILD_VERSION" \
+              --notes "Native runrs-runr $BUILD_VERSION programs built from [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA), plus the original [GitHub Actions runner archives](https://github.com/actions/runner/releases) and their license. Use GHCR tag \`$VERSION_TAG\` to pull the images for this build. See the [installation instructions]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/README.md#native-downloads). [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
             release=$(gh release view "$tag" --json isDraft,targetCommitish)
           fi
           jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<<"$release" >/dev/null

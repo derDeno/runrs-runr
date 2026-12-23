@@ -8,12 +8,18 @@ import (
 	"os"
 	"os/signal"
 
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/state"
 )
 
 func main() {
 	data := flag.String("data", "data", "controller state directory")
+	version := flag.Bool("version", false, "print build version and exit")
 	flag.Parse()
+	if *version {
+		fmt.Println("statectl", buildinfo.Current())
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if err := run(ctx, *data, flag.Args()); err != nil {

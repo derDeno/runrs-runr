@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
@@ -40,6 +41,7 @@ type limitView struct {
 }
 
 type managementPage struct {
+	ControllerBuild                   buildinfo.Info
 	CSRF, Notice, Invitation, Command string
 	Pilot, Paused, HasHosts           bool
 	Connections                       []connectionView
@@ -60,7 +62,8 @@ func (s *Server) management(w http.ResponseWriter, r *http.Request, notice, invi
 		return
 	}
 	data := managementPage{
-		CSRF: ctx.Value(sessionKey{}).(session).csrf, Notice: notice, Invitation: invitation, Command: command,
+		ControllerBuild: buildinfo.Current(),
+		CSRF:            ctx.Value(sessionKey{}).(session).csrf, Notice: notice, Invitation: invitation, Command: command,
 		Pilot: s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
 	}
 	for _, connection := range s.Observer.Connections() {

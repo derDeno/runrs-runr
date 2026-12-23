@@ -77,7 +77,8 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	}
 	page := request("GET", "/admin", "", nil, cookie)
 	token := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())
-	if page.Code != 200 || len(token) != 2 || !strings.Contains(page.Body.String(), "example-alpha") {
+	if page.Code != 200 || len(token) != 2 || !strings.Contains(page.Body.String(), "example-alpha") ||
+		!strings.Contains(page.Body.String(), "Controller build") {
 		t.Fatalf("missing private form or connection: %d", page.Code)
 	}
 	if got := request("POST", "/admin", origin, url.Values{"action": {"pause"}}, cookie).Code; got != 403 {

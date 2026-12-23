@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type agentConfig struct {
@@ -36,11 +37,11 @@ func RunAgent(ctx context.Context, configPath, data string) error {
 		}
 	}
 	return runAgent(ctx, config.agentConnection, data, config.Profiles, config.Parallel, func(host, data string) agentEngine {
-		return docker{socket: config.DockerSocket, host: host, data: data, gcImage: config.CacheHelperImage}
+		return &docker{socket: config.DockerSocket, host: host, data: data, gcImage: config.CacheHelperImage}
 	})
 }
 
-func (d docker) report(ctx context.Context, profiles map[string]Profile) (Resources, error) {
+func (d *docker) report(ctx context.Context, profiles map[string]Profile) (Resources, error) {
 	disk, err := d.storage(ctx)
 	if err != nil {
 		return Resources{}, err
@@ -50,6 +51,16 @@ func (d docker) report(ctx context.Context, profiles map[string]Profile) (Resour
 	}
 	snapshot, err := resources(profiles, disk, d.data)
 	snapshot.DockerRoot, snapshot.WorkRoot = disk, d.data
+	if err == nil && time.Since(d.lastInventory) >= inventoryInterval {
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		d.runnerBuilds = make(map[string]RunnerBuild, len(profiles))
+		for name, profile := range profiles {
+			d.runnerBuilds[name] = d.runnerBuild(probe, profile.Image)
+		}
+		d.lastInventory = time.Now()
+	}
+	snapshot.runnerBuilds = d.runnerBuilds
 	return snapshot, err
 }
 
