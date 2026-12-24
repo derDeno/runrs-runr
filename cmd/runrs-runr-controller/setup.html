@@ -22,15 +22,13 @@ summary{cursor:pointer;color:var(--accent);font-weight:600}details{margin:.75rem
 {{define "bootstrap"}}{{template "start"}}<main class="narrow">
 <header><h1>Set up runrs-runr</h1></header>
 <section>
-{{if .Expired}}<h2>Setup window closed</h2><p>Restart the controller to open a new 15-minute window. Use the new setup code after the restart.</p>
+{{if .Expired}}<h2>Setup window closed</h2><p>Restart the controller to open a new 15-minute window.</p>
 {{else}}<h2>Create the administrator account</h2>
-<p>Initial setup is open for approximately {{.Minutes}} more minutes. Read the one-time code on the Docker host and enter it here.</p>
-<pre>docker compose -f compose.controller.yaml exec -T runrs-runr-controller cat /state/.setup-code</pre>
+<p>Set an administrator password with at least {{.MinPassword}} characters. Initial setup is open for approximately {{.Minutes}} more minutes.</p>
 {{if .Error}}<div role="alert" class="card error">{{.Error}}</div>{{end}}
 <form method="post" action="/setup">
-<label>One-time setup code<input name="code" type="password" required autocomplete="off"></label>
-<label>Administrator password<input name="password" type="password" minlength="12" maxlength="1024" required autocomplete="new-password"></label>
-<label>Repeat password<input name="confirmation" type="password" minlength="12" maxlength="1024" required autocomplete="new-password"></label>
+<label>Administrator password<input name="password" type="password" minlength="{{.MinPassword}}" maxlength="1024" required autocomplete="new-password"></label>
+<label>Repeat password<input name="confirmation" type="password" minlength="{{.MinPassword}}" maxlength="1024" required autocomplete="new-password"></label>
 <button>Create account</button>
 </form>
 {{end}}</section>{{template "end"}}{{end}}

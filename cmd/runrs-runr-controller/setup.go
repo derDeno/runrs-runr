@@ -5,20 +5,19 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	_ "embed"
 	"errors"
+	"fmt"
 	"html/template"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/derDeno/runrs-runr/internal/admin"
 	"github.com/derDeno/runrs-runr/internal/github"
@@ -33,10 +32,13 @@ var setupTemplates = template.Must(template.New("setup").Funcs(template.FuncMap{
 var setupName = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,47}$")
 var setupAccount = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$")
 
+const minAdminPasswordLength = 6
+
 type setupPage struct {
-	Expired bool
-	Minutes int
-	Error   string
+	Expired     bool
+	Minutes     int
+	MinPassword int
+	Error       string
 }
 
 func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
@@ -68,11 +70,13 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	remaining := time.Until(m.deadline)
 	if remaining <= 0 {
-		_ = os.Remove(filepath.Join(m.data, setupCodeFile))
 		renderSetup(w, "bootstrap", setupPage{Expired: true}, http.StatusGone)
 		return
 	}
-	page := setupPage{Minutes: int((remaining + time.Minute - 1) / time.Minute)}
+	page := setupPage{
+		Minutes:     int((remaining + time.Minute - 1) / time.Minute),
+		MinPassword: minAdminPasswordLength,
+	}
 	if r.Method == http.MethodGet {
 		renderSetup(w, "bootstrap", page, http.StatusOK)
 		return
@@ -82,15 +86,9 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid setup form", http.StatusBadRequest)
 		return
 	}
-	hash := sha256.Sum256([]byte(strings.TrimSpace(r.PostForm.Get("code"))))
-	if subtle.ConstantTimeCompare(hash[:], m.codeHash[:]) != 1 {
-		page.Error = "The setup code does not match this controller start."
-		renderSetup(w, "bootstrap", page, http.StatusForbidden)
-		return
-	}
 	password := r.PostForm.Get("password")
-	if len(password) < 12 || len(password) > 1024 || password != r.PostForm.Get("confirmation") {
-		page.Error = "Enter the same password twice. Use at least 12 characters."
+	if utf8.RuneCountInString(password) < minAdminPasswordLength || len(password) > 1024 || password != r.PostForm.Get("confirmation") {
+		page.Error = fmt.Sprintf("Enter the same password twice. Use at least %d characters.", minAdminPasswordLength)
 		renderSetup(w, "bootstrap", page, http.StatusBadRequest)
 		return
 	}
@@ -108,7 +106,6 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !time.Now().Before(m.deadline) {
-		_ = os.Remove(filepath.Join(m.data, setupCodeFile))
 		renderSetup(w, "bootstrap", setupPage{Expired: true}, http.StatusGone)
 		return
 	}
@@ -117,8 +114,6 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Could not save controller setup. Check that the volume is writable.", http.StatusInternalServerError)
 		return
 	}
-	_ = os.Remove(filepath.Join(m.data, setupCodeFile))
-	m.codeHash = [32]byte{}
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

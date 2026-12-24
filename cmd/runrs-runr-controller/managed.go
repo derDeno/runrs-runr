@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/pbkdf2"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -31,7 +30,6 @@ import (
 )
 
 const setupWindow = 15 * time.Minute
-const setupCodeFile = ".setup-code"
 
 var setupSchema = "CREATE TABLE managed_config (id INTEGER PRIMARY KEY CHECK(id=1), body BLOB NOT NULL)"
 
@@ -121,7 +119,6 @@ type managedServer struct {
 	revision int
 	active   atomic.Pointer[managedRuntime]
 	deadline time.Time
-	codeHash [32]byte
 
 	manifestMu sync.Mutex
 	manifests  map[string]manifestRequest
@@ -163,25 +160,13 @@ func runManaged(ctx context.Context, address, data string, log *slog.Logger) err
 	defer policy.Close()
 	server := &managedServer{ctx: ctx, data: data, db: db, log: log, registry: registry,
 		policy: policy, access: admin.NewAccess(), manifests: make(map[string]manifestRequest)}
+	// Remove the obsolete code file when upgrading an existing deployment.
+	_ = os.Remove(filepath.Join(data, ".setup-code"))
 	var raw []byte
 	err = db.QueryRowContext(ctx, "SELECT body FROM managed_config WHERE id=1").Scan(&raw)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		code := rand.Text()
-		server.codeHash = sha256.Sum256([]byte(code))
-		if err := writeSetupCode(data, code); err != nil {
-			return err
-		}
 		server.deadline = time.Now().Add(setupWindow)
-		expire := time.AfterFunc(setupWindow, func() {
-			server.mu.Lock()
-			defer server.mu.Unlock()
-			if server.active.Load() == nil {
-				server.codeHash = [32]byte{}
-				_ = os.Remove(filepath.Join(data, setupCodeFile))
-			}
-		})
-		defer expire.Stop()
 		log.Info("initial setup available", "expires", server.deadline.UTC().Format(time.RFC3339))
 	case err == nil:
 		if err := json.Unmarshal(raw, &server.config); err != nil {
@@ -193,7 +178,6 @@ func runManaged(ctx context.Context, address, data string, log *slog.Logger) err
 		}
 		server.active.Store(active)
 		active.start()
-		_ = os.Remove(filepath.Join(data, setupCodeFile))
 	default:
 		return err
 	}
@@ -219,19 +203,6 @@ func runManaged(ctx context.Context, address, data string, log *slog.Logger) err
 			listen:       func(l net.Listener) net.Listener { return sharePort(l, tlsConfig) },
 		},
 	})
-}
-
-func writeSetupCode(data, code string) error {
-	file, err := os.CreateTemp(data, ".setup-code-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, writeErr := file.WriteString(code + "\n")
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(data, setupCodeFile))
 }
 
 func (m *managedServer) open(cfg managedConfig) (*managedRuntime, error) {
