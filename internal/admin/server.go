@@ -7,7 +7,6 @@ import (
 	"crypto/subtle"
 	_ "embed"
 	"errors"
-	"html/template"
 	"log/slog"
 	"net"
 	"net/http"
@@ -20,12 +19,13 @@ import (
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
+	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 //go:embed pages.html
 var pages string
 
-var templates = template.Must(template.New("admin").Parse(pages))
+var templates = webui.Parse(pages)
 
 const sessionName = "runner_session"
 const sessionLifetime = 8 * time.Hour
@@ -82,13 +82,25 @@ func New(options Options) (*Server, error) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", s.Observer.Ready)
-	mux.HandleFunc("GET /login", func(w http.ResponseWriter, _ *http.Request) {
-		s.render(w, "login", "")
+	mux.Handle("GET /assets/", webui.Assets)
+	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
+		s.signIn(w, r, http.StatusOK, "")
 	})
 	mux.HandleFunc("POST /login", s.login)
 	mux.Handle("POST /logout", s.protected(http.HandlerFunc(s.logout)))
-	mux.Handle("GET /{$}", s.protected(http.HandlerFunc(s.Observer.Queue)))
-	mux.Handle("GET /admin", s.protected(http.HandlerFunc(s.page)))
+	for path, title := range map[string]string{"/{$}": "Overview", "/jobs": "Job queue", "/assignments": "Assignments"} {
+		mux.Handle("GET "+path, s.protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Keep bookmarked filters from the original queue at /.
+			if title == "Overview" && r.URL.RawQuery != "" {
+				http.Redirect(w, r, "/jobs?"+r.URL.RawQuery, http.StatusSeeOther)
+				return
+			}
+			s.Observer.Queue(w, r, webui.New(r, title, CSRF(r), s.Managed))
+		})))
+	}
+	for path := range adminPages {
+		mux.Handle("GET "+path, s.protected(http.HandlerFunc(s.page)))
+	}
 	mux.Handle("POST /admin", s.protected(http.HandlerFunc(s.change)))
 	mux.Handle("GET /admin/runner", s.protected(http.HandlerFunc(s.runner)))
 	if s.Configure != nil {
@@ -97,7 +109,7 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", webui.Policy)
 		w.Header().Set("Referrer-Policy", "same-origin")
 		if r.URL.Path != "/readyz" && !s.validOrigin(r) {
 			http.Error(w, "administrator origin rejected", http.StatusForbidden)
@@ -154,15 +166,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if now.Before(s.nextLogin) {
 		s.mu.Unlock()
 		w.Header().Set("Retry-After", "1")
-		http.Error(w, "try again shortly", http.StatusTooManyRequests)
+		s.signIn(w, r, http.StatusTooManyRequests, "Please wait a second and try again.")
 		return
 	}
 	if !s.Authenticate(r.PostForm.Get("username"), r.PostForm.Get("password")) {
 		s.nextLogin = now.Add(time.Second)
 		s.mu.Unlock()
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusUnauthorized)
-		s.render(w, "login", "The username or password was incorrect.")
+		s.signIn(w, r, http.StatusUnauthorized, "The username or password was incorrect.")
 		return
 	}
 	for k, item := range s.sessions {
@@ -175,7 +185,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(s.sessions) >= 32 {
 		s.mu.Unlock()
-		http.Error(w, "administrator session limit reached", http.StatusTooManyRequests)
+		s.signIn(w, r, http.StatusTooManyRequests, "Administrator session limit reached.")
 		return
 	}
 	item := session{key: rand.Text(), csrf: rand.Text(), expires: now.Add(sessionLifetime)}
@@ -209,7 +219,7 @@ func (s *Server) protected(next http.Handler) http.Handler {
 			if r.Method == http.MethodGet {
 				http.Redirect(w, r, "/login", http.StatusSeeOther)
 			} else {
-				http.Error(w, "administrator session required", http.StatusUnauthorized)
+				s.signIn(w, r, http.StatusUnauthorized, "Your session has expired. Sign in again.")
 			}
 			return
 		}
@@ -253,9 +263,19 @@ func CSRF(r *http.Request) string {
 	return current.csrf
 }
 
-func (s *Server) render(w http.ResponseWriter, page string, data any) {
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, status int, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := templates.ExecuteTemplate(w, page, data); err != nil {
+	w.WriteHeader(status)
+	p := webui.New(r, "Sign in", "", s.Managed)
+	s.render(w, p, "login", struct {
+		webui.Page
+		Error string
+	}{p, message})
+}
+
+func (s *Server) render(w http.ResponseWriter, ui webui.Page, page string, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := templates[ui.Lang].ExecuteTemplate(w, page, data); err != nil {
 		s.Logger.Warn("send administrator view", "error", err)
 	}
 }

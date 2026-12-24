@@ -8,17 +8,18 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"html/template"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 //go:embed queue.html
 var queueHTML string
 
-var queueTemplate = template.Must(template.New("queue").Parse(queueHTML))
+var queueTemplate = webui.Parse(queueHTML)
 
 type dashboardJob struct {
 	Organization, Repository, Name, Profile, Conclusion, URL string
@@ -38,6 +39,9 @@ type dashboardSync struct {
 }
 
 type dashboard struct {
+	webui.Page
+	Queued, Running, Completed              int
+	Status                                  string
 	Jobs                                    []dashboardJob
 	Sync                                    []dashboardSync
 	Pilot                                   bool
@@ -70,7 +74,7 @@ func (o *Observer) Authenticate(username, password string) bool {
 }
 
 // Queue is mounted behind the controller's authenticated management session.
-func (o *Observer) Queue(w http.ResponseWriter, r *http.Request) {
+func (o *Observer) Queue(w http.ResponseWriter, r *http.Request, ui webui.Page) {
 	page, err := o.dashboard(r.Context())
 	if err != nil {
 		o.log.Error("read GitHub queue", "error", err)
@@ -79,11 +83,28 @@ func (o *Observer) Queue(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	page.Organization, page.Repository, page.Host, page.Profile = query.Get("organization"), query.Get("repository"), query.Get("host"), query.Get("profile")
+	page.Page = ui
+	if ui.Title == "Job queue" {
+		page.Status = query.Get("status")
+	}
 	page.filter()
+	for _, job := range page.Jobs {
+		switch job.State {
+		case queued:
+			page.Queued++
+		case inProgress:
+			page.Running++
+		case completed:
+			page.Completed++
+		}
+	}
+	if ui.Title == "Overview" && len(page.Jobs) > 6 {
+		page.Jobs = page.Jobs[:6]
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
-	if err := queueTemplate.Execute(w, page); err != nil {
+	w.Header().Set("Content-Security-Policy", webui.Policy)
+	if err := queueTemplate[ui.Lang].ExecuteTemplate(w, "dashboard", page); err != nil {
 		o.log.Warn("send GitHub queue", "error", err)
 	}
 }
@@ -100,7 +121,7 @@ func (d *dashboard) filter() {
 		}
 		if match(d.Organization, job.Organization) && match(d.Repository, job.Repository) &&
 			(match(d.Host, job.Host) || slices.ContainsFunc(job.Waiting.Hosts, func(name string) bool { return match(d.Host, name) })) &&
-			match(d.Profile, job.Profile) {
+			match(d.Profile, job.Profile) && match(d.Status, job.State.String()) {
 			jobs = append(jobs, job)
 		}
 	}

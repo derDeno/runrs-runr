@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 680" fill="none">
+  <defs>
+    <pattern id="grid" width="100" height="56" patternUnits="userSpaceOnUse">
+      <path d="M0 0 100 56M100 0 0 56" stroke="#424448" stroke-width=".8"/>
+      <circle cx="50" cy="28" r="1.5" fill="#777"/>
+    </pattern>
+    <radialGradient id="fade"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="mask"><ellipse cx="380" cy="340" rx="482" ry="337" fill="url(#fade)"/></mask>
+    <linearGradient id="face" x2=".95" y2=".3"><stop stop-color="#404349"/><stop offset="1" stop-color="#1b1e23"/></linearGradient>
+    <linearGradient id="lid" x2=".7" y2=".95"><stop stop-color="#51555a"/><stop offset="1" stop-color="#26292d"/></linearGradient>
+    <linearGradient id="hot" x2="1" y2=".4"><stop stop-color="#ff9461"/><stop offset="1" stop-color="#fa4412"/></linearGradient>
+    <filter id="glow" x="-60%" y="-80%" width="220%" height="260%"><feGaussianBlur stdDeviation="13"/></filter>
+    <g id="unit" stroke-linejoin="round">
+      <path d="M-132 0v42L0 116l132-74V0" fill="#141619" stroke="#686a70"/>
+      <path d="M-132 0v42L0 116V74Z" fill="url(#face)" stroke="#85878a"/>
+      <path d="M-132 0 0-74 132 0 0 74Z" fill="url(#lid)" stroke="#909397"/>
+      <path d="m-114 30 55 31" stroke="#111316" stroke-width="8" stroke-linecap="round"/>
+      <path d="m-113 30 25 14m47 27 3 2m10 5 3 2" stroke="#ff7540" stroke-width="4" stroke-linecap="round"/>
+      <path d="M16 79v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19m7-23v19" stroke="#434549" stroke-width="3"/>
+    </g>
+    <g id="node">
+      <use href="#unit" transform="scale(.34)"/>
+      <path d="m-15 0 15-8 15 8-15 8Z" fill="#ff7740" stroke="#ffc2a3"/>
+    </g>
+  </defs>
+  <rect width="760" height="680" fill="url(#grid)" mask="url(#mask)"/>
+  <g transform="translate(380 365)" stroke-linejoin="round">
+    <g stroke="#78797b" stroke-dasharray="4 6">
+      <path d="M-204 0 0-114 204 0 0 114Z" transform="translate(0 60)"/>
+      <path d="M-132-215V90m264-305V90M0-276V197"/>
+    </g>
+    <path d="m-270-120 215 120m325-120L55 0m-325 207L0 56l270 151M0 100v76l-125 70" stroke="#fb6b35" stroke-width="2"/>
+    <use href="#node" x="-270" y="-142"/><use href="#node" x="270" y="-142"/>
+    <use href="#node" x="-270" y="188"/><use href="#node" x="270" y="188"/>
+    <path d="M-160 45 0-45 160 45 0 135Z" fill="#fe5c23" opacity=".42" filter="url(#glow)"/>
+    <use href="#unit" y="0"/>
+    <use href="#unit" y="-60"/>
+    <use href="#unit" y="-120"/>
+    <path d="M-132-120 0-194 132-120 0-46Z" fill="url(#hot)" stroke="#ffa57c" stroke-width="2"/>
+    <path transform="matrix(1.7 .95 -1.7 .95 0 -120)" d="M-24-16h13L1 0l-12 16h-13L-12 0zm21 0h13L22 0 10 16H-3L9 0z" fill="#fff"/>
+    <g stroke="#ff915b" stroke-width="2" fill="#1e1f21">
+      <circle cx="-125" cy="246" r="5"/><circle cx="0" cy="176" r="5"/>
+      <circle cx="-189" cy="162" r="5"/><circle cx="209" cy="-86" r="5"/>
+    </g>
+    <path d="M-225-235h14m-7-7v14M202-230h14m-7-7v14M-330 66h14m-7-7v14m638 0h14m-7-7v14M142 244h14m-7-7v14" stroke="#a3a4a6" stroke-width="1.6"/>
+  </g>
+</svg>

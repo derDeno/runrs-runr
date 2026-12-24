@@ -7,8 +7,6 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"errors"
-	"fmt"
-	"html/template"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -22,18 +20,24 @@ import (
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
+	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 //go:embed setup.html
 var setupHTML string
 
-var setupTemplates = template.Must(template.New("setup").Funcs(template.FuncMap{"mib": func(b uint64) uint64 { return b >> 20 }}).Parse(setupHTML))
+func (h managedHost) HasProfile(name string) bool {
+	return slices.Contains(h.Profiles, name)
+}
+
+var setupTemplates = webui.Parse(setupHTML)
 var setupName = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,47}$")
 var setupAccount = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$")
 
 const minAdminPasswordLength = 6
 
 type setupPage struct {
+	webui.Page
 	Expired     bool
 	Minutes     int
 	MinPassword int
@@ -43,6 +47,10 @@ type setupPage struct {
 func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	if r.TLS != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/assets/") {
+		webui.Assets.ServeHTTP(w, r)
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/readyz" {
@@ -67,17 +75,19 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
+	ui := webui.New(r, "Create administrator account", "", true)
 	remaining := time.Until(m.deadline)
 	if remaining <= 0 {
-		renderSetup(w, "bootstrap", setupPage{Expired: true}, http.StatusGone)
+		renderSetup(w, ui, "bootstrap", setupPage{Page: ui, Expired: true}, http.StatusGone)
 		return
 	}
 	page := setupPage{
+		Page:        ui,
 		Minutes:     int((remaining + time.Minute - 1) / time.Minute),
 		MinPassword: minAdminPasswordLength,
 	}
 	if r.Method == http.MethodGet {
-		renderSetup(w, "bootstrap", page, http.StatusOK)
+		renderSetup(w, ui, "bootstrap", page, http.StatusOK)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
@@ -87,8 +97,8 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	password := r.PostForm.Get("password")
 	if utf8.RuneCountInString(password) < minAdminPasswordLength || len(password) > 1024 || password != r.PostForm.Get("confirmation") {
-		page.Error = fmt.Sprintf("Enter the same password twice. Use at least %d characters.", minAdminPasswordLength)
-		renderSetup(w, "bootstrap", page, http.StatusBadRequest)
+		page.Error = "Enter the same password twice and check the minimum length."
+		renderSetup(w, ui, "bootstrap", page, http.StatusBadRequest)
 		return
 	}
 	next := defaultConfig()
@@ -105,7 +115,7 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !time.Now().Before(m.deadline) {
-		renderSetup(w, "bootstrap", setupPage{Expired: true}, http.StatusGone)
+		renderSetup(w, ui, "bootstrap", setupPage{Page: ui, Expired: true}, http.StatusGone)
 		return
 	}
 	if err := m.apply(r.Context(), next, "initialize controller"); err != nil {
@@ -116,15 +126,19 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-func renderSetup(w http.ResponseWriter, name string, value any, status int) {
+func renderSetup(w http.ResponseWriter, ui webui.Page, name string, value any, status int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// Same-origin form submissions must retain their Origin header.
 	w.Header().Set("Referrer-Policy", "same-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://github.com")
+	policy := webui.Policy
+	if name == "manifest" {
+		policy += " https://github.com"
+	}
+	w.Header().Set("Content-Security-Policy", policy)
 	w.WriteHeader(status)
-	_ = setupTemplates.ExecuteTemplate(w, name, value)
+	_ = setupTemplates[ui.Lang].ExecuteTemplate(w, name, value)
 }
 
 type setupAppView struct {
@@ -132,27 +146,60 @@ type setupAppView struct {
 	Installations       []github.Installation
 }
 type setupView struct {
-	CSRF, AdminOrigin, AgentOrigin, WebhookOrigin, Error string
-	Revision, Parallel                                   int
-	Apps                                                 []setupAppView
-	Hosts                                                map[string]managedHost
-	Profiles                                             map[string]scheduler.Profile
-	Groups                                               map[int64]string
-	SelectedApp                                          string
-	SelectedInstallation                                 github.AvailableInstallation
-	Installations                                        []github.AvailableInstallation
-	Repositories                                         []github.AvailableRepository
-	RunnerGroups                                         []github.RunnerGroup
+	webui.Page
+	Saved                                          bool
+	AdminOrigin, AgentOrigin, WebhookOrigin, Error string
+	Revision, Parallel                             int
+	Apps                                           []setupAppView
+	Hosts                                          map[string]managedHost
+	Profiles                                       map[string]scheduler.Profile
+	Groups                                         map[int64]string
+	SelectedApp                                    string
+	HostName                                       string
+	Host                                           managedHost
+	SelectedInstallation                           github.AvailableInstallation
+	Installations                                  []github.AvailableInstallation
+	Repositories                                   []github.AvailableRepository
+	RunnerGroups                                   []github.RunnerGroup
+}
+
+func setupSection(r *http.Request) string {
+	if r.URL.Query().Has("app") || r.URL.Query().Get("action") == "manifest" || r.URL.Query().Has("code") {
+		return "github"
+	}
+	switch r.PostForm.Get("action") {
+	case "app", "connect", "manifest":
+		return "github"
+	case "host", "bundle":
+		return "hosts"
+	case "profile":
+		return "profiles"
+	case "network":
+		return "network"
+	}
+	switch section := r.URL.Query().Get("section"); section {
+	case "github", "hosts", "profiles", "verify":
+		return section
+	}
+	return "network"
 }
 
 func (m *managedServer) view(r *http.Request) setupView {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	cfg := m.config
+	title := map[string]string{"network": "Network", "github": "GitHub Apps", "hosts": "Host setup", "profiles": "Runner profiles", "verify": "Test workflow"}[setupSection(r)]
 	view := setupView{
-		CSRF: admin.CSRF(r), Revision: m.revision, AdminOrigin: cfg.AdminOrigin,
+		Page:     webui.New(r, title, admin.CSRF(r), true),
+		Saved:    r.Method == http.MethodGet && r.URL.Query().Get("saved") == "1",
+		Revision: m.revision, AdminOrigin: cfg.AdminOrigin,
 		AgentOrigin: cfg.AgentOrigin, WebhookOrigin: cfg.WebhookOrigin,
 		Hosts: cfg.Hosts, Profiles: cfg.Profiles, Parallel: cfg.Parallel, Groups: cfg.Groups,
+	}
+	if name := r.URL.Query().Get("host"); name != "" {
+		if saved, ok := cfg.Hosts[name]; ok {
+			view.HostName, view.Host = name, saved
+		}
 	}
 	for _, app := range cfg.Apps {
 		hook := ""
@@ -180,13 +227,13 @@ func (m *managedServer) configure(w http.ResponseWriter, r *http.Request) {
 					view.Error = err.Error()
 				}
 			}
-			renderSetup(w, "configuration", view, http.StatusOK)
+			renderSetup(w, view.Page, "configuration", view, http.StatusOK)
 		}
 	case http.MethodPost:
 		if err := m.change(w, r); err != nil {
 			view := m.view(r)
 			view.Error = err.Error()
-			renderSetup(w, "configuration", view, http.StatusBadRequest)
+			renderSetup(w, view.Page, "configuration", view, http.StatusBadRequest)
 		}
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -269,7 +316,7 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	http.Redirect(w, r, "/admin/configuration", http.StatusSeeOther)
+	http.Redirect(w, r, "/admin/configuration?section="+setupSection(r)+"&saved=1", http.StatusSeeOther)
 	return nil
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 type connectionView struct {
@@ -40,21 +40,36 @@ type limitView struct {
 	Limits               control.Limits
 }
 
+var adminPages = map[string]string{
+	"/admin": "Settings", "/admin/hosts": "Hosts", "/admin/audit": "Audit log",
+	"/admin/appearance": "Appearance", "/admin/github": "GitHub access",
+	"/admin/scheduling": "Scheduling", "/admin/limits": "Resource limits",
+}
+
 type managementPage struct {
-	ControllerBuild                   buildinfo.Info
-	CSRF, Notice, Invitation, Command string
-	Pilot, Paused, HasHosts, Managed  bool
-	Connections                       []connectionView
-	Hosts                             []hostView
-	Limits                            []limitView
-	History                           []control.Audit
+	webui.Page
+	Failed                      bool
+	ControllerBuild             buildinfo.Info
+	Notice, Invitation, Command string
+	Pilot, Paused, HasHosts     bool
+	Connections                 []connectionView
+	Hosts                       []hostView
+	Limits                      []limitView
+	History                     []control.Audit
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
-	s.management(w, r, r.URL.Query().Get("notice"), "", "")
+	var notice string
+	switch r.URL.Query().Get("notice") {
+	case "saved":
+		notice = "Settings saved"
+	case "verified":
+		notice = "GitHub App repository metadata and Actions access verified"
+	}
+	s.management(w, r, r.URL.Path, notice, "", "")
 }
 
-func (s *Server) management(w http.ResponseWriter, r *http.Request, notice, invitation, command string) {
+func (s *Server) management(w http.ResponseWriter, r *http.Request, path, notice, invitation, command string) {
 	ctx := r.Context()
 	state, err := s.Store.Read(ctx)
 	if err != nil {
@@ -63,8 +78,10 @@ func (s *Server) management(w http.ResponseWriter, r *http.Request, notice, invi
 	}
 	data := managementPage{
 		ControllerBuild: buildinfo.Current(),
-		CSRF:            ctx.Value(sessionKey{}).(session).csrf, Notice: notice, Invitation: invitation, Command: command,
-		Pilot: s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil, Managed: s.Managed,
+		Page:            webui.New(r, adminPages[path], CSRF(r), s.Managed),
+		Failed:          r.Method == http.MethodPost && invitation == "",
+		Notice:          notice, Invitation: invitation, Command: command,
+		Pilot: s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
 	}
 	for _, connection := range s.Observer.Connections() {
 		entry := connectionView{Connection: connection, State: state.Installation(connection.ID),
@@ -74,7 +91,7 @@ func (s *Server) management(w http.ResponseWriter, r *http.Request, notice, invi
 		}
 		data.Connections = append(data.Connections, entry)
 	}
-	if s.Hosts != nil {
+	if s.Hosts != nil && (path == "/admin/hosts" || path == "/admin/limits") {
 		hosts, err := s.Hosts.List(ctx)
 		if err != nil {
 			http.Error(w, "host registry unavailable", http.StatusServiceUnavailable)
@@ -97,12 +114,14 @@ func (s *Server) management(w http.ResponseWriter, r *http.Request, notice, invi
 	for _, profile := range s.Pilot.ProfileNames() {
 		data.Limits = append(data.Limits, limitView{Scope: "profile", Name: profile, Limits: state.Profiles[profile]})
 	}
-	data.History, err = s.Store.History(ctx, 40)
-	if err != nil {
-		http.Error(w, "audit log unavailable", http.StatusServiceUnavailable)
-		return
+	if path == "/admin/audit" {
+		data.History, err = s.Store.History(ctx, 40)
+		if err != nil {
+			http.Error(w, "audit log unavailable", http.StatusServiceUnavailable)
+			return
+		}
 	}
-	s.render(w, "manage", data)
+	s.render(w, data.Page, "manage", data)
 }
 
 func (s *Server) change(w http.ResponseWriter, r *http.Request) {
@@ -110,17 +129,21 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 	action := r.PostForm.Get("action")
 	target := r.PostForm.Get("target")
 	audit := control.Audit{Actor: "admin", Action: action, Target: target}
+	path := "/admin"
 	var invitation, command string
 	var err error
 	switch action {
 	case "pause", "resume":
+		path = "/admin/scheduling"
 		err = s.Store.Change(ctx, audit, func(state *control.Settings) error {
 			state.StartsPaused = action == "pause"
 			return nil
 		})
 	case "connection", "repository", "pilot":
+		path = "/admin/github"
 		err = s.changeConnection(r, audit)
 	case "test connection":
+		path = "/admin/github"
 		id, _, parseErr := s.connection(target)
 		if parseErr != nil {
 			err = parseErr
@@ -135,28 +158,30 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "invite", "approve", "revoke", "drain", "accept jobs":
+		path = "/admin/hosts"
 		invitation, err = s.changeHost(r, audit)
 		if invitation != "" {
 			command = "runrs-runr-agent -host-config=/etc/runrs-runr/host-agent.json -data=/var/lib/runrs-runr"
 		}
 	case "limits":
+		path = "/admin/limits"
 		err = s.changeLimits(r, audit)
 	default:
 		err = errors.New("unknown administrator action")
 	}
 	if err != nil {
-		s.management(w, r, clip(err.Error()), "", "")
+		s.management(w, r, path, clip(err.Error()), "", "")
 		return
 	}
 	if invitation != "" {
-		s.management(w, r, "Invitation expires in 15 minutes. Transfer the code securely to the host.", invitation, command)
+		s.management(w, r, path, "Invitation expires in 15 minutes. Transfer the code securely to the host.", invitation, command)
 		return
 	}
-	notice := "Settings saved"
+	notice := "saved"
 	if action == "test connection" {
-		notice = "GitHub App repository metadata and Actions access verified"
+		notice = "verified"
 	}
-	http.Redirect(w, r, "/admin?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+	http.Redirect(w, r, path+"?notice="+notice, http.StatusSeeOther)
 }
 
 func (s *Server) pilotEnabled(policy control.Snapshot, id int64) bool {
@@ -379,7 +404,7 @@ func parseLimits(r *http.Request, maximum int) (control.Limits, error) {
 	if value := r.PostForm.Get("parallel"); value != "" {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 || n > maximum {
-			return limits, fmt.Errorf("parallel limit must be between 0 and %d", maximum)
+			return limits, fmt.Errorf(webui.Translate(webui.Language(r), "parallel limit must be between 0 and %d"), maximum)
 		}
 		limits.Parallel = &n
 	}
@@ -428,5 +453,9 @@ func (s *Server) runner(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	s.render(w, "runner", items)
+	p := webui.New(r, "Assignment history", CSRF(r), s.Managed)
+	s.render(w, p, "runner", struct {
+		webui.Page
+		Items []github.AssignmentView
+	}{p, items})
 }

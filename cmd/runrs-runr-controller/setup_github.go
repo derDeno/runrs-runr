@@ -62,7 +62,11 @@ func (m *managedServer) beginManifest(w http.ResponseWriter, r *http.Request) er
 	}
 	m.manifests[state] = manifestRequest{name, view.CSRF, view.Revision, time.Now().Add(15 * time.Minute)}
 	m.manifestMu.Unlock()
-	renderSetup(w, "manifest", struct{ Target, Manifest string }{target + "?state=" + state, string(payload)}, http.StatusOK)
+	view.Title = "Create a GitHub App"
+	renderSetup(w, view.Page, "manifest", struct {
+		setupView
+		Target, Manifest string
+	}{view, target + "?state=" + state, string(payload)}, http.StatusOK)
 	return nil
 }
 
@@ -88,7 +92,7 @@ func (m *managedServer) finishManifest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		view := m.view(r)
 		view.Error = err.Error()
-		renderSetup(w, "configuration", view, http.StatusBadRequest)
+		renderSetup(w, view.Page, "configuration", view, http.StatusBadRequest)
 		return
 	}
 	http.Redirect(w, r, "/admin/configuration?app="+pending.Name, http.StatusSeeOther)

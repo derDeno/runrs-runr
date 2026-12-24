@@ -99,6 +99,16 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("management cookie lacks security attributes")
 	}
+	for _, path := range []string{"/", "/jobs", "/assignments", "/admin", "/admin/appearance", "/admin/hosts", "/admin/github", "/admin/audit", "/admin/scheduling", "/admin/limits"} {
+		if result := request("GET", path, "", nil, nil); result.Code != 303 || result.Header().Get("Location") != "/login" {
+			t.Errorf("anonymous access to %s: %d", path, result.Code)
+		}
+		result := request("GET", path, "", nil, cookie)
+		html := result.Body.String()
+		if result.Code != 200 || !strings.Contains(html, "</html>") || strings.Count(html, `aria-current="page"`) != 1 || strings.Contains(html, "/admin/configuration") {
+			t.Errorf("incomplete or inconsistent navigation for %s: %d", path, result.Code)
+		}
+	}
 	page := request("GET", "/admin", "", nil, cookie)
 	token := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())
 	if page.Code != 200 || len(token) != 2 || !strings.Contains(page.Body.String(), "example-alpha") ||
@@ -116,8 +126,8 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 		t.Fatalf("pause failed: %d", got)
 	}
 	exclude := url.Values{"action": {"repository"}, "csrf": {token[1]}, "target": {"10"}, "repo": {"20"}, "value": {"false"}}
-	if got := request("POST", "/admin", origin, exclude, cookie).Code; got != 303 {
-		t.Fatalf("repository selection failed: %d", got)
+	if result := request("POST", "/admin", origin, exclude, cookie); result.Code != 303 || result.Header().Get("Location") != "/admin/github?notice=saved" {
+		t.Fatalf("repository selection failed: %d", result.Code)
 	}
 	invite := url.Values{"action": {"invite"}, "target": {"linux-01"}, "csrf": {token[1]}}
 	invited := request("POST", "/admin", origin, invite, cookie)
@@ -164,4 +174,37 @@ func loadFixture(t *testing.T, dir string) github.Settings {
 		t.Fatal(err)
 	}
 	return settings
+}
+
+func TestSignInPreferencesAndAssets(t *testing.T) {
+	server, err := New(Options{Authenticate: func(string, string) bool { return false }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.Handler()
+	for _, test := range []struct{ lang, theme, heading string }{
+		{"", "", "Anmelden"}, {"en", "light", "Sign in"}, {"de", "dark", "Anmelden"}, {"unknown", "unknown", "Anmelden"},
+	} {
+		req := httptest.NewRequest("GET", "http://localhost/login", nil)
+		req.Header.Set("Accept-Language", "de-DE,de;q=0.9")
+		req.AddCookie(&http.Cookie{Name: "rr_lang", Value: test.lang})
+		req.AddCookie(&http.Cookie{Name: "rr_theme", Value: test.theme})
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		theme := test.theme
+		if theme == "" || theme == "unknown" {
+			theme = "auto"
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, "<h1>"+test.heading+"</h1>") || !strings.Contains(body, `data-theme="`+theme+`"`) || !strings.Contains(body, "/assets/mark.svg") {
+			t.Errorf("preferences not applied: %+v", test)
+		}
+	}
+	for _, asset := range []string{"ui.css", "ui.js", "mark.svg", "cluster.svg"} {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest("GET", "http://localhost/assets/"+asset, nil))
+		if res.Code != 200 || res.Body.Len() == 0 {
+			t.Errorf("missing asset %s", asset)
+		}
+	}
 }

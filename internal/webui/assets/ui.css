@@ -1,0 +1,202 @@
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#f7f8fa, #111316);
+  --surface: light-dark(#fff, #1a1c20);
+  --soft: light-dark(#f3f4f6, #24272c);
+  --line: light-dark(#e2e4e9, #30333a);
+  --input: light-dark(#cdd1d8, #484c56);
+  --text: light-dark(#191c22, #f3f4f6);
+  --muted: light-dark(#616977, #abb1bc);
+  --brand: light-dark(#b63611, #ff916a);
+  --tint: light-dark(#fff0ea, #3c261f);
+  --green: light-dark(#187257, #67d9ad);
+  --danger: light-dark(#af2032, #ff97a3);
+  --gap: clamp(16px, 2vw, 26px);
+  font: 15px/1.5 system-ui, sans-serif;
+  background: var(--canvas);
+  color: var(--text);
+  accent-color: var(--brand);
+}
+:root[data-theme=light] {color-scheme: light}
+:root[data-theme=dark] {color-scheme: dark}
+* {box-sizing: border-box}
+body, h1, h2, h3, form {margin: 0}
+a {color: var(--brand); text-decoration: none; font-weight: 550; text-underline-offset: 3px}
+a:hover {text-decoration: underline}
+h1, h2, h3 {line-height: 1.24; letter-spacing: -.035em}
+h1 {font-size: clamp(1.7rem, 3vw, 2.15rem); margin-bottom: var(--gap)}
+h2 {font-size: 1.25rem}
+h3 {font-size: 1.1rem}
+p {color: var(--muted); margin: .75rem 0 1.3rem; max-width: 80ch}
+p:last-child {margin-bottom: 0}
+small {display: block; color: var(--muted); font-size: .88rem; font-weight: 400; margin-top: 3px}
+strong {color: var(--text)}
+.icon {width: 19px; height: 19px; flex: none; vertical-align: -.28em}
+code, pre, textarea {font: .92em/1.6 ui-monospace, Consolas, monospace}
+code {background: var(--soft); border-radius: 4px; padding: 2px 5px}
+pre {overflow: auto; padding: 1em; background: var(--canvas); border-radius: 8px}
+ul {padding: 0; list-style: none; margin-bottom: 0}
+li {padding: .6rem 0; border-top: 1px solid var(--line)}
+:focus-visible {outline: 3px solid var(--brand); outline-offset: 3px}
+input, textarea, select, button, .button {
+  font: inherit; border: 1px solid var(--input); border-radius: 8px; padding: .62rem .85rem;
+  color: var(--text); background: var(--surface); min-width: 0; max-width: 100%; min-height: 42px;
+}
+input, select, textarea {width: 100%; font-weight: 400}
+input:focus, textarea:focus, select:focus {border-color: var(--brand); box-shadow: 0 0 0 3px var(--tint); outline: none}
+input[type=checkbox] {min-height: 0; width: 17px; height: 17px; flex: none; margin: 0}
+label, legend {display: grid; gap: .45rem; font-size: .95rem; font-weight: 550; min-width: 0}
+label.check, label:has([type=checkbox]) {display: flex; gap: .65rem; align-items: center; font-weight: 450}
+fieldset {min-inline-size: 0; margin: 0; border: 1px solid var(--line); border-radius: 8px; padding: 1rem}
+label.check:has(input:disabled) {opacity: .6; cursor: default}
+fieldset label + label {margin-top: .65rem}
+legend {padding: 0 .4rem}
+button, select, summary, .button, label.check {cursor: pointer}
+button, .button {
+  display: inline-flex; gap: .6rem; justify-content: center; align-items: center;
+  font-weight: 600; font-size: .94rem; color: white; border-color: transparent; background: #c94017;
+}
+button:hover, .button:hover {background: #ac3210; text-decoration: none}
+button[hidden] {display: none}
+.secondary, .inline button {background: var(--surface); color: var(--text); border-color: var(--input)}
+button.plain {background: transparent; color: var(--muted); padding: 8px; min-height: 36px}
+.plain:hover, .secondary:hover, .inline button:hover {background: var(--soft); color: var(--text)}
+button[value=revoke], button[value=revoke]:hover {color: var(--danger)}
+form:not(.inline,.fields,.account) {display: grid; gap: 1.15rem; margin: 1.2rem 0 0}
+form:not(.inline,.fields,.account) > button {justify-self: start}
+.grid, .tiles {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 265px), 1fr)); gap: 1rem}
+.inline, .fields {display: flex; gap: .75rem; align-items: end; flex-wrap: wrap}
+.inline {display: inline-flex; margin: .4rem .5rem .4rem 0; max-width: 100%; vertical-align: bottom}
+.inline span {align-self: center}
+.fields label {flex: 1 1 145px}
+.fields label:has([type=number]) {flex-basis: 210px}
+.brand {display: inline-flex; align-items: center; gap: 11px; font-size: 1.4rem; letter-spacing: -.05em; font-weight: 740}
+.prefs, .prefs label {display: flex; align-items: center; gap: .45rem}
+.prefs label {position: relative}
+.prefs .icon {position: absolute; left: 10px; width: 16px; pointer-events: none; color: var(--muted)}
+.prefs select {padding: .4rem .5rem .4rem 32px; border-color: transparent; min-height: 36px; font-size: .9rem; font-weight: 500}
+.prefs select:hover {border-color: var(--line)}
+
+/* Sign-in and first run */
+.auth {min-height: 100svh; display: grid; grid-template-columns: 1fr 1fr; background: var(--surface)}
+.art {
+  position: relative; display: grid; align-items: center; color: #fff; overflow: hidden;
+  background: radial-gradient(ellipse at 55% 40%, #282a30, #141518 78%);
+}
+.art .brand, .caption {position: absolute; left: 7%; z-index: 1}
+.art .brand {top: 6%; font-size: 1.65rem}
+.caption {bottom: 6%; font: .78rem ui-monospace, Consolas, monospace; color: #b6b9c1; text-transform: uppercase; letter-spacing: .12em}
+.diagram {width: 100%; max-height: 83svh}
+.entry {display: flex; flex-direction: column; padding: clamp(1rem, 3vw, 3rem)}
+.entry .prefs {align-self: flex-end}
+.auth-body {width: min(390px, 100%); margin: auto; padding: 3rem 0 5rem}
+.auth-body h1 {margin: 1.35rem 0 .45rem; font-size: clamp(1.95rem, 3vw, 2.4rem); letter-spacing: -.045em}
+.auth-body p {margin: 0 0 2rem}
+.auth-body form {gap: 1.3rem}
+.auth-body label[for] {margin-bottom: -.85rem}
+.auth-body form > button {width: 100%; min-height: 48px; margin-top: .4rem; font-size: 1rem}
+.input {position: relative; display: flex; align-items: center}
+.input input {font-size: 16px; height: 48px; padding: 0 42px}
+.input > svg {position: absolute; left: 14px; color: var(--muted); pointer-events: none}
+.input button {position: absolute; right: 6px}
+.input button[aria-pressed=true] {color: var(--brand); background: var(--tint)}
+.auth-body .timer {margin: 1.3rem 0 0; font-size: .9rem; text-align: center}
+.timer svg {margin-right: .5rem}
+
+/* Controller workspace */
+.layout {display: grid; grid-template-columns: 252px minmax(0,1fr); grid-template-rows: 68px minmax(0,1fr); height: 100dvh}
+.bar, .account, .row {display: flex; align-items: center; justify-content: space-between; gap: .8rem}
+.bar {grid-column: 1/-1; background: var(--surface); border-bottom: 1px solid var(--line); padding: 0 1.55rem}
+.bar a {display: flex; color: var(--text); text-decoration: none}
+#menu {display: none}
+aside {background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0}
+nav {padding: 0 .9rem 1rem; overflow-y: auto; flex: 1; scrollbar-width: thin}
+nav span {display: block; padding: 1.35rem .85rem .55rem; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .1em; font-size: .73rem}
+nav a {display: flex; align-items: center; gap: .8rem; padding: .56rem .8rem; color: var(--muted); border-radius: 7px; font-size: .94rem; margin-bottom: 2px}
+nav a:hover {background: var(--soft); color: var(--text); text-decoration: none}
+nav a[aria-current] {background: var(--tint); color: var(--brand); font-weight: 650}
+.account {border-top: 1px solid var(--line); padding: .95rem 1.2rem; font-weight: 600; font-size: .9rem}
+.account div {flex: 1}
+.account small {margin-top: 0; font-size: .8rem}
+.account b {background: var(--soft); border-radius: 50%; display: grid; place-items: center; width: 36px; height: 36px}
+#content {overflow: auto; scrollbar-gutter: stable}
+.content {max-width: 1260px; margin: auto; padding: clamp(20px, 3.5vw, 56px); overflow-wrap: anywhere}
+.back {display: inline-block; font-size: .9rem; margin-bottom: .85rem; color: var(--muted)}
+.row {margin: 1.8rem 0 1rem; flex-wrap: wrap}
+h1 + .row {margin-top: -.5rem}
+.row a {font-size: .9rem}
+section, article, .card, .tiles a, .metrics a, .table {
+  border-radius: 13px; border: 1px solid var(--line); background: var(--surface);
+  box-shadow: 0 2px 4px #00000004; padding: var(--gap); margin: 1rem 0;
+}
+section, article {max-width: 100%}
+.grid {grid-template-columns: repeat(2, minmax(0, 1fr))}
+section:first-child, .card:first-child {margin-top: 0}
+details {margin-top: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 9px}
+article > details {margin: 0; padding: 0; border: none}
+summary {font-weight: 600}
+summary::marker {color: var(--brand)}
+details .fields {margin-top: 1rem}
+.notice {padding: 1rem; margin-bottom: 1rem; background: var(--soft); border-radius: 8px; border-left: 4px solid currentColor; color: var(--green)}
+.error {color: var(--danger)}
+.tiles, .metrics {margin-bottom: 1.5rem}
+.tiles a, .metrics a {color: var(--text); display: flex; gap: .9rem; margin: 0; padding: 1.35rem}
+.tiles a:hover, .metrics a:hover {text-decoration: none; border-color: var(--brand)}
+.tiles svg {color: var(--brand); margin-top: 2px}
+.metrics {display: grid; grid-template-columns: repeat(3,1fr); gap: 1rem}
+.metrics a {flex-wrap: wrap; align-items: center; color: var(--muted); gap: .55rem}
+.metrics strong {flex-basis: 100%; font-size: 2rem; line-height: 1.2; letter-spacing: -.04em}
+.metrics a:nth-child(2) svg, [data-state="In progress"] {color: var(--brand)}
+.metrics a:last-child svg, [data-state="Completed"] {color: var(--green)}
+.tag {display: inline-block; font-size: .85rem; padding: .27rem .6rem; background: var(--soft); border-radius: 6px; font-weight: 600}
+.welcome {background: #1b1d21; color: white; display: flex; align-items: center; max-width: none; position: relative; overflow: hidden}
+.welcome div {max-width: 65%; z-index: 1}
+.welcome img {width: 36%; height: 110%; position: absolute; right: 0}
+.welcome p {color: #c4c6cf}
+.table {padding: 0; overflow-x: auto}
+table {width: 100%; border-collapse: collapse; font-size: .93rem; overflow-wrap: normal}
+th, td {padding: .95rem 1.15rem; text-align: left; vertical-align: top}
+th {font-size: .84rem; font-weight: 600; color: var(--muted); background: var(--soft); white-space: nowrap}
+td {border-top: 1px solid var(--line); max-width: 38ch; overflow-wrap: break-word}
+td[colspan] {color: var(--muted); text-align: center; padding: 2.5rem 1rem}
+tbody tr:hover {background: var(--canvas)}
+@media (min-width: 881px) and (max-height: 855px) {
+  nav span {padding-top: .9rem; padding-bottom: .35rem}
+  nav a {padding-block: clamp(4px, calc((100dvh - 572px) / 30), 8px)}
+  nav {padding-bottom: .4rem}
+}
+@media (max-width: 880px) {
+  .auth {grid-template-columns: 1fr}
+  .art {display: none}
+  .entry {padding: 1.2rem 1.6rem}
+  .auth-body h1 {font-size: clamp(1.45rem, 7vw, 2rem)}
+  .layout {grid-template-columns: minmax(0,1fr); grid-template-rows: 60px minmax(0,1fr)}
+  .bar {padding: 0 12px; gap: .5rem}
+  .bar .prefs {margin-left: auto}
+  #menu {display: inline-flex}
+  aside {display: none; position: fixed; inset: 60px 0 0; z-index: 2}
+  .menu-open aside {display: flex}
+  .menu-open #content {visibility: hidden}
+  #content {scrollbar-gutter: auto}
+}
+@media (max-width: 570px) {
+  .bar .prefs label {width: 37px}
+  .bar select {color: transparent; appearance: none; padding: 0; background: var(--soft)}
+  .bar option {color: var(--text)}
+  .brand {font-size: 1.12rem; gap: .5rem}
+  .brand img {width: 29px; height: 29px}
+  .content {padding: 21px 14px}
+  .metrics {gap: .45rem}
+  .metrics a {padding: .8rem .55rem; font-size: .8rem; display: grid}
+  .metrics strong {font-size: 1.55rem}
+  .welcome div {max-width: 100%}
+  .welcome img {display: none}
+  .fields label {flex-basis: 100%}
+  .grid {grid-template-columns: 1fr}
+  table:has(td[colspan]) thead {display: none}
+  td[colspan] {border-top: none; padding: 1.65rem 1rem}
+  .inline {width: 100%; margin-right: 0}
+  .inline label {width: 100%}
+  input, select, textarea {font-size: 16px}
+  .prefs select {font-size: .9rem}
+}

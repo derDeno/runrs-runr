@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 func testSettings() Settings {
@@ -79,11 +81,18 @@ func TestWebhookPersistsAcrossRestartAndIsIdempotent(t *testing.T) {
 	assertStates(t, o, completed)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	o.Queue(rec, req)
+	req := httptest.NewRequest(http.MethodGet, "/jobs", nil)
+	o.Queue(rec, req, webui.New(req, "Job queue", "", false))
 	html := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(html, "Build &lt;demo&gt;") || !strings.Contains(html, "/actions/runs/50/job/30") {
 		t.Fatalf("unexpected dashboard response: %d %s", rec.Code, html)
+	}
+	req = httptest.NewRequest("GET", "/jobs?status=Queued", nil)
+	req.Header.Set("Accept-Language", "de")
+	rec = httptest.NewRecorder()
+	o.Queue(rec, req, webui.New(req, "Job queue", "", false))
+	if strings.Contains(rec.Body.String(), "Build &lt;demo&gt;") || !strings.Contains(rec.Body.String(), "Keine Jobs passen zu diesen Filtern.") {
+		t.Error("job status filter or translation missing")
 	}
 	for _, path := range []string{"/", "/readyz", "/simulation/claim"} {
 		rec = httptest.NewRecorder()

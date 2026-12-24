@@ -99,3 +99,28 @@ func TestSharedPortUsesTLSForAgents(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupSections(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Hosts["linux-01"] = managedHost{Platform: "linux-arm64", Profiles: []string{"linux"}, TrustedDocker: false}
+	server := &managedServer{config: cfg}
+	for _, test := range []struct{ section, title, field string }{
+		{"network", "Netzwerk", `name="agent_origin"`},
+		{"github", "GitHub Apps", `name="client_id"`},
+		{"hosts&host=linux-01", "Host-Einrichtung", `value="linux-arm64" selected`},
+		{"profiles", "Runner-Profile", `name="ram_mib"`},
+		{"verify", "Test-Workflow", "Testjob ausführen"},
+	} {
+		req := httptest.NewRequest("GET", "/admin/configuration?section="+test.section, nil)
+		req.Header.Set("Accept-Language", "de")
+		res := httptest.NewRecorder()
+		server.configure(res, req)
+		body := res.Body.String()
+		if res.Code != 200 || !strings.Contains(body, "<h1>"+test.title+"</h1>") || !strings.Contains(body, test.field) || !strings.Contains(body, "</html>") || strings.Count(body, `aria-current="page"`) != 1 {
+			t.Errorf("incomplete section %s: %s", test.section, body)
+		}
+		if test.section != "network" && strings.Contains(body, `name="agent_origin"`) {
+			t.Errorf("network form leaked into %s", test.section)
+		}
+	}
+}
