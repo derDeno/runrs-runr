@@ -21,6 +21,30 @@ import (
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
+func TestManagedAdministrationOnPublishedPort(t *testing.T) {
+	const remote = "http://192.0.2.10:5014"
+	s := &Server{Options: Options{Managed: true}}
+	for _, tt := range []struct {
+		method, address, origin string
+		want                    bool
+	}{
+		{http.MethodGet, remote, "", true},
+		{http.MethodPost, remote, remote, true},
+		{http.MethodPost, remote, "http://192.0.2.10:5015", false},
+		{http.MethodPost, remote, "", false},
+	} {
+		request := httptest.NewRequest(tt.method, tt.address+"/login", nil)
+		request.Header.Set("Origin", tt.origin)
+		if got := s.validOrigin(request); got != tt.want {
+			t.Errorf("%s %s with origin %q: got %t, want %t", tt.method, tt.address, tt.origin, got, tt.want)
+		}
+	}
+	s.Managed = false
+	if s.validOrigin(httptest.NewRequest(http.MethodGet, remote+"/login", nil)) {
+		t.Fatal("file-based administration without an explicit origin was reachable on a remote host")
+	}
+}
+
 func TestManagementSessionAndWriteProtection(t *testing.T) {
 	dir := t.TempDir()
 	settings := loadFixture(t, dir)

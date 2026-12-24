@@ -16,6 +16,7 @@ import (
 
 func TestBootstrapWindowAndOrigin(t *testing.T) {
 	server := &managedServer{deadline: time.Now().Add(setupWindow)}
+	const publishedAddress = "http://192.0.2.10:5014"
 	request := func(method, address, origin, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -25,29 +26,28 @@ func TestBootstrapWindowAndOrigin(t *testing.T) {
 		server.bootstrap(w, r)
 		return w
 	}
-	if w := request("GET", "http://localhost:8082/setup", "", ""); w.Code != http.StatusOK ||
+	if w := request("GET", publishedAddress+"/setup", "", ""); w.Code != http.StatusOK ||
 		!strings.Contains(w.Body.String(), `minlength="6"`) || strings.Contains(w.Body.String(), `name="code"`) {
 		t.Fatalf("unexpected setup response: %d %s", w.Code, w.Body)
 	}
 	const password = "password=secret&confirmation=secret"
-	if w := request("GET", "http://example.test/setup", "", ""); w.Code != http.StatusForbidden {
-		t.Fatalf("non-loopback GET returned %d", w.Code)
-	}
-	if w := request("POST", "http://localhost:8082/setup", "http://example.test", password); w.Code != http.StatusForbidden {
-		t.Fatalf("cross-origin POST returned %d", w.Code)
+	for _, origin := range []string{"http://example.test", "http://192.0.2.10:5015", ""} {
+		if w := request("POST", publishedAddress+"/setup", origin, password); w.Code != http.StatusForbidden {
+			t.Fatalf("POST with origin %q returned %d", origin, w.Code)
+		}
 	}
 	for _, body := range []string{
 		"password=short&confirmation=short",
 		"password=secret&confirmation=wrong",
 		"password=%C3%A4%C3%A4%C3%A4%C3%A4%C3%A4&confirmation=%C3%A4%C3%A4%C3%A4%C3%A4%C3%A4",
 	} {
-		if w := request("POST", "http://localhost:8082/setup", "http://localhost:8082", body); w.Code != http.StatusBadRequest {
+		if w := request("POST", publishedAddress+"/setup", publishedAddress, body); w.Code != http.StatusBadRequest {
 			t.Fatalf("invalid password submission returned %d", w.Code)
 		}
 	}
 	server.deadline = time.Now().Add(-time.Second)
 	for _, method := range []string{"GET", "POST"} {
-		if w := request(method, "http://localhost:8082/setup", "http://localhost:8082", password); w.Code != http.StatusGone {
+		if w := request(method, publishedAddress+"/setup", publishedAddress, password); w.Code != http.StatusGone {
 			t.Fatalf("expired setup %s returned %d", method, w.Code)
 		}
 	}

@@ -108,21 +108,35 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) validOrigin(r *http.Request) bool {
-	expected := s.Origin
-	if expected == "" || (s.Managed && localHost(r.Host)) {
-		if !localHost(r.Host) {
-			return false
-		}
-		expected = "http://" + r.Host
-	} else if u, _ := url.Parse(expected); !strings.EqualFold(u.Host, r.Host) {
-		return false
+	if s.Origin == "" {
+		return (s.Managed || localHost(r.Host)) && ValidHTTPOrigin(r)
 	}
-	return r.Method != http.MethodPost || r.Header.Get("Origin") == expected
+	if s.Managed && localHost(r.Host) {
+		return ValidHTTPOrigin(r)
+	}
+	origin, _ := url.Parse(s.Origin)
+	return strings.EqualFold(origin.Host, r.Host) &&
+		(r.Method != http.MethodPost || r.Header.Get("Origin") == s.Origin)
+}
+
+// ValidHTTPOrigin checks the request host and requires same-origin form submissions.
+func ValidHTTPOrigin(r *http.Request) bool {
+	origin := httpOrigin(r.Host)
+	return origin != nil && (r.Method != http.MethodPost || r.Header.Get("Origin") == origin.String())
+}
+
+func httpOrigin(host string) *url.URL {
+	origin, err := url.Parse("http://" + host)
+	if err != nil || origin.Hostname() == "" || origin.User != nil || origin.Path != "" ||
+		origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
+		return nil
+	}
+	return origin
 }
 
 func localHost(host string) bool {
-	origin, err := url.Parse("http://" + host)
-	if err != nil || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
+	origin := httpOrigin(host)
+	if origin == nil {
 		return false
 	}
 	ip := net.ParseIP(origin.Hostname())

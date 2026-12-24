@@ -15,13 +15,13 @@ The [controller Compose file](compose.controller.yaml) and [client-image Compose
 
 ## Set up the controller in a browser
 
-Copy [compose.controller.yaml](compose.controller.yaml) to the Docker host. Choose the published port and a writable mount at `/state`. The example uses a Docker volume and publishes the port on loopback. After creating the admin account, make this port reachable from the private runner network if agents connect from other machines. For a bind mount, give the service user (UID `10001` with standard Docker UID mapping) access to the directory before starting Compose.
+Copy [compose.controller.yaml](compose.controller.yaml) to the Docker host. Choose the published port and a writable mount at `/state`. The example uses a Docker volume and publishes the port on loopback. To access the controller from another machine, publish its port on a reachable host interface, for example `"5014:8080"`. For a bind mount, make its contents writable by the controller user (UID and GID `10001` with standard Docker UID mapping).
 
 ```sh
 docker compose -f compose.controller.yaml up -d --wait
 ```
 
-Open `http://localhost:8082/` on the Docker host or through an SSH tunnel to that port. The setup wizard opens directly for 15 minutes each time a controller without an administrator account starts. Set a password with at least six characters for `admin`. Restart the service to reopen the wizard if the window closes first. Once the administrator account exists, the initial setup stays closed across restarts. The remaining setup pages require sign-in and are available without a time limit.
+Open the published address in your browser, such as `http://localhost:8082/` with the default mapping or `http://SERVER-IP:5014/` with the example remote mapping. The setup wizard opens directly for 15 minutes each time a controller without an administrator account starts. Set a password with at least six characters for `admin`. Restart the service to reopen the wizard if the window closes first. Once the administrator account exists, the initial setup stays closed across restarts. The remaining setup pages require sign-in and are available without a time limit.
 
 In **Controller setup**:
 

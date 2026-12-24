@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -58,8 +57,8 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !localSetupOrigin(r) {
-		http.Error(w, "Open setup at localhost on the published port, or use an SSH tunnel.", http.StatusForbidden)
+	if !admin.ValidHTTPOrigin(r) {
+		http.Error(w, "Open the controller at its published address before submitting setup.", http.StatusForbidden)
 		return
 	}
 	m.mu.Lock()
@@ -115,18 +114,6 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
-func localSetupOrigin(r *http.Request) bool {
-	origin, err := url.Parse("http://" + r.Host)
-	if err != nil || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
-		return false
-	}
-	ip := net.ParseIP(origin.Hostname())
-	if origin.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return false
-	}
-	return r.Method != http.MethodPost || r.Header.Get("Origin") == origin.String()
 }
 
 func renderSetup(w http.ResponseWriter, name string, value any, status int) {
