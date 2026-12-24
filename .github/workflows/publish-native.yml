@@ -1,0 +1,118 @@
+name: Publish native release
+
+on:
+  workflow_call:
+    inputs:
+      build-version:
+        required: true
+        type: string
+      version-tag:
+        required: true
+        type: string
+      release-tag:
+        required: true
+        type: string
+      previous-native:
+        required: true
+        type: string
+    outputs:
+      published-now:
+        value: ${{ jobs.release.outputs.published-now }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Publish native programs and runner archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      published-now: ${{ steps.native-release.outputs.published-now }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the stable version is still current
+        if: github.ref_name == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_version.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: release
+      - name: Publish the native programs and runner archives
+        id: native-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+          BUILD_VERSION: ${{ inputs.build-version }}
+          VERSION_TAG: ${{ inputs.version-tag }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          PREVIOUS: ${{ inputs.previous-native }}
+        run: |
+          if [[ "$BUILD_TAG" == dev ]]; then
+            branch_head=$(gh api "repos/$GH_REPO/git/ref/heads/dev" --jq '.object.sha')
+            if [[ "$branch_head" != "$GITHUB_SHA" ]]; then
+              printf 'A newer revision is on dev. Skipping publication of the older native release.\n'
+              exit 0
+            fi
+          fi
+          mkdir -p release
+          runner=$(sh images/linux/fetch-actions-runner.sh --version)
+          assets=(
+            "runrs-runr-controller-linux-amd64-$BUILD_TAG.tar.gz"
+            "runrs-runr-controller-linux-arm64-$BUILD_TAG.tar.gz"
+            "runrs-runr-agent-linux-amd64-$BUILD_TAG.tar.gz"
+            "runrs-runr-agent-linux-arm64-$BUILD_TAG.tar.gz"
+            "runrs-runr-agent-darwin-arm64-$BUILD_TAG.tar.gz"
+            "actions-runner-linux-x64-$runner.tar.gz"
+            "actions-runner-linux-arm64-$runner.tar.gz"
+            "actions-runner-osx-arm64-$runner.tar.gz"
+            "actions-runner-LICENSE.txt"
+          )
+          missing=()
+          uploads=()
+          for asset in "${assets[@]}"; do
+            uploads+=("release/$asset")
+            if [[ ! -s "release/$asset" ]]; then missing+=(--pattern "$asset"); fi
+          done
+          if (( ${#missing[@]} )); then
+            [[ "$BUILD_TAG" == dev && -n "$PREVIOUS" ]]
+            gh release download "$PREVIOUS" --dir release "${missing[@]}"
+          fi
+          for asset in "${uploads[@]}"; do test -s "$asset"; done
+          expected=$(printf '%s\n' "${assets[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')
+          prerelease=true
+          latest=false
+          if [[ "$BUILD_TAG" == latest ]]; then
+            prerelease=false
+            latest=true
+            image_note="Use GHCR tag $VERSION_TAG for the corresponding images."
+          else
+            image_note="Dev images have independent build versions. Use the dev tags for the latest builds or the digest selected by the controller when enrolling a host."
+          fi
+          if ! release=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish 2>/dev/null); then
+            notes="Native runrs-runr distribution for [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA), plus the original [GitHub Actions runner archives](https://github.com/actions/runner/releases) and their license. Binaries retain their own build versions. $image_note [Installation]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/README.md#native-downloads) · [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
+            notes+=$'\n\n'"<!-- runrs-runr-release-run:$GITHUB_RUN_ID -->"
+            gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" \
+              --title "runrs-runr ($BUILD_TAG) · $BUILD_VERSION" \
+              --notes "$notes"
+            release=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish)
+          fi
+          jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<<"$release" >/dev/null
+          if jq -e '.isDraft' <<<"$release" >/dev/null; then
+            gh release upload "$RELEASE_TAG" "${uploads[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease="$prerelease" --latest="$latest"
+            printf 'published-now=true\n' >> "$GITHUB_OUTPUT"
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')" = "$GITHUB_SHA"
+          gh release view "$RELEASE_TAG" --json assets,isDraft,isPrerelease,url | jq -er \
+            --argjson expected "$expected" --argjson prerelease "$prerelease" \
+            'select(.isDraft == false and .isPrerelease == $prerelease and ([.assets[].name] | sort) == $expected) | .url'

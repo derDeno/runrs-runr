@@ -26,6 +26,8 @@ type agentConfig struct {
 
 var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$`)
 
+var pinnedRunnerImage = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
+
 func RunAgent(ctx context.Context, configPath, data string) error {
 	config, err := loadAgent(configPath)
 	if err != nil {
@@ -92,6 +94,9 @@ func loadAgent(path string) (agentConfig, error) {
 		if !identifier.MatchString(name) || !imageName.MatchString(profile.Image) || profile.CPUs < 1 ||
 			profile.MemoryBytes < 6<<20 || profile.MinFreeBytes == 0 {
 			return config, fmt.Errorf("invalid local profile %q", name)
+		}
+		if profile.RunnerContract != "" && (profile.RunnerContract != RunnerContract || !pinnedRunnerImage.MatchString(profile.Image)) {
+			return config, fmt.Errorf("profile %q needs a digest-pinned image with runner contract %s", name, RunnerContract)
 		}
 		switch profile.CacheKind {
 		case "":

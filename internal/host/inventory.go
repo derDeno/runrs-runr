@@ -20,6 +20,7 @@ type Inventory struct {
 }
 
 type RunnerBuild struct {
+	contract     string
 	Image        string         `json:"image,omitempty"`
 	ImageID      string         `json:"image_id,omitempty"`
 	ImageBuild   buildinfo.Info `json:"image_build,omitzero"`

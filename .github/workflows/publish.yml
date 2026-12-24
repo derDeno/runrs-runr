@@ -13,11 +13,11 @@ defaults:
     shell: bash
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ github.ref_name == 'main' && github.ref || github.run_id }}
 
 jobs:
   version:
-    name: Resolve version
+    name: Resolve version and build scope
     if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -25,24 +25,35 @@ jobs:
       build: ${{ steps.version.outputs.build }}
       image-tag: ${{ steps.version.outputs.image-tag }}
       release-tag: ${{ steps.version.outputs.release-tag }}
+      controller: ${{ steps.plan.outputs.controller }}
+      linux-runner-base: ${{ steps.plan.outputs.linux-runner-base }}
+      general: ${{ steps.plan.outputs.general }}
+      android: ${{ steps.plan.outputs.android }}
+      native: ${{ steps.plan.outputs.native }}
+      go-tests: ${{ steps.plan.outputs.go-tests }}
+      previous-native: ${{ steps.plan.outputs.previous-native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_version.py >> "$GITHUB_OUTPUT"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/plan_build.py | tee -a "$GITHUB_OUTPUT"
 
-  agent:
-    name: Test and build native programs
+  go_test:
+    name: Test Go programs
     needs: version
+    if: needs.version.outputs.go-tests == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
     env:
       CGO_ENABLED: '0'
-      BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
-      BUILD_VERSION: ${{ needs.version.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,177 +62,169 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
+
+  native:
+    name: Build native ${{ matrix.component }}
+    needs: version
+    if: needs.version.outputs.native != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.version.outputs.native) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: '0'
+      BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+      BUILD_VERSION: ${{ needs.version.outputs.build }}
+      COMPONENT: ${{ matrix.component }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.component != 'runner'
+        with:
+          go-version-file: go.mod
       - name: Build native archives
         run: |
           pkg=github.com/derDeno/runrs-runr/internal/buildinfo
           linker_flags="-X $pkg.Version=$BUILD_VERSION -X $pkg.Revision=$GITHUB_SHA"
           mkdir -p dist
-          for platform in linux/amd64 linux/arm64 darwin/arm64; do
-            os=${platform%/*}
-            arch=${platform#*/}
-            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$linker_flags" -o dist/runrs-runr-agent ./cmd/agent
-            tar -C dist -czf "dist/runrs-runr-agent-$os-$arch-$BUILD_TAG.tar.gz" runrs-runr-agent
-          done
-          mkdir -p dist/controller
-          for arch in amd64 arm64; do
-            GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$linker_flags" -o dist/controller/ ./cmd/runrs-runr-controller ./cmd/hostctl ./cmd/statectl
-            tar -C dist/controller -czf "dist/runrs-runr-controller-linux-$arch-$BUILD_TAG.tar.gz" runrs-runr-controller hostctl statectl
-          done
+          case "$COMPONENT" in
+            agent)
+              for platform in linux/amd64 linux/arm64 darwin/arm64; do
+                os=${platform%/*}
+                arch=${platform#*/}
+                GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$linker_flags" -o dist/runrs-runr-agent ./cmd/agent
+                tar -C dist -czf "dist/runrs-runr-agent-$os-$arch-$BUILD_TAG.tar.gz" runrs-runr-agent
+              done
+              ;;
+            controller)
+              mkdir -p dist/controller
+              for arch in amd64 arm64; do
+                GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$linker_flags" -o dist/controller/ ./cmd/runrs-runr-controller ./cmd/hostctl ./cmd/statectl
+                tar -C dist/controller -czf "dist/runrs-runr-controller-linux-$arch-$BUILD_TAG.tar.gz" runrs-runr-controller hostctl statectl
+              done
+              ;;
+            runner)
+              for platform in linux-x64 linux-arm64 osx-arm64 license; do
+                sh images/linux/fetch-actions-runner.sh "$platform" dist
+              done
+              ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: native-release-input
-          path: dist/*.tar.gz
+          name: native-${{ matrix.component }}
+          path: |
+            dist/*.tar.gz
+            dist/*.txt
           if-no-files-found: error
           retention-days: 1
           overwrite: true
 
-  build:
-    name: Build ${{ matrix.target }} (${{ matrix.arch }})
-    needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [controller, linux-runner-base, general, android]
-        arch: [amd64, arm64]
-        exclude:
-          - target: android
-            arch: arm64
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-          - target: controller
-            suffix: -controller
-          - target: linux-runner-base
-            suffix: -linux
-          - target: general
-            suffix: -general
-          - target: android
-            suffix: -android
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+  controller_image:
+    needs: [version, go_test]
+    if: >-
+      !cancelled() && needs.version.result == 'success'
+      && (needs.go_test.result == 'success' || needs.go_test.result == 'skipped')
+      && needs.version.outputs.controller == 'true'
+    concurrency:
+      group: publish-controller-${{ github.ref }}
+    uses: ./.github/workflows/build-image.yml
     permissions:
       contents: read
       packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Free disk space for the Android SDK build
-        if: matrix.target == 'android'
-        run: sudo rm -rf /usr/local/lib/android/sdk
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Sign in to GHCR
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Build and upload platform image
-        env:
-          TARGET: ${{ matrix.target }}
-          ARCH: ${{ matrix.arch }}
-          IMAGE_SUFFIX: ${{ matrix.suffix }}
-          BUILD_VERSION: ${{ needs.version.outputs.build }}
-        run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}$IMAGE_SUFFIX"
-          build_args=()
-          if [[ "$TARGET" == controller ]]; then
-            build_args+=(--set "controller.args.RUNRS_RUNR_VERSION=$BUILD_VERSION"
-                         --set "controller.args.RUNRS_RUNR_REVISION=$GITHUB_SHA")
-          fi
-          docker buildx bake --file docker-bake.hcl --metadata-file image-metadata.json \
-            --set "*.platform=linux/$ARCH" \
-            "${build_args[@]}" \
-            --set "$TARGET.tags=$image" \
-            --set "$TARGET.labels.org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --set "$TARGET.labels.org.opencontainers.image.version=$BUILD_VERSION" \
-            --set "$TARGET.labels.org.opencontainers.image.revision=$GITHUB_SHA" \
-            --set "$TARGET.output=type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
-            "$TARGET"
-          mkdir digests
-          jq -er --arg target "$TARGET" '.[$target]["containerimage.digest"]' image-metadata.json > "digests/$TARGET-$ARCH"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: digest-${{ matrix.target }}-${{ matrix.arch }}
-          path: digests/*
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
+    with:
+      target: controller
+      build-version: ${{ needs.version.outputs.build }}
+      version-tag: ${{ needs.version.outputs.image-tag }}
 
-  release:
-    name: Publish native release
-    needs: [version, agent, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  linux_image:
+    needs: version
+    if: needs.version.outputs.linux-runner-base == 'true'
+    concurrency:
+      group: publish-linux-${{ github.ref }}
+    uses: ./.github/workflows/build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      target: linux-runner-base
+      build-version: ${{ needs.version.outputs.build }}
+      version-tag: ${{ needs.version.outputs.image-tag }}
+
+  general_image:
+    needs: version
+    if: needs.version.outputs.general == 'true'
+    concurrency:
+      group: publish-general-${{ github.ref }}
+    uses: ./.github/workflows/build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      target: general
+      build-version: ${{ needs.version.outputs.build }}
+      version-tag: ${{ needs.version.outputs.image-tag }}
+
+  android_image:
+    needs: version
+    if: needs.version.outputs.android == 'true'
+    concurrency:
+      group: publish-android-${{ github.ref }}
+    uses: ./.github/workflows/build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      target: android
+      build-version: ${{ needs.version.outputs.build }}
+      version-tag: ${{ needs.version.outputs.image-tag }}
+
+  dev_release:
+    needs: [version, native, go_test]
+    if: >-
+      !cancelled() && github.ref_name == 'dev' && needs.version.result == 'success'
+      && needs.native.result == 'success'
+      && (needs.go_test.result == 'success' || needs.go_test.result == 'skipped')
+    concurrency:
+      group: publish-native-dev
+    uses: ./.github/workflows/publish-native.yml
     permissions:
       contents: write
-    outputs:
-      published-now: ${{ steps.native-release.outputs.published-now }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check that the stable version is still current
-        if: github.ref_name == 'main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/release_version.py
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: native-release-input
-          path: release
-      - name: Fetch and verify the official GitHub Actions runner archives
-        run: |
-          for platform in linux-x64 linux-arm64 osx-arm64 license; do
-            sh images/linux/fetch-actions-runner.sh "$platform" release
-          done
-      - name: Publish the native programs and runner archives
-        id: native-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
-          BUILD_VERSION: ${{ needs.version.outputs.build }}
-          VERSION_TAG: ${{ needs.version.outputs.image-tag }}
-          RELEASE_TAG: ${{ needs.version.outputs.release-tag }}
-        run: |
-          tag="$RELEASE_TAG"
-          assets=(release/*)
-          expected=$(printf '%s\n' "${assets[@]##*/}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')
-          prerelease=true
-          latest=false
-          if [[ "$BUILD_TAG" == latest ]]; then
-            prerelease=false
-            latest=true
-          fi
-          if ! release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
-            notes="Native runrs-runr $BUILD_VERSION programs built from [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA), plus the original [GitHub Actions runner archives](https://github.com/actions/runner/releases) and their license. Use GHCR tag \`$VERSION_TAG\` to pull the images for this build. See the [installation instructions]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/README.md#native-downloads). [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
-            notes+=$'\n\n'"<!-- runrs-runr-release-run:$GITHUB_RUN_ID -->"
-            gh release create "$tag" --draft --target "$GITHUB_SHA" \
-              --title "runrs-runr ($BUILD_TAG) · $BUILD_VERSION" \
-              --notes "$notes"
-            release=$(gh release view "$tag" --json isDraft,targetCommitish)
-          fi
-          jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<<"$release" >/dev/null
-          if jq -e '.isDraft' <<<"$release" >/dev/null; then
-            gh release upload "$tag" "${assets[@]}" --clobber
-            gh release edit "$tag" --draft=false --prerelease="$prerelease" --latest="$latest"
-            printf 'published-now=true\n' >> "$GITHUB_OUTPUT"
-          fi
-          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')" = "$GITHUB_SHA"
-          gh release view "$tag" --json assets,isDraft,isPrerelease,url | jq -er \
-            --argjson expected "$expected" --argjson prerelease "$prerelease" \
-            'select(.isDraft == false and .isPrerelease == $prerelease and ([.assets[].name] | sort) == $expected) | .url'
+    with:
+      build-version: ${{ needs.version.outputs.build }}
+      version-tag: ${{ needs.version.outputs.image-tag }}
+      release-tag: ${{ needs.version.outputs.release-tag }}
+      previous-native: ${{ needs.version.outputs.previous-native }}
 
-  publish:
-    name: Publish branch tags to GHCR
-    needs: [version, release]
+  stable_release:
+    needs: [version, native, go_test, controller_image, linux_image, general_image, android_image]
+    if: github.ref_name == 'main'
+    uses: ./.github/workflows/publish-native.yml
+    permissions:
+      contents: write
+    with:
+      build-version: ${{ needs.version.outputs.build }}
+      version-tag: ${{ needs.version.outputs.image-tag }}
+      release-tag: ${{ needs.version.outputs.release-tag }}
+      previous-native: ''
+
+  stable_publish:
+    name: Publish stable images to GHCR
+    needs: [version, stable_release]
+    if: github.ref_name == 'main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: digest-*
@@ -231,60 +234,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Publish and verify image manifests
+      - name: Publish the complete stable set
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGE_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
+          IMAGE_TAG: latest
           RELEASE_TAG: ${{ needs.version.outputs.release-tag }}
           VERSION_TAG: ${{ needs.version.outputs.image-tag }}
-          PUBLISHED_NOW: ${{ needs.release.outputs.published-now }}
+          PUBLISHED_NOW: ${{ needs.stable_release.outputs.published-now }}
         run: |
-          promote_alias=true
-          if [[ "$IMAGE_TAG" == latest && "$PUBLISHED_NOW" != true ]]; then
-            latest_release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
-            [[ "$latest_release" == "$RELEASE_TAG" ]] || promote_alias=false
-          fi
-          verify_platforms() {
-            jq -e --arg expected "$*" \
-              '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ($expected | split(" ") | sort)'
-          }
-          publish() {
-            local target="$1" image="ghcr.io/${GITHUB_REPOSITORY,,}$2"
-            shift 2
-            local arch digest existing
-            local -a sources=() tags=(--tag "$image:$VERSION_TAG")
-            if [[ "$IMAGE_TAG" == latest ]]; then
-              if existing=$(docker buildx imagetools inspect --raw "$image:$VERSION_TAG" 2>&1); then
-                verify_platforms "$@" <<<"$existing"
-                if [[ "$promote_alias" == true ]]; then
-                  docker buildx imagetools create --tag "$image:latest" "$image:$VERSION_TAG"
-                fi
-                return
-              elif [[ "$existing" != *"not found"* ]]; then
-                printf '%s\n' "$existing" >&2
-                return 1
-              fi
-            fi
-            if [[ "$promote_alias" == true ]]; then
-              tags+=(--tag "$image:$IMAGE_TAG")
-            fi
-            for arch in "$@"; do
-              digest=$(cat "digests/$target-$arch")
-              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-              sources+=("$image@$digest")
-            done
-            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
-            docker buildx imagetools inspect --raw "$image:$VERSION_TAG" | verify_platforms "$@"
-            docker buildx imagetools inspect "$image:$VERSION_TAG"
-          }
-          publish controller -controller amd64 arm64
-          publish linux-runner-base -linux amd64 arm64
-          publish general -general amd64 arm64
-          publish android -android amd64
+          for target in linux-runner-base general android controller; do
+            bash .github/scripts/publish_image.sh "$target"
+          done
 
   cleanup:
     name: Delete temporary workflow artifacts
-    needs: [publish, release]
+    needs: [version, go_test, native, controller_image, linux_image, general_image, android_image, dev_release, stable_release, stable_publish]
+    if: >-
+      !cancelled() && needs.version.result == 'success' && !contains(needs.*.result, 'failure')
+      && (needs.native.result == 'success' || needs.controller_image.result == 'success'
+        || needs.linux_image.result == 'success' || needs.general_image.result == 'success' || needs.android_image.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

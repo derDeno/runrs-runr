@@ -56,6 +56,7 @@ func (d docker) runnerBuild(ctx context.Context, image string) RunnerBuild {
 	}
 	item := result[0]
 	build.ImageID = item.ID
+	build.contract = item.Config.Labels[RunnerContractLabel]
 	build.ImageBuild.Revision = item.Config.Labels["org.opencontainers.image.revision"]
 	build.GitHubRunner = item.Config.Labels["io.runrs-runr.github-runner.version"]
 	if build.GitHubRunner != "" {
@@ -104,6 +105,9 @@ func (d docker) inspect(ctx context.Context, id, name string) (container, error)
 }
 
 func (d docker) Create(ctx context.Context, id string, profile Profile) (container, error) {
+	if profile.RunnerContract != "" && d.runnerBuild(ctx, profile.Image).contract != profile.RunnerContract {
+		return container{}, fmt.Errorf("local runner image is missing or does not implement runner contract %s", profile.RunnerContract)
+	}
 	args := []string{"container", "create", "--pull", "never", "--interactive", "--init",
 		"--log-driver", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--name", d.name(id)}

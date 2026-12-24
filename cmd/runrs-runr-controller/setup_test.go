@@ -26,12 +26,16 @@ func TestBootstrapWindowAndOrigin(t *testing.T) {
 		server.bootstrap(w, r)
 		return w
 	}
-	if w := request("GET", publishedAddress+"/setup", "", ""); w.Code != http.StatusOK ||
-		!strings.Contains(w.Body.String(), `minlength="6"`) || strings.Contains(w.Body.String(), `name="code"`) {
-		t.Fatalf("unexpected setup response: %d %s", w.Code, w.Body)
+	setup := request("GET", publishedAddress+"/setup", "", "")
+	if setup.Code != http.StatusOK ||
+		!strings.Contains(setup.Body.String(), `minlength="6"`) || strings.Contains(setup.Body.String(), `name="code"`) {
+		t.Fatalf("unexpected setup response: %d %s", setup.Code, setup.Body)
+	}
+	if policy := setup.Header().Get("Referrer-Policy"); policy != "same-origin" {
+		t.Fatalf("setup forms need a same-origin referrer policy, got %q", policy)
 	}
 	const password = "password=secret&confirmation=secret"
-	for _, origin := range []string{"http://example.test", "http://192.0.2.10:5015", ""} {
+	for _, origin := range []string{"http://example.test", "http://192.0.2.10:5015", "null", ""} {
 		if w := request("POST", publishedAddress+"/setup", origin, password); w.Code != http.StatusForbidden {
 			t.Fatalf("POST with origin %q returned %d", origin, w.Code)
 		}

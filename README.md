@@ -34,7 +34,7 @@ Keep the mount when replacing or restarting the controller. The managed setup, A
 
 ## Identify deployed versions
 
-Published binaries and OCI labels record the version and source revision. Both branches read the version from [VERSION](VERSION). A `dev` build displays a version such as `0.1.0-dev+g123456789abc` and publishes `:0.1.0-dev-g123456789abc` alongside `:dev`. The equivalent stable release uses `0.1.0` as its version and keeps the commit separately in build metadata. Set `RUNRS_RUNR_TAG` to the desired image tag and use the same image reference in the Linux agent profile settings.
+Published binaries and OCI labels record the version and source revision. Both branches read the version from [VERSION](VERSION). A `dev` build displays a version such as `0.1.0-dev+g123456789abc` and publishes `:0.1.0-dev-g123456789abc` alongside `:dev`. The equivalent stable release uses `0.1.0` as its version and keeps the commit separately in build metadata. On `dev` each image tag advances independently with its component. Use the desired tag for each image or a digest to pin it. The controller automatically selects a compatible Linux runner digest for newly generated host bundles.
 
 Open **Administration → Hosts** for each connected agent's last reported build. Linux profiles show the locally available image, its image ID and build, and the GitHub Actions runner version installed in it. The macOS profile reports the runner version from its local template. Older agents and images can show unknown version fields until they are updated. The controller build is shown at the top of **Administration** and in the startup log. `hostctl -data=/state list` returns the host reports as JSON.
 
@@ -49,9 +49,19 @@ Set the upcoming version in [VERSION](VERSION) on `dev`. For example, from `0.1.
 
 Merge the tested version into `main`. Open [Build and publish](https://github.com/derDeno/runrs-runr/actions/workflows/publish.yml), choose **Run workflow**, and select `main`. The workflow publishes the version already set on `dev`. For example, the development image tag `0.1.0-dev-g123456789abc` becomes `:0.1.0` on GHCR, the release uses `v0.1.0`, and `:latest` points at the stable image once the release is available.
 
+## Development builds and runner compatibility
+
+A push to `dev` checks changes against each image's last published source revision and the last usable native prerelease. The Controller, Linux base, General and Android builds publish their own `dev` and immutable tags independently. Changes to the Linux runner base rebuild all three Linux runner profiles. Native controller programs, host agents and upstream runner archives are built independently. The native release is assembled when all selected archives are ready. Manual builds on `dev` and stable releases on `main` build the full set.
+
+The agent and controller already negotiate the host protocol. Linux runner containers have a separate contract for the launch interface between the agent and the image. [The runner contract](internal/host/runner_contract) has one value shared by code and CI. A runner image index and its platform images declare it. Update that value when the launch interface changes incompatibly.
+
+GHCR carries a current runner alias per channel and contract. When creating a Linux host bundle, the controller selects that alias for the host's architecture and records its immutable platform digest. Following a compatible runner update only requires generating a fresh bundle for a new host or switching an existing agent to a new compatible digest during maintenance. An agent validates the pinned image and contract before it starts a container. Existing profile configuration files without a contract field stay supported. Install the agent from the current native release when using the generated contract-aware bundles.
+
+The first publication of a new runner contract makes its aliases available. Before then, downloading a Linux bundle using that contract returns an error. macOS keeps using the native runner archive supplied with the GitHub release.
+
 ## Native downloads
 
-Open the newest **runrs-runr (dev)** [prerelease](https://github.com/derDeno/runrs-runr/releases?q=prerelease%3Atrue) or the [latest stable release](https://github.com/derDeno/runrs-runr/releases/latest) and choose your download under **Assets**. The first stable release becomes available after publishing from `main`. Each release points to the exact commit used to build the programs.
+Open the newest **runrs-runr (dev)** [prerelease](https://github.com/derDeno/runrs-runr/releases?q=prerelease%3Atrue) or the [latest stable release](https://github.com/derDeno/runrs-runr/releases/latest) and choose your download under **Assets**. The first stable release becomes available after publishing from `main`. On `dev`, the release assembles changed programs with the unchanged archives from the preceding successful prerelease. Look at each binary's `--version` for its own build and revision.
 
 The workflow deletes its temporary Actions artifacts after publishing the release and the GHCR images. Artifacts left by failed or cancelled runs expire after one day.
 

@@ -8,25 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 
-	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
 const dind = "docker:29.10.2-dind"
-
-var releasedVersion = regexp.MustCompile("^[0-9]+[.][0-9]+[.][0-9]+(-dev[+]g[0-9a-f]{12})?$")
-
-func releaseImageTag() string {
-	version := buildinfo.Current().Version
-	if releasedVersion.MatchString(version) {
-		return strings.Replace(version, "+", "-", 1)
-	}
-	return "dev"
-}
 
 func (m *managedServer) downloadBundle(w http.ResponseWriter, r *http.Request) error {
 	m.mu.RLock()
@@ -43,7 +31,6 @@ func (m *managedServer) downloadBundle(w http.ResponseWriter, r *http.Request) e
 	config := map[string]any{
 		"controller": cfg.AgentOrigin, "ca_file": "host-ca.crt", "enrollment_file": "enrollment.code",
 	}
-	tag := releaseImageTag()
 	script := linuxInstaller
 	files := []bundleFile{}
 	if entry.Platform == "darwin-arm64" {
@@ -63,8 +50,12 @@ func (m *managedServer) downloadBundle(w http.ResponseWriter, r *http.Request) e
 		var pulls []string
 		for _, name := range entry.Profiles {
 			p := cfg.Profiles[name]
-			image := "ghcr.io/derdeno/runrs-runr-" + name + ":" + tag
-			local := host.Profile{Image: image, CPUs: p.CPUs, MemoryBytes: p.MemoryBytes, MinFreeBytes: p.MinFreeBytes}
+			image, err := compatibleRunnerImage(r.Context(), name, strings.TrimPrefix(entry.Platform, "linux-"))
+			if err != nil {
+				return err
+			}
+			local := host.Profile{Image: image, RunnerContract: host.RunnerContract,
+				CPUs: p.CPUs, MemoryBytes: p.MemoryBytes, MinFreeBytes: p.MinFreeBytes}
 			if name != "linux" {
 				local.CacheKind = name
 				local.CacheVersion = map[string]string{

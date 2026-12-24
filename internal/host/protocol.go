@@ -2,14 +2,23 @@
 package host
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 )
 
 const Version = 2
+
+//go:embed runner_contract
+var runnerContractFile string
+
+var RunnerContract = strings.TrimSpace(runnerContractFile)
+
+const RunnerContractLabel = "io.runrs-runr.runner.contract"
 
 var identifier = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 

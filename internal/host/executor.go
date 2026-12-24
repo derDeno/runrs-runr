@@ -23,6 +23,7 @@ var cacheSchema string
 
 type Profile struct {
 	Image          string `json:"image"`
+	RunnerContract string `json:"runner_contract,omitempty"`
 	CPUs           int    `json:"cpus"`
 	MemoryBytes    uint64 `json:"memory_bytes"`
 	MinFreeBytes   uint64 `json:"min_free_bytes"`

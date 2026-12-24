@@ -120,7 +120,8 @@ func renderSetup(w http.ResponseWriter, name string, value any, status int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	// Same-origin form submissions must retain their Origin header.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://github.com")
 	w.WriteHeader(status)
 	_ = setupTemplates.ExecuteTemplate(w, name, value)
