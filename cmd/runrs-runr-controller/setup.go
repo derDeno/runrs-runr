@@ -41,7 +41,6 @@ type setupPage struct {
 	Expired     bool
 	Minutes     int
 	MinPassword int
-	Error       string
 }
 
 func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
@@ -92,12 +91,13 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if r.ParseForm() != nil {
-		http.Error(w, "invalid setup form", http.StatusBadRequest)
+		page.Notice, page.NoticeError = "Invalid setup form.", true
+		renderSetup(w, ui, "bootstrap", page, http.StatusBadRequest)
 		return
 	}
 	password := r.PostForm.Get("password")
 	if utf8.RuneCountInString(password) < minAdminPasswordLength || len(password) > 1024 || password != r.PostForm.Get("confirmation") {
-		page.Error = "Enter the same password twice and check the minimum length."
+		page.Notice, page.NoticeError = "Enter the same password twice and check the minimum length.", true
 		renderSetup(w, ui, "bootstrap", page, http.StatusBadRequest)
 		return
 	}
@@ -111,7 +111,8 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		m.log.Error("initialize controller credentials", "error", err)
-		http.Error(w, "Could not initialize credentials.", http.StatusInternalServerError)
+		page.Notice, page.NoticeError = "Could not initialize credentials.", true
+		renderSetup(w, ui, "bootstrap", page, http.StatusInternalServerError)
 		return
 	}
 	if !time.Now().Before(m.deadline) {
@@ -120,10 +121,11 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := m.apply(r.Context(), next, "initialize controller"); err != nil {
 		m.log.Error("save initial controller configuration", "error", err)
-		http.Error(w, "Could not save controller setup. Check that the volume is writable.", http.StatusInternalServerError)
+		page.Notice, page.NoticeError = "Could not save controller setup. Check that the volume is writable.", true
+		renderSetup(w, ui, "bootstrap", page, http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	http.Redirect(w, r, "/login?notice=account-created", http.StatusSeeOther)
 }
 
 func renderSetup(w http.ResponseWriter, ui webui.Page, name string, value any, status int) {
@@ -147,21 +149,20 @@ type setupAppView struct {
 }
 type setupView struct {
 	webui.Page
-	Saved                                          bool
-	AdminOrigin, AgentOrigin, WebhookOrigin, Error string
-	AdminAccess                                    string
-	Revision, Parallel                             int
-	Apps                                           []setupAppView
-	Hosts                                          map[string]managedHost
-	Profiles                                       map[string]scheduler.Profile
-	Groups                                         map[int64]string
-	SelectedApp                                    string
-	HostName                                       string
-	Host                                           managedHost
-	SelectedInstallation                           github.AvailableInstallation
-	Installations                                  []github.AvailableInstallation
-	Repositories                                   []github.AvailableRepository
-	RunnerGroups                                   []github.RunnerGroup
+	AdminOrigin, AgentOrigin, WebhookOrigin string
+	AdminAccess                             string
+	Revision, Parallel                      int
+	Apps                                    []setupAppView
+	Hosts                                   map[string]managedHost
+	Profiles                                map[string]scheduler.Profile
+	Groups                                  map[int64]string
+	SelectedApp                             string
+	HostName                                string
+	Host                                    managedHost
+	SelectedInstallation                    github.AvailableInstallation
+	Installations                           []github.AvailableInstallation
+	Repositories                            []github.AvailableRepository
+	RunnerGroups                            []github.RunnerGroup
 }
 
 func setupSection(r *http.Request) string {
@@ -192,7 +193,6 @@ func (m *managedServer) view(r *http.Request) setupView {
 	title := map[string]string{"network": "Network", "github": "GitHub Apps", "hosts": "Host setup", "profiles": "Runner profiles", "verify": "Test workflow"}[setupSection(r)]
 	view := setupView{
 		Page:     webui.New(r, title, admin.CSRF(r), true),
-		Saved:    r.Method == http.MethodGet && r.URL.Query().Get("saved") == "1",
 		Revision: m.revision, AdminOrigin: cfg.AdminOrigin,
 		AgentOrigin: cfg.AgentOrigin, WebhookOrigin: cfg.WebhookOrigin,
 		Hosts: cfg.Hosts, Profiles: cfg.Profiles, Parallel: cfg.Parallel, Groups: cfg.Groups,
@@ -233,7 +233,7 @@ func (m *managedServer) configure(w http.ResponseWriter, r *http.Request) {
 			view := m.view(r)
 			if name := r.URL.Query().Get("app"); name != "" {
 				if err := m.inspect(r, name, &view); err != nil {
-					view.Error = err.Error()
+					view.Notice, view.NoticeError = err.Error(), true
 				}
 			}
 			renderSetup(w, view.Page, "configuration", view, http.StatusOK)
@@ -241,7 +241,7 @@ func (m *managedServer) configure(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		if err := m.change(w, r); err != nil {
 			view := m.view(r)
-			view.Error = err.Error()
+			view.Notice, view.NoticeError = err.Error(), true
 			renderSetup(w, view.Page, "configuration", view, http.StatusBadRequest)
 		}
 	default:
@@ -283,7 +283,7 @@ func (m *managedServer) inspect(r *http.Request, name string, view *setupView) e
 }
 
 func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
-	redirect := "/admin/configuration?section=" + setupSection(r) + "&saved=1"
+	redirect := "/admin/configuration?section=" + setupSection(r) + "&notice=saved"
 	switch action := r.PostForm.Get("action"); action {
 	case "manifest":
 		return m.beginManifest(w, r)
@@ -296,7 +296,7 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 		if err := m.addApp(r, credentials, revision(r)); err != nil {
 			return err
 		}
-		http.Redirect(w, r, "/admin/configuration?app="+url.QueryEscape(credentials.Name), http.StatusSeeOther)
+		http.Redirect(w, r, "/admin/configuration?app="+url.QueryEscape(credentials.Name)+"&notice=saved", http.StatusSeeOther)
 		return nil
 	case "connect":
 		if err := m.connect(r); err != nil {
@@ -322,7 +322,7 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if origin := next.adminOrigin(); action == "network" && origin != "" && origin != m.config.adminOrigin() {
+		if origin := next.adminOrigin(); action == "network" && origin != "" && origin != m.config.adminOrigin() && !admin.LocalHTTPAccess(r) {
 			redirect = origin + redirect
 		}
 		if err := m.apply(r.Context(), next, action); err != nil {

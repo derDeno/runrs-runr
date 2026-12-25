@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -126,7 +127,7 @@ func (s *Server) validOrigin(r *http.Request) bool {
 
 func (s *Server) requestOrigin(r *http.Request) string {
 	local := localHost(r.Host)
-	if s.Origin != "" && !(s.Managed && local) {
+	if s.Origin != "" && !(s.Managed && (local || LocalHTTPAccess(r))) {
 		origin, _ := url.Parse(s.Origin)
 		if strings.EqualFold(origin.Host, r.Host) {
 			return s.Origin
@@ -170,6 +171,28 @@ func localHost(host string) bool {
 	}
 	ip := net.ParseIP(origin.Hostname())
 	return origin.Hostname() == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
+// LocalHTTPAccess reports whether a browser is using the local maintenance address.
+func LocalHTTPAccess(r *http.Request) bool {
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") != "" {
+		return false
+	}
+	if localHost(r.Host) {
+		return true
+	}
+	origin := httpOrigin(r.Host)
+	if origin == nil || !localIP(origin.Hostname()) {
+		return false
+	}
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	return err == nil && localIP(peer)
+}
+
+func localIP(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	ip = ip.Unmap()
+	return err == nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -284,10 +307,10 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request, status int, mess
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	p := webui.New(r, "Sign in", "", s.Managed)
-	s.render(w, p, "login", struct {
-		webui.Page
-		Error string
-	}{p, message})
+	if message != "" {
+		p.Notice, p.NoticeError = message, true
+	}
+	s.render(w, p, "login", p)
 }
 
 func (s *Server) render(w http.ResponseWriter, ui webui.Page, page string, data any) {

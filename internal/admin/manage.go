@@ -48,25 +48,17 @@ var adminPages = map[string]string{
 
 type managementPage struct {
 	webui.Page
-	Failed                      bool
-	ControllerBuild             buildinfo.Info
-	Notice, Invitation, Command string
-	Pilot, Paused, HasHosts     bool
-	Connections                 []connectionView
-	Hosts                       []hostView
-	Limits                      []limitView
-	History                     []control.Audit
+	ControllerBuild         buildinfo.Info
+	Invitation, Command     string
+	Pilot, Paused, HasHosts bool
+	Connections             []connectionView
+	Hosts                   []hostView
+	Limits                  []limitView
+	History                 []control.Audit
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
-	var notice string
-	switch r.URL.Query().Get("notice") {
-	case "saved":
-		notice = "Settings saved"
-	case "verified":
-		notice = "GitHub App repository metadata and Actions access verified"
-	}
-	s.management(w, r, r.URL.Path, notice, "", "")
+	s.management(w, r, r.URL.Path, "", "", "")
 }
 
 func (s *Server) management(w http.ResponseWriter, r *http.Request, path, notice, invitation, command string) {
@@ -79,9 +71,11 @@ func (s *Server) management(w http.ResponseWriter, r *http.Request, path, notice
 	data := managementPage{
 		ControllerBuild: buildinfo.Current(),
 		Page:            webui.New(r, adminPages[path], CSRF(r), s.Managed),
-		Failed:          r.Method == http.MethodPost && invitation == "",
-		Notice:          notice, Invitation: invitation, Command: command,
+		Invitation:      invitation, Command: command,
 		Pilot: s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
+	}
+	if notice != "" {
+		data.Notice, data.NoticeError = notice, invitation == ""
 	}
 	for _, connection := range s.Observer.Connections() {
 		entry := connectionView{Connection: connection, State: state.Installation(connection.ID),
@@ -174,7 +168,7 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if invitation != "" {
-		s.management(w, r, path, "Invitation expires in 15 minutes. Transfer the code securely to the host.", invitation, command)
+		s.management(w, r, path, "Enrollment code created", invitation, command)
 		return
 	}
 	notice := "saved"

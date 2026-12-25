@@ -2,7 +2,6 @@
 {{if .Expired}}<h2>{{t "Setup window closed"}}</h2><p>{{t "Restart the controller to open a new 15-minute window."}}</p>
 {{else}}
 <p>{{t "Choose a password for"}} <strong>admin</strong> ({{t "minimum characters"}}: {{.MinPassword}}).</p>
-{{if .Error}}<div role="alert" class="notice error">{{t .Error}}</div>{{end}}
 <form method="post" action="/setup">
 <input hidden name="username" value="admin" autocomplete="username">
 <label for="password">{{t "Password"}}</label><span class="input">{{template "icon" "lock"}}<input id="password" name="password" type="password" minlength="{{.MinPassword}}" maxlength="1024" required autocomplete="new-password">{{template "reveal"}}</span>
@@ -13,8 +12,6 @@
 {{end}}{{template "auth-end"}}{{end}}
 {{define "fields"}}<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}">{{end}}
 {{define "configuration"}}{{template "start" .}}
-{{if .Error}}<div class="notice error" role="alert">{{t .Error}}</div>
-{{else if .Saved}}<div class="notice" role="status">{{t "Settings saved"}}</div>{{end}}
 {{if eq .Title "Network"}}
 <section id="network">
 <form method="post" action="/admin/configuration">{{template "fields" .}}
@@ -25,7 +22,7 @@
 <small>{{t "Use the controller’s LAN IP and published port, or a hostname reachable by the agents."}}</small></label>
 <label>{{t "Parallel jobs per Linux host"}}<select name="parallel"><option value="1" {{if eq .Parallel 1}}selected{{end}}>1</option><option value="2" {{if eq .Parallel 2}}selected{{end}}>2</option></select></label>
 </div>
-<details{{if ne .AdminAccess "shared"}} open{{end}}>
+<details{{if or (ne .AdminAccess "shared") .NoticeError}} open{{end}}>
 <summary>{{t "Admin access"}}</summary>
 <div class="fields">
 <label>{{t "Admin interface address"}}<select name="admin_access">
@@ -91,7 +88,7 @@
 <form method="post" action="/admin/configuration">{{template "fields" $}}<input type="hidden" name="name" value="{{$name}}">
 <div class="inline"><button name="action" value="bundle">{{t "Download enrollment bundle"}}</button>
 <a class="button secondary" href="/admin/configuration?section=hosts&amp;host={{$name}}#edit">{{t "Edit host"}}</a></div></form></div>{{end}}
-<details id="edit" {{if or .HostName (not .Hosts) .Error}}open{{end}}><summary>{{if .HostName}}{{t "Edit host"}} · {{.HostName}}{{else}}{{t "Configure a host"}}{{end}}</summary>
+<details id="edit" {{if or .HostName (not .Hosts) .NoticeError}}open{{end}}><summary>{{if .HostName}}{{t "Edit host"}} · {{.HostName}}{{else}}{{t "Configure a host"}}{{end}}</summary>
 <form method="post" action="/admin/configuration">{{template "fields" .}}
 <div class="grid"><label>{{t "Host name"}}<input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,47}" placeholder="linux-01" value="{{.HostName}}" {{if .HostName}}readonly{{end}}></label>
 <label>{{t "Platform"}}<select name="platform"><option value="linux-amd64" {{if eq .Host.Platform "linux-amd64"}}selected{{end}}>Linux x64</option><option value="linux-arm64" {{if eq .Host.Platform "linux-arm64"}}selected{{end}}>Linux ARM64</option><option value="darwin-arm64" {{if eq .Host.Platform "darwin-arm64"}}selected{{end}}>macOS Apple silicon</option></select></label></div>

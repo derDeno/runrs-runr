@@ -138,8 +138,22 @@ summary {font-weight: 600}
 summary::marker {color: var(--brand)}
 details .fields {margin-top: 1rem}
 #network .fields:has(select[name="admin_access"] option:checked:not([value="separate"])) .admin-origin {display: none}
-.notice {padding: 1rem; margin-bottom: 1rem; background: var(--soft); border-radius: 8px; border-left: 4px solid currentColor; color: var(--green)}
-.error {color: var(--danger)}
+.notification {
+  --notification-color: var(--green);
+  position: fixed; z-index: 4; inset: 5.2rem var(--gap) auto auto;
+  display: flex; align-items: center; gap: .75rem; width: max-content;
+  max-width: min(28rem, calc(100vw - var(--gap) * 2)); padding: .6rem .7rem .6rem .9rem;
+  background: var(--surface); color: var(--text); overflow-wrap: anywhere;
+  border: 1px solid var(--line); border-inline-start: 4px solid var(--notification-color); border-radius: 10px;
+  box-shadow: 0 8px 26px #0003;
+}
+.notification[data-status=error] {--notification-color: var(--danger)}
+.notification[hidden],
+.notification[data-status=success] .notification-error,
+.notification[data-status=error] .notification-success {display: none}
+.notification > :first-child, .notification-error {color: var(--notification-color)}
+.notification [data-message] {min-width: 0; font-weight: 550}
+.notification button {margin-inline-start: auto; flex: none}
 .tiles, .metrics {margin-bottom: 1.5rem}
 .tiles a, .metrics a {color: var(--text); display: flex; gap: .9rem; margin: 0; padding: 1.35rem}
 .tiles a:hover, .metrics a:hover {text-decoration: none; border-color: var(--brand)}

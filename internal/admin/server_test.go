@@ -80,6 +80,42 @@ func TestManagedAdministrationThroughHTTPSTunnel(t *testing.T) {
 	}
 }
 
+func TestManagedAdministrationLocalFallback(t *testing.T) {
+	const domain = "https://ci.example.net"
+	const lan = "http://192.168.1.20:8082"
+	const v6 = "http://[fd00::20]:8082"
+	s := &Server{Options: Options{Managed: true, Origin: domain}}
+	for _, tt := range []struct {
+		address, origin, peer, proto string
+		want                         bool
+	}{
+		{lan, lan, "192.168.1.42:1234", "", true},
+		{v6, v6, "[fd00::42]:1234", "", true},
+		{lan, "http://192.168.1.20:8083", "192.168.1.42:1234", "", false},
+		{lan, domain, "192.168.1.42:1234", "", false},
+		{lan, lan, "198.51.100.10:1234", "", false},
+		{lan, lan, "192.168.1.42:1234", "https", false},
+		{"http://ci.example.net", domain, "192.168.1.42:1234", "https", true},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tt.address+"/login", nil)
+		req.RemoteAddr = tt.peer
+		req.Header.Set("Origin", tt.origin)
+		req.Header.Set("X-Forwarded-Proto", tt.proto)
+		if got := s.validOrigin(req); got != tt.want {
+			t.Errorf("%s with origin %s from %s (forwarded %q): got %t, want %t", tt.address, tt.origin, tt.peer, tt.proto, got, tt.want)
+		}
+		if tt.want && s.cookie(req, "session", 3600).Secure != (tt.origin == domain) {
+			t.Errorf("session cookie has the wrong Secure setting for %s", tt.address)
+		}
+	}
+	s.Managed = false
+	req := httptest.NewRequest(http.MethodGet, lan+"/login", nil)
+	req.RemoteAddr = "192.168.1.42:1234"
+	if s.validOrigin(req) {
+		t.Fatal("file-based administration allowed the managed LAN fallback")
+	}
+}
+
 func TestManagementSessionAndWriteProtection(t *testing.T) {
 	dir := t.TempDir()
 	settings := loadFixture(t, dir)
@@ -163,6 +199,13 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	exclude := url.Values{"action": {"repository"}, "csrf": {token[1]}, "target": {"10"}, "repo": {"20"}, "value": {"false"}}
 	if result := request("POST", "/admin", origin, exclude, cookie); result.Code != 303 || result.Header().Get("Location") != "/admin/github?notice=saved" {
 		t.Fatalf("repository selection failed: %d", result.Code)
+	}
+	if result := request("GET", "/admin/github?notice=saved", "", nil, cookie); !strings.Contains(result.Body.String(), `data-message role="status">Settings saved`) {
+		t.Fatal("saved change did not render a success notification")
+	}
+	invalid := url.Values{"action": {"repository"}, "csrf": {token[1]}, "target": {"10"}, "repo": {"0"}, "value": {"false"}}
+	if result := request("POST", "/admin", origin, invalid, cookie); !strings.Contains(result.Body.String(), `data-message role="alert">repository is outside the configured installation`) {
+		t.Fatal("rejected change did not render an error notification")
 	}
 	invite := url.Values{"action": {"invite"}, "target": {"linux-01"}, "csrf": {token[1]}}
 	invited := request("POST", "/admin", origin, invite, cookie)

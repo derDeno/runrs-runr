@@ -153,6 +153,15 @@ var german = map[string]string{
 	"Time left for setup":   "Verbleibende Zeit",
 	"Settings saved":        "Einstellungen gespeichert",
 
+	"Administrator account created":     "Administratorkonto erstellt",
+	"Dismiss notification":              "Benachrichtigung schließen",
+	"Enrollment code created":           "Registrierungscode erstellt",
+	"Invalid setup form.":               "Ungültiges Einrichtungsformular.",
+	"Could not initialize credentials.": "Die Anmeldedaten konnten nicht eingerichtet werden.",
+
+	"Could not save controller setup. Check that the volume is writable.": "Die Einrichtung konnte nicht gespeichert werden. Prüfe, ob das Volume beschreibbar ist.",
+	"Browser preferences could not be saved.":                             "Die Browser-Einstellungen konnten nicht gespeichert werden.",
+
 	"Controller HTTPS address":          "HTTPS-Adresse des Controllers",
 	"Agent HTTPS address":               "HTTPS-Adresse für Agenten",
 	"Admin access":                      "Admin-Zugriff",

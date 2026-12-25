@@ -1,7 +1,47 @@
-// Preferences only affect this browser. The controller reads the cookies on the next request.
 const root = document.documentElement;
+const notification = document.querySelector("#notification");
+const notificationMessage = notification.querySelector("[data-message]");
+const dismiss = notification.querySelector("button");
+let dismissTimer;
+function hideNotification() {
+  clearTimeout(dismissTimer);
+  notification.hidden = true;
+}
+function scheduleDismissal() {
+  clearTimeout(dismissTimer);
+  if (!notification.hidden && !notification.matches(":hover, :focus-within")) {
+    dismissTimer = setTimeout(hideNotification, notification.dataset.status === "error" ? 12000 : 6000);
+  }
+}
+function showNotification(message, failed = false) {
+  notification.dataset.status = failed ? "error" : "success";
+  notificationMessage.setAttribute("role", failed ? "alert" : "status");
+  notification.hidden = false;
+  notificationMessage.textContent = message;
+  scheduleDismissal();
+}
+dismiss.hidden = false;
+dismiss.addEventListener("click", hideNotification);
+for (const event of ["pointerenter", "focusin"]) {
+  notification.addEventListener(event, () => clearTimeout(dismissTimer));
+}
+for (const event of ["pointerleave", "focusout"]) {
+  notification.addEventListener(event, () => requestAnimationFrame(scheduleDismissal));
+}
+if (!notification.hidden) {
+  const url = new URL(location.href);
+  if (url.searchParams.has("notice")) {
+    url.searchParams.delete("notice");
+    history.replaceState(history.state, "", url);
+  }
+  scheduleDismissal();
+}
+
+// Preferences only affect this browser. The controller reads the cookies on the next request.
 function remember(key, value) {
-  document.cookie = `rr_${key}=${value}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  const preference = `rr_${key}=${value}`;
+  document.cookie = `${preference}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  return document.cookie.split("; ").includes(preference);
 }
 let editing = false;
 document.addEventListener("input", event => {
@@ -14,13 +54,20 @@ for (const select of document.querySelectorAll("[data-pref]")) {
       select.value = root.lang;
       return;
     }
-    remember(key, select.value);
+    if (!remember(key, select.value)) {
+      select.value = key === "lang" ? root.lang : root.dataset.theme;
+      showNotification(notification.dataset.preferenceError, true);
+      return;
+    }
     if (key === "lang") {
       // Navigate with GET, even when viewing the result of a form submission.
-      location.assign(location.pathname + location.search);
+      const url = new URL(location.href);
+      url.searchParams.set("notice", "saved");
+      location.assign(url);
     } else {
       root.dataset.theme = select.value;
       for (const other of document.querySelectorAll('[data-pref="theme"]')) other.value = select.value;
+      showNotification(notification.dataset.saved);
     }
   });
 }

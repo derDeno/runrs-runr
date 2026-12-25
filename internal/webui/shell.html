@@ -18,7 +18,17 @@
 {{else if eq . "user"}}<circle cx="12" cy="8" r="4"/><path d="M4 21q0-6 8-6t8 6"/>
 {{else if eq . "lock"}}<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2"/>
 {{else if eq . "check"}}<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>
+{{else if eq . "warning"}}<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3h.01"/>
+{{else if eq . "close"}}<path d="m6 6 12 12M18 6 6 18"/>
 {{end}}</svg>{{end}}
+
+{{define "notification"}}<div id="notification" class="notification" data-status="{{if .NoticeError}}error{{else}}success{{end}}"
+ data-saved="{{t "Settings saved"}}" data-preference-error="{{t "Browser preferences could not be saved."}}" {{if not .Notice}}hidden{{end}}>
+  <span class="notification-success">{{template "icon" "check"}}</span>
+  <span class="notification-error">{{template "icon" "warning"}}</span>
+  <span data-message role="{{if .NoticeError}}alert{{else}}status{{end}}">{{t .Notice}}</span>
+  <button type="button" class="plain" aria-label="{{t "Dismiss notification"}}" hidden>{{template "icon" "close"}}</button>
+</div>{{end}}
 
 {{define "head"}}<!doctype html>
 <html lang="{{.Lang}}" data-theme="{{.Theme}}" data-discard="{{t "Leaving this page will discard your changes. Continue?"}}">
@@ -27,7 +37,7 @@
 <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/assets/ui.css">
 <script defer src="/assets/ui.js"></script>
-</head><body>{{end}}
+</head><body>{{template "notification" .}}{{end}}
 {{define "brand"}}<span class="brand"><img src="/assets/mark.svg" alt="" width="34" height="34">runrs-runr</span>{{end}}
 {{define "language"}}<select data-pref="lang" aria-label="{{t "Language"}}">
 <option value="en" {{if eq .Lang "en"}}selected{{end}}>English</option>

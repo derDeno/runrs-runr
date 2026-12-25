@@ -91,11 +91,11 @@ func (m *managedServer) finishManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		view := m.view(r)
-		view.Error = err.Error()
+		view.Notice, view.NoticeError = err.Error(), true
 		renderSetup(w, view.Page, "configuration", view, http.StatusBadRequest)
 		return
 	}
-	http.Redirect(w, r, "/admin/configuration?app="+pending.Name, http.StatusSeeOther)
+	http.Redirect(w, r, "/admin/configuration?app="+pending.Name+"&notice=saved", http.StatusSeeOther)
 }
 
 func (m *managedServer) addApp(r *http.Request, credentials github.Credentials, version int) error {

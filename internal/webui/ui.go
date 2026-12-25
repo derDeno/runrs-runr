@@ -22,12 +22,24 @@ var shell string
 type Page struct {
 	Lang, Theme, Title, CSRF string
 	Managed                  bool
+	Notice                   string
+	NoticeError              bool
 }
 
 func New(r *http.Request, title, csrf string, managed bool) Page {
 	p := Page{Title: title, CSRF: csrf, Managed: managed, Lang: Language(r), Theme: "auto"}
 	if theme, err := r.Cookie("rr_theme"); err == nil && (theme.Value == "dark" || theme.Value == "light") {
 		p.Theme = theme.Value
+	}
+	if r.Method == http.MethodGet {
+		switch r.URL.Query().Get("notice") {
+		case "saved":
+			p.Notice = "Settings saved"
+		case "verified":
+			p.Notice = "GitHub App repository metadata and Actions access verified"
+		case "account-created":
+			p.Notice = "Administrator account created"
+		}
 	}
 	return p
 }

@@ -1,7 +1,6 @@
 {{define "csrf"}}<input type="hidden" name="csrf" value="{{.}}">{{end}}
 {{define "login"}}{{template "auth" .}}
 <p>{{t "Use your administrator account to manage runners."}}</p>
-{{if .Error}}<div class="notice error" role="alert">{{t .Error}}</div>{{end}}
 <form method="post" action="/login">
   <label>{{t "Username"}}<span class="input">{{template "icon" "user"}}<input name="username" value="admin" autocomplete="username" required></span></label>
   <label for="password">{{t "Password"}}</label><span class="input">{{template "icon" "lock"}}<input id="password" name="password" type="password" autocomplete="current-password" required autofocus>{{template "reveal"}}</span>
@@ -10,7 +9,6 @@
 {{template "auth-end"}}{{end}}
 
 {{define "manage"}}{{template "start" .}}
-{{if .Notice}}<div class="notice {{if .Failed}}error{{end}}" role="status">{{t .Notice}}</div>{{end}}
 {{if eq .Title "Settings"}}
 <div class="tiles">
 {{range .Settings}}<a href="{{.URL}}">
@@ -82,6 +80,7 @@
 <section><h2>{{t "Host enrollment"}}</h2>
 {{if .Invitation}}
 <p>{{t "Enrollment code"}} <code>{{.Invitation}}</code></p>
+<p>{{t "Invitation expires in 15 minutes. Transfer the code securely to the host."}}</p>
 <p>{{t "Save the code in the enrollment file on the Linux host and run"}} <code>{{.Command}}</code>.</p>
 {{end}}
 
