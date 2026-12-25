@@ -45,6 +45,41 @@ func TestManagedAdministrationOnPublishedPort(t *testing.T) {
 	}
 }
 
+func TestManagedAdministrationThroughHTTPSTunnel(t *testing.T) {
+	const origin = "https://ci.example.net"
+	s := &Server{Options: Options{Managed: true}}
+	request := httptest.NewRequest(http.MethodPost, "http://ci.example.net/login", nil)
+	request.Header.Set("X-Forwarded-Proto", "https")
+	request.Header.Set("X-Forwarded-Host", "other.example.net")
+	for _, tt := range []struct {
+		origin string
+		want   bool
+	}{
+		{origin, true},
+		{"http://ci.example.net", false},
+		{"https://other.example.net", false},
+		{"", false},
+	} {
+		request.Header.Set("Origin", tt.origin)
+		if got := s.validOrigin(request); got != tt.want {
+			t.Errorf("origin %q: got %t, want %t", tt.origin, got, tt.want)
+		}
+	}
+	request.Header.Set("Origin", origin)
+	if !s.cookie(request, "session", 3600).Secure {
+		t.Fatal("HTTPS tunnel session cookie lacks Secure")
+	}
+	request.Header.Del("X-Forwarded-Proto")
+	if s.validOrigin(request) || s.cookie(request, "session", 3600).Secure {
+		t.Fatal("direct HTTP used the tunnel's HTTPS origin")
+	}
+	request.Header.Set("X-Forwarded-Proto", "https")
+	s.Origin = "https://admin.example.net"
+	if s.validOrigin(request) {
+		t.Fatal("tunnel request overrode the configured admin origin")
+	}
+}
+
 func TestManagementSessionAndWriteProtection(t *testing.T) {
 	dir := t.TempDir()
 	settings := loadFixture(t, dir)

@@ -120,15 +120,32 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) validOrigin(r *http.Request) bool {
-	if s.Origin == "" {
-		return (s.Managed || localHost(r.Host)) && ValidHTTPOrigin(r)
+	origin := s.requestOrigin(r)
+	return origin != "" && (r.Method != http.MethodPost || r.Header.Get("Origin") == origin)
+}
+
+func (s *Server) requestOrigin(r *http.Request) string {
+	local := localHost(r.Host)
+	if s.Origin != "" && !(s.Managed && local) {
+		origin, _ := url.Parse(s.Origin)
+		if strings.EqualFold(origin.Host, r.Host) {
+			return s.Origin
+		}
+		return ""
 	}
-	if s.Managed && localHost(r.Host) {
-		return ValidHTTPOrigin(r)
+	if !s.Managed && !local {
+		return ""
 	}
-	origin, _ := url.Parse(s.Origin)
-	return strings.EqualFold(origin.Host, r.Host) &&
-		(r.Method != http.MethodPost || r.Header.Get("Origin") == s.Origin)
+	origin := httpOrigin(r.Host)
+	if origin == nil {
+		return ""
+	}
+	// A TLS-terminating tunnel forwards the browser's scheme. The Host
+	// header still determines which origin may submit forms.
+	if s.Managed && (r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https") {
+		origin.Scheme = "https"
+	}
+	return origin.String()
 }
 
 // ValidHTTPOrigin checks the request host and requires same-origin form submissions.
@@ -253,7 +270,7 @@ func (s *Server) cookie(r *http.Request, value string, maxAge int) *http.Cookie 
 		mode = http.SameSiteLaxMode
 	}
 	return &http.Cookie{Name: sessionName, Value: value, Path: "/", MaxAge: maxAge,
-		HttpOnly: true, Secure: s.Origin != "" && !(s.Managed && localHost(r.Host)), SameSite: mode}
+		HttpOnly: true, Secure: strings.HasPrefix(s.requestOrigin(r), "https://"), SameSite: mode}
 }
 
 func NewAccess() *Access { return &Access{sessions: make(map[string]session)} }
