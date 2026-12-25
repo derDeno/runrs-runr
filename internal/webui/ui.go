@@ -55,7 +55,7 @@ func (p Page) Settings() []Link {
 	}
 	if p.Managed {
 		links = append(links,
-			Link{"Network", "/admin/configuration", "globe", "Agent, webhook and admin addresses"},
+			Link{"Network", "/admin/configuration", "globe", "Controller and agent addresses"},
 			Link{"GitHub Apps", "/admin/configuration?section=github", "box", "Register apps and connect organizations"},
 			Link{"Host setup", "/admin/configuration?section=hosts", "server", "Platforms and enrollment bundles"},
 			Link{"Runner profiles", "/admin/configuration?section=profiles", "layers", "CPU, memory and disk budgets"},

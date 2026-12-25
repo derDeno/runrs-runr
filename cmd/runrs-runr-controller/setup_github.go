@@ -28,7 +28,7 @@ func (m *managedServer) beginManifest(w http.ResponseWriter, r *http.Request) er
 		return errors.New("configuration changed; reload this page")
 	}
 	if view.WebhookOrigin == "" {
-		return errors.New("save the public webhook HTTPS address before creating a GitHub App")
+		return errors.New("save the controller HTTPS address before creating a GitHub App")
 	}
 	if _, exists := m.findApp(name); exists {
 		return errors.New("an app with this name is already connected")

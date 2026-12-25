@@ -17,16 +17,26 @@
 {{else if .Saved}}<div class="notice" role="status">{{t "Settings saved"}}</div>{{end}}
 {{if eq .Title "Network"}}
 <section id="network">
-<h2>{{t "Controller addresses"}}</h2>
-<p>{{t "Agents use HTTPS on the published port. Enter the private address your hosts can reach. Forward GitHub webhooks from your public HTTPS proxy to the HTTP port of this controller. You can use a separate private address for administration."}}</p>
-<p>{{t "Webhook path"}} <code>/webhooks/github/*</code></p>
 <form method="post" action="/admin/configuration">{{template "fields" .}}
 <div class="grid">
-<label>{{t "Private agent address"}}<input name="agent_origin" type="url" placeholder="https://ci.example.net:8082" value="{{.AgentOrigin}}"></label>
-<label>{{t "Public webhook address"}}<input name="webhook_origin" type="url" placeholder="https://hooks.example.net" value="{{.WebhookOrigin}}"></label>
-<label>{{t "Private admin HTTPS address"}}<input name="admin_origin" type="url" placeholder="https://ci-admin.example.net" value="{{.AdminOrigin}}"></label>
+<label>{{t "Controller HTTPS address"}}<input name="controller_origin" type="url" placeholder="https://ci.example.net" value="{{.WebhookOrigin}}">
+<small>{{t "Used for GitHub webhooks and, by default, the admin interface."}}</small></label>
+<label>{{t "Agent HTTPS address"}}<input name="agent_origin" type="url" placeholder="https://192.168.1.20:8082" value="{{.AgentOrigin}}">
+<small>{{t "Use the controller’s LAN IP and published port, or a hostname reachable by the agents."}}</small></label>
 <label>{{t "Parallel jobs per Linux host"}}<select name="parallel"><option value="1" {{if eq .Parallel 1}}selected{{end}}>1</option><option value="2" {{if eq .Parallel 2}}selected{{end}}>2</option></select></label>
-</div><button name="action" value="network">{{t "Save network"}}</button></form>
+</div>
+<details{{if ne .AdminAccess "shared"}} open{{end}}>
+<summary>{{t "Admin access"}}</summary>
+<div class="fields">
+<label>{{t "Admin interface address"}}<select name="admin_access">
+<option value="shared" {{if eq .AdminAccess "shared"}}selected{{end}}>{{t "Use controller HTTPS address"}}</option>
+<option value="direct" {{if eq .AdminAccess "direct"}}selected{{end}}>{{t "Direct HTTP on the published port"}}</option>
+<option value="separate" {{if eq .AdminAccess "separate"}}selected{{end}}>{{t "Use a separate HTTPS address"}}</option>
+</select></label>
+<label class="admin-origin">{{t "Separate admin HTTPS address"}}<input name="admin_origin" type="url" placeholder="https://ci-admin.example.net" value="{{.AdminOrigin}}"></label>
+</div>
+</details>
+<button name="action" value="network">{{t "Save network"}}</button></form>
 <p><a href="/admin/configuration?section=github">{{t "Continue to GitHub Apps →"}}</a></p>
 </section>
 {{else if eq .Title "GitHub Apps"}}

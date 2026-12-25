@@ -27,12 +27,26 @@ Use the header or **Settings → Appearance** to choose English or German and a 
 
 After signing in, use these pages to finish setup.
 
-1. In **Network**, enter the private HTTPS address agents use on the published port. The controller creates its own host CA and serves agent HTTPS on the same TCP port as the local HTTP interface. Host agents trust that CA from their enrollment bundle. If you use an HTTPS reverse proxy for remote administration, enter its private HTTPS origin and preserve the original `Host` header. For GitHub webhooks, forward `POST /webhooks/github/*` from your public HTTPS reverse proxy to the same controller HTTP port. GitHub needs a public HTTPS route for webhook delivery. API discovery and reconciliation use outbound HTTPS.
+1. In **Network**, enter the **Controller HTTPS address**, for example `https://ci.example.net`. The admin interface and GitHub webhooks use this address by default. Choose [a tunnel or direct HTTPS](#publish-the-controller) to make it reachable. Under **Admin access**, you can choose a separate private HTTPS address or keep direct HTTP access on the published port.
+   Enter the **Agent HTTPS address** using the controller’s LAN IP and published port, for example `https://192.168.1.20:8082`. For agents at another site, use an address reachable over a VPN or private network. The controller serves agent TLS on the same TCP port as HTTP. Enrollment bundles include the CA that agents trust. If you proxy the agent connection, use TLS passthrough so the controller can verify agent certificates.
 2. In **GitHub Apps**, create a GitHub App through GitHub’s registration screen or import an existing App. Install the App in each organization in GitHub, then select private repositories and choose or create a restricted runner group. The UI discovers installation, repository and group IDs.
 3. Save resource budgets in **Runner profiles**. In **Host setup**, choose the platform and profiles and download the host bundle. Transfer it securely and run its installer with the corresponding release assets. macOS still needs Xcode, a prepared Apple silicon Flutter SDK and a standard account per installation. Approve the reported fingerprint under **Hosts** within 15 minutes.
 4. Use **Scheduling → Resume starts** after checking the host report and GitHub connection. Run the example from **Test workflow** in a selected private repository. Pause starts and wait for cleanup before changing a running scheduler’s configuration.
 
 Keep the mount when replacing or restarting the controller. The managed setup, App credentials, host CA and SQLite state all live there. Controller backups include the managed setup database. Restrict access to those backups as you would the original data. The [file-based deployment](#observe-github-actions-jobs-with-config-files) remains available for existing installations.
+
+### Publish the controller
+
+Create the admin account on the private HTTP address before publishing it. Use a strong, unique admin password. The controller prompts visitors to sign in and verifies GitHub deliveries with the configured webhook secret. Set up the tunnel or direct HTTPS listener before saving the public address in **Network**. GitHub then sends events to `https://ci.example.net/webhooks/github/<app-name>`.
+
+- **Cloudflare Tunnel.** Add one published application for `ci.example.net` pointing to the controller’s HTTP address, such as `http://127.0.0.1:8082` when `cloudflared` runs directly on the Docker host. From another machine, use the controller host’s reachable LAN address and publish port `8082` there. Forward the whole hostname with its original `Host` header. A Cloudflare Access policy is optional. [Set up a Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/)
+- **Direct HTTPS.** Point the domain’s DNS record directly to the server and allow inbound TCP port 443. For Cloudflare DNS, use **DNS only** for this record. Copy [compose.controller.https.yaml](compose.controller.https.yaml) beside the main Compose file and start both with the command below. The controller obtains and renews a certificate for its configured HTTPS hostname using [Let’s Encrypt](https://letsencrypt.org/docs/challenge-types/#tls-alpn-01). Enabling the HTTPS listener accepts the [Let’s Encrypt Subscriber Agreement](https://letsencrypt.org/repository/). The first connection may take longer while the certificate is issued.
+
+  ```sh
+  docker compose -f compose.controller.yaml -f compose.controller.https.yaml up -d --wait
+  ```
+
+For direct HTTPS outside Docker, use `-managed -public-https-listen=:443` with permission to bind port 443. Keep the existing HTTP and agent port on your local network. If you add Cloudflare Access or another access policy, allow GitHub deliveries to reach the webhook path without a browser login.
 
 ## Identify deployed versions
 

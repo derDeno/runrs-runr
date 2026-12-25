@@ -137,6 +137,7 @@ article > details {margin: 0; padding: 0; border: none}
 summary {font-weight: 600}
 summary::marker {color: var(--brand)}
 details .fields {margin-top: 1rem}
+#network .fields:has(select[name="admin_access"] option:checked:not([value="separate"])) .admin-origin {display: none}
 .notice {padding: 1rem; margin-bottom: 1rem; background: var(--soft); border-radius: 8px; border-left: 4px solid currentColor; color: var(--green)}
 .error {color: var(--danger)}
 .tiles, .metrics {margin-bottom: 1.5rem}

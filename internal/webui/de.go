@@ -152,14 +152,20 @@ var german = map[string]string{
 	"Create account":        "Konto erstellen",
 	"Time left for setup":   "Verbleibende Zeit",
 	"Settings saved":        "Einstellungen gespeichert",
-	"Controller addresses":  "Controller-Adressen",
 
-	"Agents use HTTPS on the published port. Enter the private address your hosts can reach. Forward GitHub webhooks from your public HTTPS proxy to the HTTP port of this controller. You can use a separate private address for administration.": "Agenten verwenden HTTPS auf dem veröffentlichten Port. Gib die private Adresse an, die deine Hosts erreichen können. Leite GitHub-Webhooks vom öffentlichen HTTPS-Proxy an den HTTP-Port dieses Controllers weiter. Für die Verwaltung kannst du eine separate private Adresse nutzen.",
+	"Controller HTTPS address":          "HTTPS-Adresse des Controllers",
+	"Agent HTTPS address":               "HTTPS-Adresse für Agenten",
+	"Admin access":                      "Admin-Zugriff",
+	"Admin interface address":           "Adresse der Admin-Oberfläche",
+	"Use controller HTTPS address":      "HTTPS-Adresse des Controllers verwenden",
+	"Direct HTTP on the published port": "Direkt per HTTP am freigegebenen Port",
+	"Use a separate HTTPS address":      "Separate HTTPS-Adresse verwenden",
+	"Separate admin HTTPS address":      "Separate Admin-HTTPS-Adresse",
 
-	"Webhook path":                        "Webhook-Pfad",
-	"Private agent address":               "Private Agentenadresse",
-	"Public webhook address":              "Öffentliche Webhook-Adresse",
-	"Private admin HTTPS address":         "Private HTTPS-Adresse der Verwaltung",
+	"Used for GitHub webhooks and, by default, the admin interface.": "Für GitHub-Webhooks und standardmäßig auch für die Admin-Oberfläche.",
+
+	"Use the controller’s LAN IP and published port, or a hostname reachable by the agents.": "Verwende die LAN-IP des Controllers mit dem freigegebenen Port oder einen Hostnamen, den die Agenten erreichen können.",
+
 	"Parallel jobs per Linux host":        "Parallele Jobs pro Linux-Host",
 	"Save network":                        "Netzwerk speichern",
 	"Continue to GitHub Apps →":           "Weiter zu GitHub Apps →",
@@ -248,7 +254,7 @@ var german = map[string]string{
 	"Resource limits":                         "Ressourcenlimits",
 	"Reserves, concurrency and cache":         "Reserven, Parallelität und Cache",
 	"Network":                                 "Netzwerk",
-	"Agent, webhook and admin addresses":      "Agenten-, Webhook- und Admin-Adressen",
+	"Controller and agent addresses":          "Controller- und Agentenadressen",
 	"Register apps and connect organizations": "Apps registrieren und Organisationen verbinden",
 	"Platforms and enrollment bundles":        "Plattformen und Registrierungspakete",
 	"CPU, memory and disk budgets":            "CPU, RAM und Speicherplatz",
@@ -329,6 +335,8 @@ var german = map[string]string{
 	"configuration changed; reload this page and try again": "Konfiguration geändert. Lade die Seite neu und versuche es erneut.",
 
 	"enter an HTTPS address with an optional port and no path": "Gib eine HTTPS-Adresse ohne Pfad an. Der Port ist optional.",
+	"enter a separate administrator HTTPS address":             "Gib eine separate HTTPS-Adresse für die Admin-Oberfläche an.",
+	"select an administrator access mode":                      "Wähle aus, wie du die Admin-Oberfläche erreichen willst.",
 
 	"select one or two parallel jobs per Linux host": "Wähle einen oder zwei parallele Jobs pro Linux-Host.",
 	"unknown runner profile":                         "Unbekanntes Runner-Profil.",
@@ -341,7 +349,7 @@ var german = map[string]string{
 
 	"select macOS only on Apple silicon and Android only on Linux x64": "macOS setzt Apple Silicon voraus, Android benötigt Linux x64.",
 
-	"save the private agent HTTPS address first": "Speichere zuerst die private HTTPS-Adresse für Agenten.",
+	"save the agent HTTPS address first": "Speichere zuerst die HTTPS-Adresse für Agenten.",
 
 	"enter a distinct standard macOS account for each selected organization": "Gib für jede ausgewählte Organisation ein eigenes macOS-Standardkonto an.",
 
@@ -349,7 +357,7 @@ var german = map[string]string{
 
 	"use a lowercase app name with letters, digits and hyphens": "Verwende für den App-Namen Kleinbuchstaben, Ziffern und Bindestriche.",
 
-	"save the public webhook HTTPS address before creating a GitHub App": "Speichere die öffentliche HTTPS-Adresse für Webhooks, bevor du eine GitHub App erstellst.",
+	"save the controller HTTPS address before creating a GitHub App": "Speichere die HTTPS-Adresse des Controllers, bevor du eine GitHub App erstellst.",
 
 	"an app with this name is already connected": "Eine App mit diesem Namen ist bereits verbunden.",
 	"enter a valid GitHub organization login":    "Gib einen gültigen GitHub-Organisationsnamen ein.",

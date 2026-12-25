@@ -1,0 +1,5 @@
+services:
+  runrs-runr-controller:
+    command: ["-managed", "-listen=0.0.0.0:8080", "-public-https-listen=0.0.0.0:8443", "-data=/state"]
+    ports:
+      - "443:8443"

@@ -3,10 +3,12 @@ package main
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -100,12 +102,58 @@ func TestSharedPortUsesTLSForAgents(t *testing.T) {
 	}
 }
 
+func TestPublicHTTPSRoutesWebTraffic(t *testing.T) {
+	const hostname = "ci.example.net"
+	server := &managedServer{data: t.TempDir()}
+	public := server.publicHTTPSEndpoint()
+	hello := &tls.ClientHelloInfo{ServerName: hostname}
+	if _, err := public.tls.GetConfigForClient(hello); err == nil {
+		t.Fatal("public TLS accepted a connection before setup")
+	}
+
+	handler := func(body string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, body)
+		})
+	}
+	server.active.Store(&managedRuntime{
+		runtime:      runtime{admin: handler("admin"), webhooks: handler("webhook")},
+		agents:       handler("agent"),
+		publicOrigin: &url.URL{Scheme: "https", Host: hostname},
+	})
+	if _, err := public.tls.GetConfigForClient(hello); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := public.tls.GetConfigForClient(&tls.ClientHelloInfo{ServerName: "other.example.net"}); err == nil {
+		t.Fatal("public TLS accepted an unrelated hostname")
+	}
+
+	for _, tt := range []struct {
+		handler http.Handler
+		url     string
+		status  int
+		body    string
+	}{
+		{public.handler, "https://" + hostname + "/login", http.StatusOK, "admin"},
+		{public.handler, "https://" + hostname + "/admin/configuration", http.StatusOK, "admin"},
+		{public.handler, "https://" + hostname + "/webhooks/github/check", http.StatusOK, "webhook"},
+		{public.handler, "https://other.example.net/login", http.StatusNotFound, "404 page not found\n"},
+		{server, "https://" + hostname + "/login", http.StatusOK, "agent"},
+	} {
+		res := httptest.NewRecorder()
+		tt.handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, tt.url, nil))
+		if res.Code != tt.status || res.Body.String() != tt.body {
+			t.Errorf("%s returned %d %q, want %d %q", tt.url, res.Code, res.Body, tt.status, tt.body)
+		}
+	}
+}
+
 func TestSetupSections(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Hosts["linux-01"] = managedHost{Platform: "linux-arm64", Profiles: []string{"linux"}, TrustedDocker: false}
 	server := &managedServer{config: cfg}
 	for _, test := range []struct{ section, title, field string }{
-		{"network", "Netzwerk", `name="agent_origin"`},
+		{"network", "Netzwerk", `name="controller_origin"`},
 		{"github", "GitHub Apps", `name="client_id"`},
 		{"hosts&host=linux-01", "Host-Einrichtung", `value="linux-arm64" selected`},
 		{"profiles", "Runner-Profile", `name="ram_mib"`},
@@ -122,5 +170,51 @@ func TestSetupSections(t *testing.T) {
 		if test.section != "network" && strings.Contains(body, `name="agent_origin"`) {
 			t.Errorf("network form leaked into %s", test.section)
 		}
+		if test.section == "network" && !strings.Contains(body, `value="shared" selected`) {
+			t.Error("new installations should share the controller address")
+		}
+	}
+}
+
+func TestNetworkAdminAccess(t *testing.T) {
+	const controller = "https://ci.example.net"
+	const admin = "https://admin.example.net"
+	const agent = "https://192.168.1.20:8082"
+
+	var legacy managedConfig
+	if err := json.Unmarshal([]byte(`{"AdminOrigin":"`+admin+`","WebhookOrigin":"`+controller+`"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if got := legacy.adminOrigin(); got != admin {
+		t.Fatalf("existing private admin address became %q", got)
+	}
+	legacy.AdminOrigin = ""
+	if got := legacy.adminOrigin(); got != "" {
+		t.Fatalf("existing webhook-only address enabled HTTPS admin at %q", got)
+	}
+
+	for _, tt := range []struct {
+		access, entered, want string
+	}{
+		{"shared", admin, controller},
+		{"direct", admin, ""},
+		{"separate", admin, admin},
+	} {
+		t.Run(tt.access, func(t *testing.T) {
+			next := legacy
+			r := &http.Request{PostForm: url.Values{
+				"controller_origin": {"https://CI.example.net:443/"},
+				"agent_origin":      {agent},
+				"admin_access":      {tt.access},
+				"admin_origin":      {tt.entered},
+				"parallel":          {"1"},
+			}}
+			if err := updateNetwork(r, &next); err != nil {
+				t.Fatal(err)
+			}
+			if next.WebhookOrigin != controller || next.AgentOrigin != agent || next.adminOrigin() != tt.want {
+				t.Fatalf("got controller %q, agent %q, admin %q, want %q, %q, %q", next.WebhookOrigin, next.AgentOrigin, next.adminOrigin(), controller, agent, tt.want)
+			}
+		})
 	}
 }

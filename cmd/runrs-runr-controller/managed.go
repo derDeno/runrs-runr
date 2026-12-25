@@ -49,6 +49,7 @@ type managedConfig struct {
 	Salt, Password                          []byte
 	CACert, CAKey                           []byte
 	AdminOrigin, AgentOrigin, WebhookOrigin string
+	ShareAdminOrigin                        bool
 	Apps                                    []managedApp
 	Groups                                  map[int64]string
 	Hosts                                   map[string]managedHost
@@ -58,9 +59,10 @@ type managedConfig struct {
 
 func defaultConfig() managedConfig {
 	return managedConfig{
-		Parallel: 1,
-		Hosts:    make(map[string]managedHost),
-		Groups:   make(map[int64]string),
+		ShareAdminOrigin: true,
+		Parallel:         1,
+		Hosts:            make(map[string]managedHost),
+		Groups:           make(map[int64]string),
 		Profiles: map[string]scheduler.Profile{
 			"linux":   {Parallel: 1, CPUs: 1, MemoryBytes: 1 << 30, MinFreeBytes: 4 << 30},
 			"general": {Parallel: 1, CPUs: 2, MemoryBytes: 3 << 30, MinFreeBytes: 8 << 30},
@@ -68,6 +70,13 @@ func defaultConfig() managedConfig {
 			"macos":   {Parallel: 1, CPUs: 2, MemoryBytes: 6 << 30, MinFreeBytes: 20 << 30},
 		},
 	}
+}
+
+func (cfg managedConfig) adminOrigin() string {
+	if cfg.ShareAdminOrigin {
+		return cfg.WebhookOrigin
+	}
+	return cfg.AdminOrigin
 }
 
 func (cfg managedConfig) authenticate(username, password string) bool {
@@ -101,8 +110,9 @@ func (cfg managedConfig) runtimeSettings() (github.Settings, scheduler.Config, e
 
 type managedRuntime struct {
 	runtime
-	agents   http.Handler
-	agentTLS *tls.Config
+	agents       http.Handler
+	agentTLS     *tls.Config
+	publicOrigin *url.URL
 }
 
 type managedServer struct {
@@ -124,7 +134,10 @@ type managedServer struct {
 	manifests  map[string]manifestRequest
 }
 
-func runManaged(ctx context.Context, address, data string, log *slog.Logger) error {
+func runManaged(ctx context.Context, address, publicHTTPS, data string, log *slog.Logger) error {
+	if publicHTTPS != "" && publicHTTPS == address {
+		return errors.New("public HTTPS requires a separate listen address")
+	}
 	lock, err := state.LockController(data)
 	if err != nil {
 		return err
@@ -196,13 +209,17 @@ func runManaged(ctx context.Context, address, data string, log *slog.Logger) err
 			return active.agentTLS, nil
 		},
 	}
-	return serve(ctx, log, map[string]endpoint{
+	routes := map[string]endpoint{
 		address: {
 			handler:      server,
 			writeTimeout: 75 * time.Second,
 			listen:       func(l net.Listener) net.Listener { return sharePort(l, tlsConfig) },
 		},
-	})
+	}
+	if publicHTTPS != "" {
+		routes[publicHTTPS] = server.publicHTTPSEndpoint()
+	}
+	return serve(ctx, log, routes)
 }
 
 func (m *managedServer) open(cfg managedConfig) (*managedRuntime, error) {
@@ -216,13 +233,16 @@ func (m *managedServer) open(cfg managedConfig) (*managedRuntime, error) {
 	}
 	relay := host.NewController(m.registry, authority)
 	active, err := openRuntime(m.ctx, m.data, settings, pilot, m.registry, relay, admin.Options{
-		Origin: cfg.AdminOrigin, Logger: m.log, Managed: true, Access: m.access,
+		Origin: cfg.adminOrigin(), Logger: m.log, Managed: true, Access: m.access,
 		Authenticate: cfg.authenticate, Configure: http.HandlerFunc(m.configure),
 	})
 	if err != nil {
 		return nil, err
 	}
 	managed := &managedRuntime{runtime: active, agents: relay.Handler()}
+	if cfg.WebhookOrigin != "" {
+		managed.publicOrigin, _ = url.Parse(cfg.WebhookOrigin)
+	}
 	if cfg.AgentOrigin != "" {
 		origin, _ := url.Parse(cfg.AgentOrigin)
 		managed.agentTLS = authority.ServerTLS(origin.Hostname())
@@ -285,9 +305,13 @@ func (m *managedServer) apply(ctx context.Context, next managedConfig, action st
 }
 
 func (m *managedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.serveRequest(w, r, r.TLS != nil)
+}
+
+func (m *managedServer) serveRequest(w http.ResponseWriter, r *http.Request, agent bool) {
 	// Configuration has its own write lock and shares administrator sessions with
 	// the active runtime. Normal requests hold the read lock for their duration.
-	if r.TLS == nil && r.URL.Path == "/admin/configuration" {
+	if !agent && r.URL.Path == "/admin/configuration" {
 		if active := m.active.Load(); active != nil {
 			active.admin.ServeHTTP(w, r)
 			return
@@ -302,7 +326,7 @@ func (m *managedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer m.mu.RUnlock()
 	switch {
-	case r.TLS != nil:
+	case agent:
 		active.agents.ServeHTTP(w, r)
 	case strings.HasPrefix(r.URL.Path, "/webhooks/github/"):
 		active.webhooks.ServeHTTP(w, r)

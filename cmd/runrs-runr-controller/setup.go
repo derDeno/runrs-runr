@@ -149,6 +149,7 @@ type setupView struct {
 	webui.Page
 	Saved                                          bool
 	AdminOrigin, AgentOrigin, WebhookOrigin, Error string
+	AdminAccess                                    string
 	Revision, Parallel                             int
 	Apps                                           []setupAppView
 	Hosts                                          map[string]managedHost
@@ -195,6 +196,14 @@ func (m *managedServer) view(r *http.Request) setupView {
 		Revision: m.revision, AdminOrigin: cfg.AdminOrigin,
 		AgentOrigin: cfg.AgentOrigin, WebhookOrigin: cfg.WebhookOrigin,
 		Hosts: cfg.Hosts, Profiles: cfg.Profiles, Parallel: cfg.Parallel, Groups: cfg.Groups,
+	}
+	switch {
+	case cfg.ShareAdminOrigin:
+		view.AdminAccess = "shared"
+	case cfg.AdminOrigin != "":
+		view.AdminAccess = "separate"
+	default:
+		view.AdminAccess = "direct"
 	}
 	if name := r.URL.Query().Get("host"); name != "" {
 		if saved, ok := cfg.Hosts[name]; ok {
@@ -274,6 +283,7 @@ func (m *managedServer) inspect(r *http.Request, name string, view *setupView) e
 }
 
 func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
+	redirect := "/admin/configuration?section=" + setupSection(r) + "&saved=1"
 	switch action := r.PostForm.Get("action"); action {
 	case "manifest":
 		return m.beginManifest(w, r)
@@ -312,11 +322,14 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		if origin := next.adminOrigin(); action == "network" && origin != "" && origin != m.config.adminOrigin() {
+			redirect = origin + redirect
+		}
 		if err := m.apply(r.Context(), next, action); err != nil {
 			return err
 		}
 	}
-	http.Redirect(w, r, "/admin/configuration?section="+setupSection(r)+"&saved=1", http.StatusSeeOther)
+	http.Redirect(w, r, redirect, http.StatusSeeOther)
 	return nil
 }
 
@@ -331,28 +344,56 @@ func revision(r *http.Request) int {
 func value(r *http.Request, key string) string { return strings.TrimSpace(r.PostForm.Get(key)) }
 
 func updateNetwork(r *http.Request, next *managedConfig) error {
-	for _, field := range []struct {
-		Name   string
-		Target *string
-	}{
-		{"admin_origin", &next.AdminOrigin}, {"agent_origin", &next.AgentOrigin}, {"webhook_origin", &next.WebhookOrigin},
-	} {
-		addr := strings.TrimRight(value(r, field.Name), "/")
-		if addr != "" {
-			parsed, err := url.Parse(addr)
-			if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil ||
-				parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
-				return errors.New("enter an HTTPS address with an optional port and no path")
-			}
+	controllerOrigin, err := networkOrigin(value(r, "controller_origin"))
+	if err != nil {
+		return err
+	}
+	agentOrigin, err := networkOrigin(value(r, "agent_origin"))
+	if err != nil {
+		return err
+	}
+	var adminOrigin string
+	access := value(r, "admin_access")
+	switch access {
+	case "shared", "direct":
+	case "separate":
+		adminOrigin, err = networkOrigin(value(r, "admin_origin"))
+		if err != nil {
+			return err
 		}
-		*field.Target = addr
+		if adminOrigin == "" {
+			return errors.New("enter a separate administrator HTTPS address")
+		}
+	default:
+		return errors.New("select an administrator access mode")
 	}
 	parallel, err := strconv.Atoi(value(r, "parallel"))
 	if err != nil || (parallel != 1 && parallel != 2) {
 		return errors.New("select one or two parallel jobs per Linux host")
 	}
+	next.WebhookOrigin = controllerOrigin
+	next.AgentOrigin = agentOrigin
+	next.ShareAdminOrigin = access == "shared"
+	next.AdminOrigin = adminOrigin
 	next.Parallel = parallel
 	return nil
+}
+
+func networkOrigin(address string) (string, error) {
+	addr := strings.TrimRight(address, "/")
+	if addr == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(addr)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil ||
+		parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
+		return "", errors.New("enter an HTTPS address with an optional port and no path")
+	}
+	parsed.Host = strings.ToLower(parsed.Host)
+	if parsed.Port() == "443" {
+		parsed.Host = strings.TrimSuffix(parsed.Host, ":443")
+	}
+	return parsed.String(), nil
 }
 
 func updateProfile(r *http.Request, next *managedConfig) error {
@@ -386,7 +427,7 @@ func updateHost(r *http.Request, next *managedConfig) error {
 		}
 	}
 	if next.AgentOrigin == "" {
-		return errors.New("save the private agent HTTPS address first")
+		return errors.New("save the agent HTTPS address first")
 	}
 	h := managedHost{Platform: platform, Profiles: profiles, TrustedDocker: value(r, "docker") == "true"}
 	if platform == "darwin-arm64" {

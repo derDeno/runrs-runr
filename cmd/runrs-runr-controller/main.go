@@ -30,6 +30,7 @@ import (
 func main() {
 	managed := flag.Bool("managed", false, "configure the controller from the web interface")
 	addr := flag.String("listen", "127.0.0.1:8080", "private HTTP listen address")
+	publicHTTPS := flag.String("public-https-listen", "", "managed HTTPS listen address using Let's Encrypt (accepts its subscriber agreement)")
 	adminOrigin := flag.String("admin-origin", "", "private HTTPS origin of the administration interface")
 	webhookAddr := flag.String("webhook-listen", "127.0.0.1:8081", "GitHub webhook listener address")
 	githubConfig := flag.String("github-config", "", "GitHub observer settings file")
@@ -54,8 +55,10 @@ func main() {
 		if *githubConfig != "" || *pilotConfig != "" || *hostAddr != "" || *adminOrigin != "" {
 			err = errors.New("managed setup and file-based configuration cannot be combined")
 		} else {
-			err = runManaged(ctx, *addr, *data, logger)
+			err = runManaged(ctx, *addr, *publicHTTPS, *data, logger)
 		}
+	} else if *publicHTTPS != "" {
+		err = errors.New("public-https-listen requires managed mode")
 	} else {
 		err = run(ctx, *addr, *adminOrigin, *webhookAddr, *githubConfig, *pilotConfig, *data, hostListener{
 			*hostAddr, *hostCA, *hostCAKey, *hostCert, *hostKey,
@@ -71,6 +74,7 @@ type endpoint struct {
 	handler      http.Handler
 	tls          *tls.Config
 	listen       func(net.Listener) net.Listener
+	readTimeout  time.Duration
 	writeTimeout time.Duration
 }
 
@@ -285,14 +289,18 @@ func serve(ctx context.Context, logger *slog.Logger, routes map[string]endpoint)
 	exits := make(chan error, len(routes))
 	var servers []*http.Server
 	for addr, endpoint := range routes {
+		readHeaderTimeout, readTimeout := 3*time.Second, 4*time.Second
+		if endpoint.readTimeout != 0 {
+			readHeaderTimeout, readTimeout = endpoint.readTimeout, endpoint.readTimeout
+		}
 		timeout := endpoint.writeTimeout
 		if timeout == 0 {
 			timeout = 9 * time.Second
 		}
 		server := &http.Server{
 			Handler:           endpoint.handler,
-			ReadHeaderTimeout: 3 * time.Second,
-			ReadTimeout:       4 * time.Second,
+			ReadHeaderTimeout: readHeaderTimeout,
+			ReadTimeout:       readTimeout,
 			WriteTimeout:      timeout,
 			IdleTimeout:       30 * time.Second,
 		}
