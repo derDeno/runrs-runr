@@ -44,6 +44,9 @@ func InspectApp(ctx context.Context, credentials Credentials) (AppIdentity, []Av
 	}
 	var info AppIdentity
 	if _, err := client.request(ctx, http.MethodGet, client.base+"/app", token, nil, &info); err != nil {
+		if status, ok := err.(apiStatusError); ok && (status.code == http.StatusUnauthorized || status.code == http.StatusNotFound) {
+			return info, nil, errors.New("GitHub could not verify the App with these credentials")
+		}
 		return info, nil, err
 	}
 	if !segment.MatchString(info.Slug) {

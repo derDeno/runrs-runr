@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
@@ -150,11 +151,12 @@ func TestPublicHTTPSRoutesWebTraffic(t *testing.T) {
 
 func TestSetupSections(t *testing.T) {
 	cfg := defaultConfig()
+	cfg.Apps = []managedApp{{ManagedApp: github.ManagedApp{Credentials: github.Credentials{Name: "ci-app"}}, Slug: "ci-app"}}
 	cfg.Hosts["linux-01"] = managedHost{Platform: "linux-arm64", Profiles: []string{"linux"}, TrustedDocker: false}
 	server := &managedServer{config: cfg}
 	for _, test := range []struct{ section, title, field string }{
 		{"network", "Netzwerk", `name="controller_origin"`},
-		{"github", "GitHub Apps", `name="client_id"`},
+		{"github", "GitHub Apps", `value="remove-app"`},
 		{"hosts&host=linux-01", "Host-Einrichtung", `value="linux-arm64" selected`},
 		{"profiles", "Runner-Profile", `name="ram_mib"`},
 		{"verify", "Test-Workflow", "Testjob ausführen"},
@@ -173,6 +175,39 @@ func TestSetupSections(t *testing.T) {
 		if test.section == "network" && !strings.Contains(body, `value="shared" selected`) {
 			t.Error("new installations should share the controller address")
 		}
+	}
+}
+
+func TestRemoveAppClearsItsInstallationMappings(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Apps = []managedApp{
+		{ManagedApp: github.ManagedApp{
+			Credentials:   github.Credentials{Name: "removed"},
+			Installations: []github.Installation{{ID: 1}, {ID: 2}},
+		}},
+		{ManagedApp: github.ManagedApp{
+			Credentials:   github.Credentials{Name: "retained"},
+			Installations: []github.Installation{{ID: 3}},
+		}},
+	}
+	cfg.Groups = map[int64]string{1: "group-one", 2: "group-two", 3: "group-three"}
+	cfg.Hosts["mac"] = managedHost{Accounts: map[int64]string{1: "ci-one", 3: "ci-three"}}
+	cfg.Hosts["linux"] = managedHost{}
+
+	if err := removeApp(&cfg, "removed"); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Apps) != 1 || cfg.Apps[0].Name != "retained" {
+		t.Fatalf("unexpected Apps after removal: %v", cfg.Apps)
+	}
+	if len(cfg.Groups) != 1 || cfg.Groups[3] != "group-three" {
+		t.Fatalf("unexpected runner group mappings: %v", cfg.Groups)
+	}
+	if accounts := cfg.Hosts["mac"].Accounts; len(accounts) != 1 || accounts[3] != "ci-three" {
+		t.Fatalf("unexpected macOS account mappings: %v", accounts)
+	}
+	if err := removeApp(&cfg, "removed"); err == nil {
+		t.Fatal("removing an unknown App reported success")
 	}
 }
 

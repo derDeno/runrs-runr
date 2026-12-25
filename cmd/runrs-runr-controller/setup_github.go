@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -123,6 +124,23 @@ func (m *managedServer) addApp(r *http.Request, credentials github.Credentials, 
 	}
 	next.Apps = append(next.Apps, managedApp{ManagedApp: github.ManagedApp{Credentials: credentials}, Slug: info.Slug})
 	return m.apply(r.Context(), next, "connect GitHub App")
+}
+
+func removeApp(cfg *managedConfig, name string) error {
+	for i, app := range cfg.Apps {
+		if app.Name != name {
+			continue
+		}
+		for _, install := range app.Installations {
+			delete(cfg.Groups, install.ID)
+			for _, host := range cfg.Hosts {
+				delete(host.Accounts, install.ID)
+			}
+		}
+		cfg.Apps = slices.Delete(cfg.Apps, i, i+1)
+		return nil
+	}
+	return errors.New("unknown GitHub App")
 }
 
 func (m *managedServer) connect(r *http.Request) error {

@@ -162,6 +162,16 @@ var german = map[string]string{
 	"Could not save controller setup. Check that the volume is writable.": "Die Einrichtung konnte nicht gespeichert werden. Prüfe, ob das Volume beschreibbar ist.",
 	"Browser preferences could not be saved.":                             "Die Browser-Einstellungen konnten nicht gespeichert werden.",
 
+	"remove-app":                             "GitHub App entfernen",
+	"Remove from controller":                 "Aus Controller entfernen",
+	"GitHub App removed from the controller": "GitHub App aus dem Controller entfernt",
+	"Download runrs-runr logo (PNG)":         "runrs-runr-Logo herunterladen (PNG)",
+	"Set the App logo on GitHub":             "App-Logo auf GitHub einstellen",
+
+	"GitHub could not verify the App with these credentials": "GitHub konnte die App mit diesen Zugangsdaten nicht verifizieren.",
+
+	"Remove this GitHub App and its installations from the controller?": "Diese GitHub App und ihre Installationen aus dem Controller entfernen?",
+
 	"Controller HTTPS address":          "HTTPS-Adresse des Controllers",
 	"Agent HTTPS address":               "HTTPS-Adresse für Agenten",
 	"Admin access":                      "Admin-Zugriff",

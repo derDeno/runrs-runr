@@ -170,7 +170,7 @@ func setupSection(r *http.Request) string {
 		return "github"
 	}
 	switch r.PostForm.Get("action") {
-	case "app", "connect", "manifest":
+	case "app", "connect", "manifest", "remove-app":
 		return "github"
 	case "host", "bundle":
 		return "hosts"
@@ -312,6 +312,9 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 		switch action {
 		case "network":
 			err = updateNetwork(r, &next)
+		case "remove-app":
+			err = removeApp(&next, value(r, "app"))
+			redirect = "/admin/configuration?section=github&notice=app-removed"
 		case "profile":
 			err = updateProfile(r, &next)
 		case "host":

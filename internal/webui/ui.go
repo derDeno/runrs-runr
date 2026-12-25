@@ -39,6 +39,8 @@ func New(r *http.Request, title, csrf string, managed bool) Page {
 			p.Notice = "GitHub App repository metadata and Actions access verified"
 		case "account-created":
 			p.Notice = "Administrator account created"
+		case "app-removed":
+			p.Notice = "GitHub App removed from the controller"
 		}
 	}
 	return p

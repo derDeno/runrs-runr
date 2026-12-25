@@ -278,7 +278,7 @@ func TestSignInPreferencesAndAssets(t *testing.T) {
 			t.Errorf("preferences not applied: %+v", test)
 		}
 	}
-	for _, asset := range []string{"ui.css", "ui.js", "mark.svg", "cluster.svg"} {
+	for _, asset := range []string{"ui.css", "ui.js", "mark.svg", "cluster.svg", "runrs-runr-github-app.png"} {
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest("GET", "http://localhost/assets/"+asset, nil))
 		if res.Code != 200 || res.Body.Len() == 0 {

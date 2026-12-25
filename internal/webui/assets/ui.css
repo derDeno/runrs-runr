@@ -61,7 +61,7 @@ button[hidden] {display: none}
 .secondary, .inline button {background: var(--surface); color: var(--text); border-color: var(--input)}
 button.plain {background: transparent; color: var(--muted); padding: 8px; min-height: 36px}
 .plain:hover, .secondary:hover, .inline button:hover {background: var(--soft); color: var(--text)}
-button[value=revoke], button[value=revoke]:hover {color: var(--danger)}
+button:is([value=revoke], [value=remove-app]), button:is([value=revoke], [value=remove-app]):hover {color: var(--danger)}
 form:not(.inline,.fields,.account) {display: grid; gap: 1.15rem; margin: 1.2rem 0 0}
 form:not(.inline,.fields,.account) > button {justify-self: start}
 .grid, .tiles {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 265px), 1fr)); gap: 1rem}

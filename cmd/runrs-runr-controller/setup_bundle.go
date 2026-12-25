@@ -34,6 +34,9 @@ func (m *managedServer) downloadBundle(w http.ResponseWriter, r *http.Request) e
 	script := linuxInstaller
 	files := []bundleFile{}
 	if entry.Platform == "darwin-arm64" {
+		if len(entry.Accounts) == 0 {
+			return errors.New("connect a GitHub organization and enter its macOS CI account")
+		}
 		p := cfg.Profiles["macos"]
 		config["installations"], config["profile"] = entry.Accounts, host.Profile{
 			CPUs: p.CPUs, MemoryBytes: p.MemoryBytes, MinFreeBytes: p.MinFreeBytes, CacheVersion: "xcode-flutter",
