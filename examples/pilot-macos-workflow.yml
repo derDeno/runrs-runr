@@ -1,0 +1,18 @@
+name: Unsigned iOS pilot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: rr-macos
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign

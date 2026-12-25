@@ -1,0 +1,18 @@
+name: runrs-runr pilot
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on:
+      group: rr-pilot
+      labels: rr-general
+    timeout-minutes: 5
+    steps:
+      - name: Confirm runner assignment
+        run: |
+          printf 'Running on %s (%s)\n' "$RUNNER_NAME" "$RUNNER_OS"
+          sleep 45
