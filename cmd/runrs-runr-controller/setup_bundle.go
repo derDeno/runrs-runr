@@ -202,7 +202,6 @@ if [ -e /private/etc/runrs-runr/agent.json ]; then
   fi
   exit 1
 fi
-DEVELOPER_DIR="$developer" /usr/bin/xcodebuild -showsdks
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -226,15 +225,28 @@ install -o root -g wheel -m 0600 "$bundle_dir/agent.json" "$bundle_dir/enrollmen
 install -o root -g wheel -m 0644 "$bundle_dir/com.runrs-runr.agent.plist" /Library/LaunchDaemons/
 ` + macStartAgent
 
-// Match trustedMacPath before running Xcode as root or installing any files.
+// Check ownership before installing any files. Only the agent, running
+// its probes as the CI account, may execute tools from the app bundle.
 const macCheckXcode = `check_xcode() {
   path=$(cd -P "$developer" && pwd -P) || exit 1
+  app=${developer%/Contents/Developer}
   while :; do
     attrs=$(stat -f '%u %g %Lp' "$path") || exit 1
     set -- $attrs
-    if [ "$1" != 0 ] || [ $((0$3 & 0002)) -ne 0 ] ||
+    if [ "$1" != 0 ]; then
+      case "$path" in
+        "$app"|"$app/Contents"|"$developer")
+          groups=$(id -G "$1") || exit 1
+          case " $groups " in
+            *" 80 "*) ;;
+            *) echo "$path must belong to root or an administrator. Check the Xcode installation." >&2; exit 1 ;;
+          esac ;;
+        *) echo "$path must belong to root." >&2; exit 1 ;;
+      esac
+    fi
+    if [ $((0$3 & 0002)) -ne 0 ] ||
        { [ $((0$3 & 0020)) -ne 0 ] && [ "$2" != 0 ] && [ "$2" != 80 ]; }; then
-      echo "Cannot start the agent. $path (uid=$1 gid=$2 mode=$3) must belong to root. Only root, wheel and admin may have write access. Check the Xcode installation." >&2
+      echo "Unsafe write permissions on $path (gid=$2 mode=$3). Check the Xcode installation." >&2
       exit 1
     fi
     [ "$path" != / ] || break

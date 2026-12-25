@@ -86,12 +86,16 @@ func loadMacConfig(path, data string) (macConfig, map[int64]nativeAccount, error
 	if err != nil {
 		return config, nil, err
 	}
-	for _, value := range []*string{&config.WorkRoot, &config.Runner, &config.DeveloperDir, &config.Flutter} {
+	for _, value := range []*string{&config.WorkRoot, &config.Runner, &config.Flutter} {
 		root, err := trustedMacPath(*value, true)
 		if err != nil {
 			return config, nil, err
 		}
 		*value = root
+	}
+	config.DeveloperDir, err = checkMacPath(config.DeveloperDir, true, true)
+	if err != nil {
+		return config, nil, err
 	}
 	if config.WorkRoot == "/" || overlap(config.WorkRoot, data) || overlap(config.WorkRoot, config.Runner) ||
 		overlap(config.WorkRoot, config.Flutter) || overlap(config.WorkRoot, config.DeveloperDir) {
@@ -144,6 +148,19 @@ func macAccount(name string) (nativeAccount, error) {
 }
 
 func trustedMacPath(path string, directory bool) (string, error) {
+	return checkMacPath(path, directory, false)
+}
+
+func macAdmin(uid uint32) bool {
+	account, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+	if err != nil {
+		return false
+	}
+	groups, err := account.GroupIds()
+	return err == nil && slices.Contains(groups, "80")
+}
+
+func checkMacPath(path string, directory, developer bool) (string, error) {
 	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\r\n") {
 		return "", errors.New("macOS paths must be absolute")
 	}
@@ -162,9 +179,14 @@ func trustedMacPath(path string, directory bool) (string, error) {
 		}
 		wantDirectory := directory || current != resolved
 		writable := info.Mode().Perm()&0002 != 0 || (info.Mode().Perm()&0020 != 0 && stat.Gid != 0 && stat.Gid != 80)
-		if stat.Uid != 0 || writable || (wantDirectory && !info.IsDir()) ||
+		adminAllowed := developer && macXcodeComponent(resolved, current)
+		if (stat.Uid != 0 && !(adminAllowed && macAdmin(stat.Uid))) || writable || (wantDirectory && !info.IsDir()) ||
 			(!wantDirectory && !info.Mode().IsRegular()) {
-			return "", fmt.Errorf("macOS path must be controlled by root: %s (uid=%d gid=%d mode=%04o)", current, stat.Uid, stat.Gid, info.Mode().Perm())
+			owner := "root"
+			if adminAllowed {
+				owner = "root or a local administrator"
+			}
+			return "", fmt.Errorf("macOS path must be controlled by %s: %s (uid=%d gid=%d mode=%04o)", owner, current, stat.Uid, stat.Gid, info.Mode().Perm())
 		}
 		if filepath.Dir(current) == current {
 			return resolved, nil
@@ -197,7 +219,13 @@ func (n *nativeEngine) report(ctx context.Context, _ map[string]Profile) (Resour
 	}
 	snapshot.FreeRAM = min(snapshot.TotalRAM, macAvailableRAM(string(raw), uint64(os.Getpagesize())))
 	if time.Since(n.probed) >= inventoryInterval {
-		n.toolchains, n.toolchainError = n.template.probe(ctx)
+		// Avoid starting inventory commands in an account running a workflow.
+		account := n.accounts[snapshot.Installations[0]]
+		if busy, err := nativeAccountBusy(ctx, account); err == nil && !busy {
+			n.toolchains, n.toolchainError = n.template.probe(ctx, n.work, account)
+		} else if n.probed.IsZero() {
+			n.toolchainError = "Xcode checks need an idle CI account"
+		}
 		n.runnerVersion = templateRunnerVersion(n.template.Runner)
 		n.probed = time.Now()
 	}
@@ -231,7 +259,7 @@ func templateRunnerVersion(template string) string {
 	return ""
 }
 
-func (job nativeJob) probe(ctx context.Context) (map[string]string, string) {
+func (job nativeJob) probe(ctx context.Context, work string, account nativeAccount) (map[string]string, string) {
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	versions := map[string]string{}
@@ -240,11 +268,18 @@ func (job nativeJob) probe(ctx context.Context) (map[string]string, string) {
 			return versions, "Runner or Flutter template is unavailable"
 		}
 	}
+	home, err := os.MkdirTemp(work, "probe-")
+	if err != nil {
+		return versions, "Cannot create a temporary home for Xcode checks"
+	}
+	defer os.RemoveAll(home)
+	if err := os.Chown(home, int(account.UID), int(account.GID)); err != nil {
+		return versions, "Cannot prepare the CI account for Xcode checks"
+	}
 	for _, tool := range []struct{ name, path, arg string }{
 		{"xcode", "/usr/bin/xcodebuild", "-version"}, {"swift", "/usr/bin/swift", "--version"},
 	} {
-		command := exec.CommandContext(probe, tool.path, tool.arg)
-		command.Env = []string{"HOME=/var/root", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "DEVELOPER_DIR=" + job.DeveloperDir}
+		command := account.toolCommand(probe, home, job.DeveloperDir, tool.path, tool.arg)
 		out, err := command.Output()
 		version := strings.Join(strings.Fields(string(out)), " ")
 		if err != nil || version == "" {
@@ -260,8 +295,7 @@ func (job nativeJob) probe(ctx context.Context) (map[string]string, string) {
 		return versions, "Flutter template needs flutter --version --machine and flutter precache --ios"
 	}
 	versions["flutter"] = version.FrameworkVersion
-	command := exec.CommandContext(probe, "/usr/bin/xcrun", "--sdk", "iphoneos", "--show-sdk-version")
-	command.Env = []string{"HOME=/var/root", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "DEVELOPER_DIR=" + job.DeveloperDir}
+	command := account.toolCommand(probe, home, job.DeveloperDir, "/usr/bin/xcrun", "--sdk", "iphoneos", "--show-sdk-version")
 	if out, err := command.Output(); err != nil || strings.TrimSpace(string(out)) == "" {
 		return versions, "iOS SDK is unavailable in the selected Xcode installation"
 	}

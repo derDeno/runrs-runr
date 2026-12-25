@@ -27,6 +27,32 @@ type nativeAccount struct {
 	Name     string
 }
 
+// Only the app bundle itself may have an admin owner. The surrounding
+// directories and every path used by privileged code retain the root check.
+func macXcodeComponent(developer, current string) bool {
+	app, ok := strings.CutSuffix(developer, "/Contents/Developer")
+	return ok && filepath.Dir(app) == "/Applications" && strings.HasSuffix(app, ".app") &&
+		(current == app || current == app+"/Contents" || current == developer)
+}
+
+func (a nativeAccount) credentials() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Credential: &syscall.Credential{
+		Uid: a.UID, Gid: a.GID, Groups: []uint32{a.GID},
+	}}
+}
+
+// Xcode can be installed by an administrator. Never run its tools as root.
+func (a nativeAccount) toolCommand(ctx context.Context, home, developer, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.SysProcAttr = a.credentials()
+	cmd.Dir = home
+	cmd.Env = []string{
+		"HOME=" + home, "CFFIXED_USER_HOME=" + home, "TMPDIR=" + home,
+		"USER=" + a.Name, "LOGNAME=" + a.Name, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "DEVELOPER_DIR=" + developer,
+	}
+	return cmd
+}
+
 type nativeJob struct {
 	Work, Runner, DeveloperDir, Flutter string
 	Scope, ProfileHash                  string
@@ -337,9 +363,7 @@ func (job nativeJob) run(ctx context.Context, state, id, jit string) (int, error
 	command := exec.Command(filepath.Join(runner, "bin", "Runner.Listener"), "run")
 	command.Dir = runner
 	command.Env = append(job.environment(root, home), "ACTIONS_RUNNER_INPUT_JITCONFIG="+jit)
-	command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
-		Uid: job.Account.UID, Gid: job.Account.GID, Groups: []uint32{job.Account.GID},
-	}}
+	command.SysProcAttr = job.Account.credentials()
 	if err := command.Start(); err != nil {
 		return 125, errors.New("could not start the native runner")
 	}

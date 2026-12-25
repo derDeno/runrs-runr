@@ -10,9 +10,48 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestMacXcodeComponent(t *testing.T) {
+	const app = "/Applications/Xcode.app"
+	const developer = app + "/Contents/Developer"
+	for _, path := range []string{app, app + "/Contents", developer} {
+		if !macXcodeComponent(developer, path) {
+			t.Errorf("expected Xcode component %s", path)
+		}
+	}
+	for _, path := range []string{"/", "/Applications", app + "/other", "/opt/runrs-runr/agent"} {
+		if macXcodeComponent(developer, path) {
+			t.Errorf("unexpected Xcode component %s", path)
+		}
+	}
+	for _, path := range []string{"/Users/ci/Xcode.app", "/Applications/Other/Xcode.app", "/Applications/tools"} {
+		if macXcodeComponent(path+"/Contents/Developer", path) {
+			t.Errorf("unexpected admin-owned tool path %s", path)
+		}
+	}
+}
+
+func TestNativeToolCredentials(t *testing.T) {
+	account := nativeAccount{UID: 60831, GID: 60832, Name: "fixture-ci"}
+	const developer = "/Applications/Xcode.app/Contents/Developer"
+	cmd := account.toolCommand(t.Context(), "/tmp", developer, "/bin/sh", "-ec",
+		`test "$HOME" = "$CFFIXED_USER_HOME" && test "$TMPDIR" = "$HOME"
+		printf '%s,%s,%s,%s' "$(id -u)" "$(id -G)" "$USER" "$DEVELOPER_DIR"`)
+	cred := cmd.SysProcAttr.Credential
+	if cred.Uid != account.UID || cred.Gid != account.GID || !slices.Equal(cred.Groups, []uint32{account.GID}) {
+		t.Fatal("Xcode checks must use the dedicated CI account and its primary group")
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 && os.Getenv("RUNRS_RUNR_TEST_NATIVE") != "" {
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "60831,60832,fixture-ci,"+developer {
+			t.Fatalf("unexpected tool environment: %s (%v)", out, err)
+		}
+	}
+}
 
 func TestNativeHelperProcess(t *testing.T) {
 	separator := slices.Index(os.Args, "--")

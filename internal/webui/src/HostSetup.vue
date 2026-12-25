@@ -112,7 +112,7 @@ function closeEditor() {
       <p v-if="page.Hosts?.[ui.installer.HostName]?.Platform === 'darwin-arm64'">
         {{
           t(
-            'Initialize Xcode first. The agent requires root ownership of /Applications/Xcode.app and its developer directory. The installer asks for the absolute path to your prepared Apple silicon Flutter SDK.',
+            'Initialize Xcode first. /Applications/Xcode.app can belong to root or an administrator. The installer asks for the absolute path to your prepared Apple silicon Flutter SDK.',
           )
         }}
       </p>

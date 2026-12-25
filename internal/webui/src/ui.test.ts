@@ -212,7 +212,7 @@ it('shows and copies the selected host’s full install command in a dialog and 
   expect(get('dialog a').getAttribute('href')).toBe('/admin/hosts')
   expect(get('dialog').textContent).toContain('Einmalbefehl (v1.2.3)')
   expect(get('dialog').textContent).toContain('Xcode')
-  expect(get('dialog').textContent).toContain('root')
+  expect(get('dialog').textContent).toContain('root oder einem Administrator')
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   get('dialog button[aria-label="Befehl kopieren"]').click()

@@ -218,7 +218,7 @@
   "Install command": "Installationsbefehl",
   "One-time command": "Einmalbefehl",
   "Keep this command secret. It expires in 15 minutes and can only download the script once.": "Halte den Befehl geheim. Er gilt 15 Minuten und kann das Skript nur einmal abrufen.",
-  "Initialize Xcode first. The agent requires root ownership of /Applications/Xcode.app and its developer directory. The installer asks for the absolute path to your prepared Apple silicon Flutter SDK.": "Initialisiere zuerst Xcode. Für den Agenten müssen /Applications/Xcode.app und das zugehörige Developer-Verzeichnis root gehören. Das Skript fragt nach dem absoluten Pfad zum vorbereiteten Flutter SDK für Apple Silicon.",
+  "Initialize Xcode first. /Applications/Xcode.app can belong to root or an administrator. The installer asks for the absolute path to your prepared Apple silicon Flutter SDK.": "Initialisiere zuerst Xcode. /Applications/Xcode.app darf root oder einem Administrator gehören. Das Skript fragt nach dem absoluten Pfad zum vorbereiteten Flutter SDK für Apple Silicon.",
   "Copy command": "Befehl kopieren",
   "Copy enrollment code": "Registrierungscode kopieren",
   "Enrollment code copied.": "Registrierungscode kopiert.",

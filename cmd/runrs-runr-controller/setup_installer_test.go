@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -80,6 +81,9 @@ func TestMacInstaller(t *testing.T) {
 		runner: releaseAsset{"actions-runner-osx-arm64-2.339.1.tar.gz", digest},
 	}
 	script := strings.Replace(macInstaller, "{{PREPARE}}", release.prepare(nil), 1)
+	if strings.Contains(script, "xcodebuild") || strings.Contains(script, "xcrun") {
+		t.Fatal("the privileged installer must not execute Xcode tools")
+	}
 	args := `set -- "$work/` + release.agent.Name + `" "$work/` + release.runner.Name + `" "$flutter"`
 	if !strings.Contains(script, args) || !strings.Contains(script, "shasum -a 256 -c -") || strings.Count(script, "\ndownload '") != 2 {
 		t.Fatal("expected verified agent and runner downloads followed by the Flutter SDK argument")
@@ -90,29 +94,39 @@ func TestMacInstaller(t *testing.T) {
 }
 
 func TestMacInstallerChecksXcode(t *testing.T) {
+	developer := filepath.Join(t.TempDir(), "Xcode.app", "Contents", "Developer")
+	if err := os.MkdirAll(developer, 0755); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		attrs string
-		ok    bool
+		app, parent string
+		ok          bool
 	}{
-		{"501 20 755", false}, // user-owned Xcode
-		{"0 20 775", false},
-		{"0 80 777", false},
-		{"0 80 775", true}, // /Applications
-		{"0 0 755", true},
+		{"501 20 755", "0 80 775", true}, // admin-owned app in /Applications
+		{"502 20 755", "0 80 775", false},
+		{"501 20 775", "0 80 775", false},
+		{"0 0 755", "501 20 755", false},
+		{"0 20 775", "0 0 755", false},
+		{"0 80 777", "0 0 755", false},
+		{"0 0 755", "0 80 775", true},
 	} {
 		script := `set -eu
-developer="$1"
+developer=$(cd -P "$1" && pwd -P)
 owner="$2"
+parent="$3"
+id() {
+  case "$2" in 501) echo '20 80 81' ;; 502) echo '20 81' ;; *) return 1 ;; esac
+}
 stat() {
   case "$3" in
-    "$developer") echo '0 0 755' ;;
-    *) echo "$owner" ;;
+    */Xcode.app|*/Xcode.app/*) echo "$owner" ;;
+    *) echo "$parent" ;;
   esac
 }
 ` + macCheckXcode
-		out, err := exec.Command("sh", "-c", script, "check", t.TempDir(), tc.attrs).CombinedOutput()
-		if (err == nil) != tc.ok || (!tc.ok && !strings.Contains(string(out), "must belong to root")) {
-			t.Errorf("Xcode ancestor %s: %v, %s", tc.attrs, err, out)
+		out, err := exec.Command("sh", "-c", script, "check", developer, tc.app, tc.parent).CombinedOutput()
+		if (err == nil) != tc.ok || (!tc.ok && len(out) == 0) {
+			t.Errorf("Xcode %s, ancestor %s: %v, %s", tc.app, tc.parent, err, out)
 		}
 	}
 }
