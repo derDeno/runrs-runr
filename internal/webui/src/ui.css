@@ -181,6 +181,58 @@ th {font-size: .84rem; font-weight: 600; color: var(--muted); background: var(--
 td {border-top: 1px solid var(--line); max-width: 38ch; overflow-wrap: break-word}
 td[colspan] {color: var(--muted); text-align: center; padding: 2.5rem 1rem}
 tbody tr:hover {background: var(--canvas)}
+
+/* Settings lists and editors */
+section > .row:first-child, dialog > .row {margin-top: 0}
+.settings-table {overflow-x: auto; container-type: inline-size}
+.settings-table td {vertical-align: middle; overflow-wrap: anywhere}
+.settings-table th {white-space: normal}
+.settings-table .actions {margin: 0; gap: .45rem; align-items: center}
+.settings-table button {padding: .45rem .7rem; font-size: .9rem; min-height: 36px; overflow-wrap: normal}
+.settings-table .items {gap: .35rem .55rem}
+.settings-table .tag {white-space: nowrap}
+section > .row > .items {align-items: center}
+#hosts .actions {flex-wrap: nowrap}
+@container (min-width: 601px) {
+  #hosts td:nth-child(2), #hosts button {white-space: nowrap}
+  #hosts td:last-child:not([colspan]) {width: 1%; max-width: none}
+}
+@container (max-width: 780px) {
+  .settings-table :is(th, td) {padding-inline: .65rem}
+}
+@container (max-width: 600px) {
+  .settings-table thead {position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden}
+  .settings-table :is(table, tbody) {display: block}
+  .settings-table tr {display: grid; gap: .6rem; padding: 1rem; border-top: 1px solid var(--line)}
+  section .settings-table tr {padding-inline: 0}
+  .settings-table td {max-width: none; padding: 0; border: 0}
+  .settings-table td[data-label] {display: flex; justify-content: space-between; gap: 1rem}
+  .settings-table td[data-label]::before {content: attr(data-label); color: var(--muted)}
+  .settings-table td[data-label] .items {justify-content: end}
+  #hosts tr {grid-template-columns: 1fr auto}
+  #hosts td:is([colspan], :nth-child(n+3)) {grid-column: 1/-1}
+  #hosts .actions {display: flex}
+}
+dialog {
+  width: min(44rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); padding: var(--gap);
+  color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 13px;
+  box-shadow: 0 16px 60px #0003; overscroll-behavior: contain;
+}
+dialog::backdrop {background: #10131880}
+dialog > .row {flex-wrap: nowrap}
+dialog > .row button {flex: none}
+dialog h3 {margin-top: 1rem}
+dialog .repo {display: flex; justify-content: space-between; margin: 0}
+dialog .notification {position: sticky; inset: auto auto 0; margin-top: 1rem; max-width: 100%}
+dialog form > p {margin: 0}
+.copyable-code {display: flex; align-items: start; gap: .6rem; margin-bottom: 1.2rem}
+.copyable-code :is(code, pre) {flex: 1; min-width: 0; margin: 0; user-select: all}
+.copyable-code code {padding: .65rem .8rem}
+#verify .copyable-code {margin-top: 1rem}
+.copyable-code button {flex: none; padding-inline: .65rem}
+#github .copyable-code {align-items: center; gap: .4rem; margin: .25rem 0 0; font-size: .88rem}
+#github .copyable-code code {padding: .3rem .4rem}
+#install-command code {white-space: pre-wrap; max-height: min(36dvh, 20rem); overflow: auto}
 @media (min-width: 881px) and (max-height: 855px) {
   aside nav span {padding-top: .9rem; padding-bottom: .35rem}
   aside nav a {padding-block: clamp(4px, calc((100dvh - 572px) / 30), 8px)}

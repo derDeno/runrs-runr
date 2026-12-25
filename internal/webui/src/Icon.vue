@@ -16,9 +16,14 @@ defineProps<{ name: string }>()
       <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
     </template>
     <template v-if="name === 'jobs'"><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1" /></template>
-    <template v-if="name === 'play'">
+    <template v-if="name === 'play' || name === 'pause'">
       <circle cx="12" cy="12" r="9" />
-      <path d="m10 8 6 4-6 4z" />
+      <path v-if="name === 'play'" d="m10 8 6 4-6 4z" />
+      <path v-else d="M10 9v6m4-6v6" />
+    </template>
+    <template v-if="name === 'terminal'">
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <path d="m6 9 3 3-3 3m6 0h5" />
     </template>
     <template v-if="name === 'server'">
       <rect x="2" y="3" width="20" height="7" rx="2" />
@@ -57,6 +62,16 @@ defineProps<{ name: string }>()
     <template v-if="name === 'logout'"><path d="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5" /></template>
     <template v-if="name === 'menu'"><path d="M3 5h18M3 12h18M3 19h18" /></template>
     <template v-if="name === 'arrow'"><path d="M4 12h16m-6-6 6 6-6 6" /></template>
+    <template v-if="name === 'plus'"><path d="M12 5v14M5 12h14" /></template>
+    <template v-if="name === 'copy'">
+      <rect x="8" y="8" width="13" height="13" rx="2" />
+      <path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1" />
+    </template>
+    <template v-if="name === 'edit'"><path d="m15 5 4 4M4 20l5-1L21 7l-4-4L5 15z" /></template>
+    <template v-if="name === 'trash'">
+      <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+    </template>
+    <template v-if="name === 'download'"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" /></template>
     <template v-if="name === 'external-link'">
       <path d="M14 3h7v7m0-7L10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
     </template>

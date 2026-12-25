@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import ActionButton from './ActionButton.vue'
+import { computed, ref } from 'vue'
+import CopyableCode from './CopyableCode.vue'
+import EditButton from './EditButton.vue'
+import SettingsDialog from './SettingsDialog.vue'
 import Icon from './Icon.vue'
 import { t } from './store'
 import type { Config } from './api'
@@ -9,8 +12,24 @@ import HostSetup from './HostSetup.vue'
 
 defineEmits<{ refresh: [] }>()
 const { page } = defineProps<{ page: Config }>()
+const editing = ref('')
+const profile = computed(() => page.Profiles[editing.value])
 function mib(bytes: number) {
   return Math.floor(bytes / 1048576)
+}
+
+function testWorkflow(group: string) {
+  return `name: runrs-runr test
+on: workflow_dispatch
+permissions: {}
+jobs:
+  smoke:
+    runs-on:
+      group: ${JSON.stringify(group)}
+      labels: rr-general
+    timeout-minutes: 5
+    steps:
+      - run: uname -sm`
 }
 </script>
 <template>
@@ -27,38 +46,68 @@ function mib(bytes: number) {
         )
       }}
     </p>
-    <details v-for="(profile, name) in page.Profiles" :key="name">
-      <summary>{{ name }} ({{ profile.cpus }} CPU, {{ mib(profile.memory_bytes) }} MiB RAM)</summary>
-      <form method="post" action="/admin/configuration">
-        <input type="hidden" name="name" :value="name" />
-        <div class="grid">
-          <label>
-            {{ t('CPU cores') }}
-            <input name="cpus" type="number" min="1" max="256" :value="profile.cpus" required />
-          </label>
-          <label>
-            {{ t('RAM (MiB)') }}
-            <input name="ram_mib" type="number" min="128" :value="mib(profile.memory_bytes)" required />
-          </label>
-          <label>
-            {{ t('Minimum free disk (MiB)') }}
-            <input name="disk_mib" type="number" min="1" :value="mib(profile.min_free_bytes)" required />
-          </label>
-          <label>
-            {{ t('Concurrent jobs for this profile') }}
-            <input
-              name="profile_parallel"
-              type="number"
-              min="1"
-              max="64"
-              :value="profile.parallel"
-              required
-            />
-          </label>
-        </div>
-        <ActionButton name="action" value="profile">{{ t('Save budget') }}</ActionButton>
-      </form>
-    </details>
+    <div class="settings-table">
+      <table :aria-label="t('Resource budgets')">
+        <thead>
+          <tr>
+            <th>{{ t('Profile') }}</th>
+            <th>{{ t('CPU cores') }}</th>
+            <th>{{ t('RAM (MiB)') }}</th>
+            <th>{{ t('Minimum free disk (MiB)') }}</th>
+            <th>{{ t('Parallel slots') }}</th>
+            <th>{{ t('Actions') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(item, name) in page.Profiles" :key="name">
+            <td>
+              <strong>{{ name }}</strong>
+            </td>
+            <td :data-label="t('CPU cores')">{{ item.cpus }}</td>
+            <td :data-label="t('RAM (MiB)')">{{ mib(item.memory_bytes) }}</td>
+            <td :data-label="t('Minimum free disk (MiB)')">{{ mib(item.min_free_bytes) }}</td>
+            <td :data-label="t('Parallel slots')">{{ item.parallel }}</td>
+            <td>
+              <EditButton @click="editing = name" />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <SettingsDialog
+      v-if="editing"
+      :title="t('Resource budgets') + ' (' + editing + ')'"
+      action="profile"
+      :submit-label="t('Save budget')"
+      @close="editing = ''"
+    >
+      <input type="hidden" name="name" :value="editing" />
+      <div class="grid">
+        <label>
+          {{ t('CPU cores') }}
+          <input autofocus name="cpus" type="number" min="1" max="256" :value="profile.cpus" required />
+        </label>
+        <label>
+          {{ t('RAM (MiB)') }}
+          <input name="ram_mib" type="number" min="128" :value="mib(profile.memory_bytes)" required />
+        </label>
+        <label>
+          {{ t('Minimum free disk (MiB)') }}
+          <input name="disk_mib" type="number" min="1" :value="mib(profile.min_free_bytes)" required />
+        </label>
+        <label>
+          {{ t('Concurrent jobs for this profile') }}
+          <input
+            name="profile_parallel"
+            type="number"
+            min="1"
+            max="64"
+            :value="profile.parallel"
+            required
+          />
+        </label>
+      </div>
+    </SettingsDialog>
     <p>
       <RouterLink to="/admin/limits">{{ t('Manage host reserves and cache budgets') }}</RouterLink>
       .
@@ -88,18 +137,12 @@ function mib(bytes: number) {
     <template v-for="app in page.Apps" :key="app.Name">
       <details v-for="item in app.Installations" :key="item.id">
         <summary>{{ item.organization }} ({{ t('Test workflow') }})</summary>
-        <pre>
-name: runrs-runr test
-on: workflow_dispatch
-permissions: {}
-jobs:
-  smoke:
-    runs-on:
-      group: {{ JSON.stringify(page.Groups?.[item.id] ?? '') }}
-      labels: rr-general
-    timeout-minutes: 5
-    steps:
-      - run: uname -sm</pre>
+        <CopyableCode
+          preformatted
+          :value="testWorkflow(page.Groups?.[item.id] ?? '')"
+          label="Copy workflow"
+          copied="Workflow copied."
+        />
       </details>
     </template>
     <p>

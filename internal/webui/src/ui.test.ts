@@ -8,6 +8,16 @@ import App from './App.vue'
 import { routes } from './routes'
 import { useUI } from './store'
 
+// jsdom exposes HTMLDialogElement but doesn't implement modal dialogs.
+Object.assign(HTMLDialogElement.prototype, {
+  showModal(this: HTMLDialogElement) {
+    this.open = true
+  },
+  close(this: HTMLDialogElement) {
+    this.open = false
+  },
+})
+
 let app: VueApp
 let root: HTMLElement
 const link = { Title: 'Network', URL: '/admin/configuration', Icon: 'globe' }
@@ -16,6 +26,14 @@ const base = { CSRF: 'token', Managed: true, Links: [link], Parents: [settings] 
 const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
+
+function clickEditButton(label = 'Edit') {
+  const button = get(`tbody button[aria-label="${label}"]`)
+  expect(button.title).toBe(label)
+  expect(button.textContent?.trim()).toBe('')
+  expect(button.querySelector('svg.icon path')).toBeTruthy()
+  button.click()
+}
 
 function expectExternalTarget(selector: string) {
   const element = get(selector)
@@ -95,6 +113,10 @@ it('uses localized breadcrumbs, one active menu item and a final network save ac
 it('keeps only compatible profiles when switching host platforms', async () => {
   await open('/admin/configuration?section=hosts', { ...base, Title: 'Host setup', Hosts: {}, Host: {} })
   expectExternalTarget('a[href$="/releases"]')
+  expect(get('#hosts tbody').textContent).toContain('No hosts configured.')
+  expect(get('dialog')).toBeNull()
+  get('#hosts button[aria-haspopup=dialog]').click()
+  await nextTick()
   const form = get('#edit form') as HTMLFormElement
   expect(new FormData(form).getAll('profiles')).toEqual(['general'])
   const platform = get('[name=platform]') as HTMLSelectElement
@@ -105,7 +127,62 @@ it('keeps only compatible profiles when switching host platforms', async () => {
   expect(get('[name=docker]').hasAttribute('disabled')).toBe(true)
 })
 
-it('requests the install command for the selected host and clears it on navigation', async () => {
+it('edits the selected host, resets on cancel and keeps failed submissions in the dialog', async () => {
+  const { fetch } = await open('/admin/configuration?section=hosts', {
+    ...base,
+    Title: 'Host setup',
+    Hosts: { lab: { Platform: 'linux-arm64', Profiles: ['linux'] } },
+    Revision: 8,
+  })
+  expect(get('#hosts tbody tr').textContent).toContain('lab')
+  clickEditButton('Edit host')
+  await nextTick()
+  expect(get('dialog[open] [name=name]').hasAttribute('readonly')).toBe(true)
+  expect(Object.fromEntries(new FormData(get('dialog form') as HTMLFormElement))).toMatchObject({
+    name: 'lab',
+    platform: 'linux-arm64',
+    profiles: 'linux',
+  })
+  get('dialog button.secondary').click()
+  await nextTick()
+  expect(get('dialog')).toBeNull()
+  get('#hosts .row button').click()
+  await nextTick()
+  const name = get('dialog [name=name]') as HTMLInputElement
+  expect(name.value).toBe('')
+  name.value = 'lab'
+  name.dispatchEvent(new Event('input'))
+  expect(name.validity.customError).toBe(true)
+  name.value = 'new-host'
+  name.dispatchEvent(new Event('input'))
+  fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
+  get('button[value=host]').click()
+  await vi.waitFor(() => expect(get('dialog [role=alert]')?.textContent).toBe('Rejected'))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    name: 'new-host',
+    platform: 'linux-amd64',
+    profiles: 'general',
+    action: 'host',
+    revision: '8',
+    csrf: 'token',
+  })
+  expect(name.value).toBe('new-host')
+  fetch.mockResolvedValueOnce(json({ Redirect: '/admin/configuration?section=hosts&notice=saved' }))
+  fetch.mockResolvedValueOnce(
+    json({
+      ...base,
+      Title: 'Host setup',
+      Hosts: { 'new-host': { Platform: 'linux-amd64' } },
+      Notice: 'Settings saved',
+    }),
+  )
+  get('button[value=host]').click()
+  await vi.waitFor(() => expect(get('#hosts tbody')?.textContent).toContain('new-host'))
+  expect(get('dialog')).toBeNull()
+  expect(get('[role=status]').textContent).toBe('Settings saved')
+})
+
+it('shows and copies the selected host’s full install command in a dialog and clears it on close or navigation', async () => {
   const { fetch, router } = await open('/admin/configuration?section=hosts', {
     ...base,
     Title: 'Host setup',
@@ -117,25 +194,45 @@ it('requests the install command for the selected host and clears it on navigati
   await nextTick()
   const command = 'echo "start"\ncurl https://controller/install.sh'
   fetch.mockResolvedValueOnce(json({ InstallCommand: command, HostName: 'mac', Release: 'v1.2.3' }))
-  const button = root.querySelectorAll<HTMLButtonElement>('button[value=installer]')[1]
-  expect(button.textContent).toBe('Installationsbefehl erzeugen')
+  const [linux, button] = root.querySelectorAll<HTMLButtonElement>('button[value=installer]')
+  expect(button.textContent?.trim()).toBe('')
+  expect(button.querySelector('svg.icon path')).toBeTruthy()
+  expect(button.title).toBe('Installationsbefehl erzeugen')
+  expect(button.getAttribute('aria-label')).toBe(button.title)
   button.click()
-  await vi.waitFor(() => expect(get('#install-mac')).toBeTruthy())
+  await vi.waitFor(() => expect(get('dialog[open] code')?.textContent).toBe(command))
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
     name: 'mac',
     action: 'installer',
     csrf: 'token',
     revision: '7',
   })
-  expect(get('#install-linux')).toBeNull()
-  expect((get('#install-mac') as HTMLTextAreaElement).value).toBe(command)
-  expect(get('#hosts').textContent).toContain('Einmalbefehl (v1.2.3)')
+  expect(get('table').textContent).not.toContain(command)
+  expect(get('dialog h2').textContent).toBe('Installationsbefehl (mac)')
+  expect(get('dialog').textContent).toContain('Einmalbefehl (v1.2.3)')
+  expect(get('dialog').textContent).toContain('Xcode')
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  get('dialog button[aria-label="Befehl kopieren"]').click()
+  await vi.waitFor(() => expect(get('dialog [role=status]')?.textContent).toBe('Befehl kopiert.'))
+  expect(writeText).toHaveBeenCalledWith(command)
+  get('dialog button.plain').click()
+  await nextTick()
+  expect(get('dialog')).toBeNull()
+  expect(useUI().installer).toBeUndefined()
+
+  fetch.mockResolvedValueOnce(
+    json({ InstallCommand: 'linux-command', HostName: 'linux', Release: 'v1.2.3' }),
+  )
+  linux.click()
+  await vi.waitFor(() => expect(get('dialog[open] code')?.textContent).toBe('linux-command'))
+  expect(get('dialog').textContent).not.toContain('Xcode')
   fetch.mockResolvedValueOnce(json({ ...base, Title: 'Network' }))
   await router.push('/admin/configuration')
-  await vi.waitFor(() => expect(useUI().installers).toEqual({}))
+  await vi.waitFor(() => expect(useUI().installer).toBeUndefined())
 })
 
-it('displays job names as text, preserves filters on live updates and closes the stream on navigation', async () => {
+function mockLiveUpdates() {
   const close = vi.fn()
   let source: { onmessage: (e: { data: string }) => void }
   vi.stubGlobal(
@@ -149,13 +246,209 @@ it('displays job names as text, preserves filters on live updates and closes the
       }
     },
   )
+  return { close, update: (page: object) => source.onmessage({ data: JSON.stringify(page) }) }
+}
+
+it('creates an invitation in a dialog and keeps the code available across live updates until closed', async () => {
+  const { update } = mockLiveUpdates()
+  const page = { ...base, Title: 'Hosts', HasHosts: true, Hosts: null }
+  const { fetch } = await open('/admin/hosts', page)
+  expect(get('tbody').textContent).toContain('No hosts registered.')
+  expect(get('dialog')).toBeNull()
+  get('.row button').click()
+  await nextTick()
+  const input = get('dialog[open] [name=target]') as HTMLInputElement
+  input.value = 'worker-01'
+  update(page)
+  await nextTick()
+  expect(get('dialog [name=target]')).toBe(input)
+  fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
+  get('button[value=invite]').click()
+  await vi.waitFor(() => expect(get('dialog [role=alert]')?.textContent).toBe('Rejected'))
+  expect(input.value).toBe('worker-01')
+  expect(fetch.mock.calls[1][0]).toBe('/api/admin')
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({
+    action: 'invite',
+    target: 'worker-01',
+    csrf: 'token',
+  })
+  fetch.mockResolvedValueOnce(
+    json({ Notice: 'Enrollment code created', Invitation: 'test-code', Command: 'run-agent' }),
+  )
+  get('button[value=invite]').click()
+  await vi.waitFor(() => expect(get('dialog code')?.textContent).toBe('test-code'))
+  update({ ...page, Hosts: [{ name: 'worker-01', enrollment: 'invited' }] })
+  await nextTick()
+  expect(get('tbody').textContent).toContain('worker-01')
+  expect(get('dialog h2').textContent).toContain('worker-01')
+  expect(get('dialog code').textContent).toBe('test-code')
+  expect(get('dialog').textContent).toContain('run-agent')
+  expect(get('button[value=invite]')).toBeNull()
+  get('dialog').dispatchEvent(new Event('cancel', { cancelable: true }))
+  await nextTick()
+  expect(get('dialog')).toBeNull()
+  expect(useUI().invitation).toBeUndefined()
+})
+
+it('copies each invitation value separately and selects it when clipboard access fails', async () => {
+  mockLiveUpdates()
+  await open('/admin/hosts', { ...base, Title: 'Hosts', HasHosts: true })
+  const ui = useUI()
+  ui.preference('lang', 'de')
+  ui.invitation = { host: 'worker-01', Invitation: 'test-code', Command: 'run-agent -data=/state' }
+  await nextTick()
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const copyCode = get('dialog button[aria-label="Registrierungscode kopieren"]')
+  const copyCommand = get('dialog button[aria-label="Befehl kopieren"]')
+  for (const button of [copyCode, copyCommand]) {
+    expect(button.querySelector('svg.icon')).toBeTruthy()
+    expect(button.textContent?.trim()).toBe('')
+    expect(button.title).toBe(button.getAttribute('aria-label'))
+  }
+  copyCode.click()
+  await vi.waitFor(() =>
+    expect(get('dialog [role=status]')?.textContent).toBe('Registrierungscode kopiert.'),
+  )
+  copyCommand.click()
+  await vi.waitFor(() => expect(get('dialog [role=status]')?.textContent).toBe('Befehl kopiert.'))
+  expect(writeText.mock.calls).toEqual([['test-code'], ['run-agent -data=/state']])
+
+  writeText.mockRejectedValueOnce(new Error('Denied'))
+  copyCode.click()
+  await vi.waitFor(() =>
+    expect(get('dialog [role=alert]')?.textContent).toBe('Kopiere den markierten Text manuell.'),
+  )
+  expect(window.getSelection()?.toString()).toBe('test-code')
+})
+
+it('hides invitation controls when host enrollment is disabled', async () => {
+  mockLiveUpdates()
+  await open('/admin/hosts', { ...base, Title: 'Hosts', HasHosts: false, Managed: false })
+  expect(get('main').textContent).toContain('The host listener is disabled.')
+  expect(get('main button')).toBeNull()
+})
+
+it('asks for confirmation before revoking host access via the trash icon', async () => {
+  mockLiveUpdates()
+  const { fetch } = await open('/admin/hosts', {
+    ...base,
+    Title: 'Hosts',
+    HasHosts: true,
+    Hosts: [
+      { name: 'alpha', enrollment: 'revoked', Draining: true },
+      { name: 'beta', enrollment: 'invited' },
+    ],
+  })
+  expect(root.querySelectorAll('button[value=revoke]')).toHaveLength(1)
+  const revoke = get('tbody tr:last-child button[value=revoke]')
+  expect(revoke.textContent?.trim()).toBe('')
+  expect(revoke.querySelector('svg.icon path')).toBeTruthy()
+  expect(revoke.title).toBe('Revoke host access')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(revoke.title).toBe('Host-Zugriff entziehen')
+  expect(revoke.getAttribute('aria-label')).toBe(revoke.title)
+  const confirm = vi.fn().mockReturnValue(false)
+  vi.stubGlobal('confirm', confirm)
+  revoke.click()
+  expect(confirm).toHaveBeenCalledWith('Zugriff für diesen Host entziehen?')
+  expect(fetch).toHaveBeenCalledTimes(1)
+  confirm.mockReturnValue(true)
+  fetch.mockResolvedValueOnce(json({ Notice: 'Settings saved' }))
+  revoke.click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({ action: 'revoke', target: 'beta' })
+})
+
+it.each([
+  { draining: false, action: 'drain', label: 'Keine neuen Jobs annehmen' },
+  { draining: true, action: 'accept jobs', label: 'Neue Jobs annehmen' },
+])('submits $action from the icon button for the selected host', async ({ draining, action, label }) => {
+  mockLiveUpdates()
+  const { fetch } = await open('/admin/hosts', {
+    ...base,
+    Title: 'Hosts',
+    HasHosts: true,
+    Hosts: [{ name: 'alpha', enrollment: 'enrolled', Draining: draining }],
+  })
+  useUI().preference('lang', 'de')
+  await nextTick()
+  const button = get(`tbody button[value="${action}"]`)
+  expect(button.title).toBe(label)
+  expect(button.getAttribute('aria-label')).toBe(label)
+  expect(button.textContent?.trim()).toBe('')
+  expect(button.querySelector('svg.icon path')).toBeTruthy()
+  fetch.mockResolvedValueOnce(json({ Notice: 'Settings saved' }))
+  button.click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({ action, target: 'alpha' })
+})
+
+it('keeps the correct live host report and submits approval for the selected host', async () => {
+  const { update } = mockLiveUpdates()
+  const host = {
+    name: 'alpha',
+    enrollment: 'enrolled',
+    last_seen: '2026-03-01T10:00:00Z',
+    report: { resources: { os: 'linux', arch: 'amd64', cpus: 2 } },
+  }
+  const pending = { name: 'beta', enrollment: 'pending approval', key_sha256: 'abc' }
+  const page = { ...base, Title: 'Hosts', HasHosts: true, Hosts: [host, pending] }
+  const { fetch } = await open('/admin/hosts', page)
+  expect(get('tbody tr:first-child button[value=drain]')).toBeTruthy()
+  expect(get('tbody tr:first-child button[value=revoke]')).toBeNull()
+  const details = get('tbody button[aria-label="Details"]')
+  expect(details.title).toBe('Details')
+  expect(details.textContent?.trim()).toBe('')
+  expect(details.querySelector('svg.icon circle')).toBeTruthy()
+  details.click()
+  await nextTick()
+  expect(get('dialog h2').textContent).toBe('Details (alpha)')
+  expect(get('dialog').textContent).toContain('2 CPUs')
+  update({ ...page, Hosts: [pending, { ...host, Draining: true, report: { resources: { cpus: 4 } } }] })
+  await nextTick()
+  expect(get('dialog').textContent).toContain('4 CPUs')
+  expect(get('tbody tr:last-child button[value=revoke]').dataset.confirm).toBeTruthy()
+  get('dialog button.plain').click()
+  await nextTick()
+  const approve = get('tbody tr:first-child button[aria-label="Approve host"]')
+  expect(approve.title).toBe('Approve host')
+  expect(approve.textContent?.trim()).toBe('')
+  expect(approve.querySelector('svg.icon path')).toBeTruthy()
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(approve.title).toBe('Host freigeben')
+  expect(approve.getAttribute('aria-label')).toBe(approve.title)
+  approve.click()
+  await nextTick()
+  expect(get('dialog button[value=approve]').textContent).toBe('Host freigeben')
+  expect(get('dialog code').textContent).toBe('abc')
+  const input = get('dialog [name=fingerprint]') as HTMLInputElement
+  expect(input.value).toBe('')
+  input.value = 'abc'
+  update(page)
+  await nextTick()
+  fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
+  get('button[value=approve]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({
+    action: 'approve',
+    target: 'beta',
+    fingerprint: 'abc',
+    csrf: 'token',
+  })
+})
+
+it('displays job names as text, preserves filters on live updates and closes the stream on navigation', async () => {
+  const { close, update } = mockLiveUpdates()
   const page = { ...base, Title: 'Job queue', Status: 'Queued', Jobs: null }
   const { router, fetch } = await open('/jobs?status=Queued', page)
   const input = get('input[name=organization]') as HTMLInputElement
   input.value = 'sample'
   input.dispatchEvent(new Event('input'))
   const job = { Name: 'Build <demo>', URL: 'https://github.com/', State: 'Queued', Waiting: {} }
-  source!.onmessage({ data: JSON.stringify({ ...page, Jobs: [job] }) })
+  update({ ...page, Jobs: [job] })
   await nextTick()
   expect(input.value).toBe('sample')
   expect(get('tbody a').textContent).toBe('Build <demo>')
@@ -180,9 +473,174 @@ it('shows the logo download and guide in a separate card below the GitHub App se
   expectExternalTarget('#github + section a[href^="https://docs.github.com/"]')
   useUI().preference('lang', 'de')
   await nextTick()
-  expect(card.querySelector('a[target="_blank"]')?.getAttribute('title')).toBe('Öffnet sich in einem neuen Tab')
+  expect(card.querySelector('a[target="_blank"]')?.getAttribute('title')).toBe(
+    'Öffnet sich in einem neuen Tab',
+  )
   expect(card.querySelector('h2')?.textContent).toBe('Logo für deine GitHub App')
   expect(card.querySelector('p')?.textContent).toContain('PNG-Datei hochlädst')
+})
+
+it('copies the webhook URL of each GitHub App and skips apps without a URL', async () => {
+  const apps = [
+    { Name: 'alpha', HookURL: 'https://ci.example.org/webhooks/github/alpha' },
+    { Name: 'beta', HookURL: 'https://ci.example.org/webhooks/github/beta' },
+    { Name: 'offline', HookURL: '' },
+  ]
+  await open('/admin/configuration?section=github', { ...base, Title: 'GitHub Apps', Apps: apps })
+  useUI().preference('lang', 'de')
+  await nextTick()
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const buttons = root.querySelectorAll<HTMLButtonElement>(
+    '#github button[aria-label="Webhook-URL kopieren"]',
+  )
+  expect(buttons).toHaveLength(2)
+  expect(get('#github tbody tr:last-child .copyable-code')).toBeNull()
+  buttons[1].click()
+  await vi.waitFor(() => expect(get('[role=status]')?.textContent).toBe('Webhook-URL kopiert.'))
+  buttons[0].click()
+  expect(writeText.mock.calls).toEqual([[apps[1].HookURL], [apps[0].HookURL]])
+})
+
+it('asks for confirmation before removing a GitHub App via its trash icon', async () => {
+  const { fetch } = await open('/admin/configuration?section=github', {
+    ...base,
+    Title: 'GitHub Apps',
+    Apps: [{ Name: 'ci', Slug: 'ci' }],
+  })
+  const remove = get('button[value="remove-app"]')
+  expect(remove.textContent?.trim()).toBe('')
+  expect(remove.querySelector('svg.icon path')).toBeTruthy()
+  expect(remove.title).toBe('Remove from controller')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(remove.title).toBe('Aus Controller entfernen')
+  expect(remove.getAttribute('aria-label')).toBe(remove.title)
+  const confirm = vi.fn().mockReturnValue(false)
+  vi.stubGlobal('confirm', confirm)
+  remove.click()
+  expect(confirm).toHaveBeenCalledWith(
+    'Diese GitHub App und ihre Installationen aus dem Controller entfernen?',
+  )
+  expect(fetch).toHaveBeenCalledTimes(1)
+  confirm.mockReturnValue(true)
+  fetch.mockResolvedValueOnce(json({ Notice: 'GitHub App removed from the controller' }))
+  remove.click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({ action: 'remove-app', app: 'ci' })
+})
+
+it('opens separate GitHub App dialogs and discards credentials on cancel', async () => {
+  await open('/admin/configuration?section=github', { ...base, Title: 'GitHub Apps' })
+  const [importApp, createApp] = root.querySelectorAll<HTMLButtonElement>('#github .row button')
+  expect(get('#github form')).toBeNull()
+  importApp.click()
+  await nextTick()
+  const secret = get('dialog[open] textarea[name=private_key]') as HTMLTextAreaElement
+  secret.value = 'private'
+  get('dialog').dispatchEvent(new Event('cancel', { cancelable: true }))
+  await nextTick()
+  expect(get('dialog')).toBeNull()
+  createApp.click()
+  await nextTick()
+  expect(get('dialog button[value=manifest]')).toBeTruthy()
+  expect(get('textarea[name=private_key]')).toBeNull()
+})
+
+it('copies the displayed test workflow with the selected organization’s runner group and YAML indentation', async () => {
+  await open('/admin/configuration?section=verify', {
+    ...base,
+    Title: 'Test workflow',
+    Apps: [
+      {
+        Name: 'ci',
+        Installations: [
+          { id: 1, organization: 'alpha' },
+          { id: 2, organization: 'beta' },
+        ],
+      },
+    ],
+    Groups: { 1: 'alpha-runners', 2: 'beta-runners' },
+  })
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const [alpha, beta] = root.querySelectorAll<HTMLDetailsElement>('#verify details')
+  expect(alpha.querySelector('pre')?.textContent).toContain('group: "alpha-runners"')
+  beta.open = true
+  const yaml = beta.querySelector('pre')!.textContent
+  expect(yaml).toContain('    runs-on:\n      group: "beta-runners"\n      labels: rr-general')
+  expect(yaml).toContain('    steps:\n      - run: uname -sm')
+  beta.querySelector<HTMLButtonElement>('button[aria-label="Copy workflow"]')!.click()
+  await vi.waitFor(() => expect(get('[role=status]')?.textContent).toBe('Workflow copied.'))
+  expect(writeText).toHaveBeenCalledWith(yaml)
+  expect(beta.open).toBe(true)
+})
+
+it('edits runner budgets in MiB from the profile table', async () => {
+  await open('/admin/configuration?section=profiles', {
+    ...base,
+    Title: 'Runner profiles',
+    Profiles: { general: { cpus: 2, memory_bytes: 1073741824, min_free_bytes: 2097152, parallel: 3 } },
+  })
+  expect(get('tbody').textContent).toContain('1024')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  clickEditButton('Bearbeiten')
+  await nextTick()
+  expect(Object.fromEntries(new FormData(get('dialog form') as HTMLFormElement))).toEqual({
+    name: 'general',
+    cpus: '2',
+    ram_mib: '1024',
+    disk_mib: '2',
+    profile_parallel: '3',
+  })
+})
+
+it('preserves inherited limits and the selected host profile', async () => {
+  await open('/admin/limits', {
+    ...base,
+    Title: 'Resource limits',
+    Pilot: true,
+    Limits: [{ Scope: 'host-profile', Name: 'lab', Profile: 'linux', Limits: { reserve_cpu: 2 } }],
+  })
+  expect(get('tbody').textContent).toContain('Inherited')
+  clickEditButton()
+  await nextTick()
+  get('dialog [name=remove]').click()
+  const form = get('dialog form') as HTMLFormElement
+  expect(form.getAttribute('action')).toBe('/admin')
+  expect(Object.fromEntries(new FormData(form))).toMatchObject({
+    target: 'lab',
+    scope: 'host-profile',
+    profile: 'linux',
+    cpu: '2',
+    parallel: '',
+    remove: 'true',
+  })
+})
+
+it('posts repository changes for the selected installation from the access dialog', async () => {
+  const { fetch } = await open('/admin/github', {
+    ...base,
+    Title: 'GitHub access',
+    Pilot: false,
+    Connections: [
+      { id: 8, organization: 'acme', State: 'active', Repos: [{ id: 7, name: 'one', Selected: true }] },
+    ],
+  })
+  clickEditButton()
+  await nextTick()
+  expect(get('dialog button[value=pilot]')).toBeNull()
+  fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
+  get('dialog button[value=repository]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    target: '8',
+    repo: '7',
+    value: 'false',
+    action: 'repository',
+    csrf: 'token',
+  })
 })
 
 it('opens GitHub registration in a new tab and keeps internal navigation in place', async () => {

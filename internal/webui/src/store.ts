@@ -19,9 +19,10 @@ export const useUI = defineStore('ui', () => {
   const theme = ref(color === 'light' || color === 'dark' ? color : 'auto')
   const page = shallowRef<Page>()
   const busy = ref(false)
+  const dialog = shallowRef<HTMLDialogElement>()
   const notice = ref<{ message: string; error: boolean }>()
-  const invitation = ref<{ Invitation: string; Command: string }>()
-  const installers = ref<Record<string, { InstallCommand: string; Release: string }>>({})
+  const invitation = ref<{ host: string; Invitation: string; Command: string }>()
+  const installer = ref<{ HostName: string; InstallCommand: string; Release: string }>()
   function notify(message: string, error = false) {
     notice.value = { message, error }
   }
@@ -46,7 +47,7 @@ export const useUI = defineStore('ui', () => {
     else theme.value = value
     notify('Settings saved')
   }
-  return { lang, theme, preference, translate, page, busy, notice, notify, invitation, installers }
+  return { lang, theme, preference, translate, page, busy, dialog, notice, notify, invitation, installer }
 })
 export function t(key: string) {
   return useUI().translate(key)

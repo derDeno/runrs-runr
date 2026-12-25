@@ -39,7 +39,9 @@ watch(version, () => (menu.value = false))
 watch(menu, (v) => document.documentElement.classList.toggle('menu-open', v))
 </script>
 <template>
-  <Toast />
+  <Teleport :to="ui.dialog ?? 'body'" :disabled="!ui.dialog">
+    <Toast />
+  </Teleport>
   <div @submit="submit" @keydown.esc="menu = false" :aria-busy="ui.busy">
     <main v-if="failed" class="content" role="alert">
       <p>{{ t(failed) }}</p>

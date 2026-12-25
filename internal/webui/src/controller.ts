@@ -60,7 +60,7 @@ export function useController() {
     failed.value = ''
     ui.page = undefined
     ui.invitation = undefined
-    ui.installers = {}
+    ui.installer = undefined
     ui.busy = false
     version.value++
     try {
@@ -154,10 +154,9 @@ export function useController() {
         return
       }
       if (data.Notice) ui.notify(data.Notice, !res.ok || data.NoticeError)
-      if (data.InstallCommand) ui.installers[data.HostName] = data
+      if (data.InstallCommand) ui.installer = data
       if (data.Invitation) {
-        ui.invitation = data
-        form.reset()
+        ui.invitation = { host: body.get('target')!, Invitation: data.Invitation, Command: data.Command }
       }
       if (data.Manifest || data.Expired) ui.page = data
     } catch {

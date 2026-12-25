@@ -98,7 +98,7 @@ interface Repo {
   id: number
   name: string
 }
-interface Connection {
+export interface Connection {
   id: number
   organization: string
   App: string
@@ -106,7 +106,7 @@ interface Connection {
   Pilot: boolean
   Repos: (Repo & { Selected: boolean })[]
 }
-interface Limit {
+export interface Limit {
   Scope: string
   Name: string
   Profile: string

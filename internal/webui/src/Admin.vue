@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import ActionButton from './ActionButton.vue'
+import EditButton from './EditButton.vue'
 import { t } from './store'
-import { build, type Admin } from './api'
+import { shallowRef } from 'vue'
+import SettingsDialog from './SettingsDialog.vue'
+import { build, type Admin, type Limit } from './api'
 import Preferences from './Preferences.vue'
 import Icon from './Icon.vue'
 import Connections from './Connections.vue'
 
 defineProps<{ page: Admin }>()
+const editing = shallowRef<Limit>()
+function limitTarget(item: Limit) {
+  return item.Name + (item.Profile ? ' (' + item.Profile + ')' : '')
+}
 const fields = [
   ['parallel', 'parallel', 'Parallel slots'],
   ['cpu', 'reserve_cpu', 'CPU reserve'],
@@ -107,31 +114,75 @@ const fields = [
         )
       }}
     </p>
-    <article v-for="item in page.Limits" :key="item.Scope + ':' + item.Name + ':' + item.Profile">
-      <details>
-        <summary>
-          {{ t(item.Scope) }} {{ item.Name }}{{ item.Profile ? ' (' + item.Profile + ')' : '' }}
-        </summary>
-        <form class="fields" method="post" action="/admin">
-          <input type="hidden" name="target" :value="item.Name" />
-          <input type="hidden" name="scope" :value="item.Scope" />
-          <input type="hidden" name="profile" :value="item.Profile" />
-          <label v-for="[name, key, title] in fields" :key="key">
-            {{ t(title) }}
-            <input
-              type="number"
-              min="0"
-              :name="name"
-              :value="item.Limits[key] ?? (key === 'parallel' ? '' : 0)"
-            />
-          </label>
-          <label v-if="item.Scope === 'host-profile'">
-            {{ t('Clear host override') }}
-            <input type="checkbox" name="remove" value="true" />
-          </label>
-          <ActionButton name="action" value="limits">{{ t('Save policy') }}</ActionButton>
-        </form>
-      </details>
-    </article>
+    <div class="table settings-table">
+      <table :aria-label="t('Resource limits')">
+        <thead>
+          <tr>
+            <th>{{ t('Scope') }}</th>
+            <th>{{ t('Target') }}</th>
+            <th>{{ t('Parallel slots') }}</th>
+            <th>{{ t('Reserves') }}</th>
+            <th>{{ t('Cache') }}</th>
+            <th>{{ t('Actions') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in page.Limits" :key="item.Scope + ':' + item.Name + ':' + item.Profile">
+            <td>{{ t(item.Scope) }}</td>
+            <td>
+              <strong>{{ limitTarget(item) }}</strong>
+            </td>
+            <td :data-label="t('Parallel slots')">{{ item.Limits.parallel ?? t('Inherited') }}</td>
+            <td :data-label="t('Reserves')">
+              <div class="items">
+                <span>{{ item.Limits.reserve_cpu ?? 0 }} CPU</span>
+                <span>{{ item.Limits.reserve_ram ?? 0 }} B RAM</span>
+                <span>{{ item.Limits.reserve_disk ?? 0 }} B {{ t('Disk') }}</span>
+              </div>
+            </td>
+            <td :data-label="t('Cache')">
+              <div class="items">
+                <span>{{ item.Limits.cache_bytes ?? 0 }} B</span>
+                <span>{{ item.Limits.cache_hours ?? 0 }} h</span>
+              </div>
+            </td>
+            <td>
+              <EditButton @click="editing = item" />
+            </td>
+          </tr>
+          <tr v-if="!page.Limits?.length">
+            <td colspan="6">{{ t('No resource limits available.') }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <SettingsDialog
+      v-if="editing"
+      :title="t(editing.Scope) + ' ' + limitTarget(editing)"
+      action="limits"
+      endpoint="/admin"
+      :submit-label="t('Save policy')"
+      @close="editing = undefined"
+    >
+      <input type="hidden" name="target" :value="editing.Name" />
+      <input type="hidden" name="scope" :value="editing.Scope" />
+      <input type="hidden" name="profile" :value="editing.Profile" />
+      <div class="grid">
+        <label v-for="[name, key, title] in fields" :key="key">
+          {{ t(title) }}
+          <input
+            type="number"
+            min="0"
+            :autofocus="name === 'parallel'"
+            :name="name"
+            :value="editing.Limits[key] ?? (key === 'parallel' ? '' : 0)"
+          />
+        </label>
+      </div>
+      <label v-if="editing.Scope === 'host-profile'">
+        {{ t('Clear host override') }}
+        <input type="checkbox" name="remove" value="true" />
+      </label>
+    </SettingsDialog>
   </template>
 </template>
