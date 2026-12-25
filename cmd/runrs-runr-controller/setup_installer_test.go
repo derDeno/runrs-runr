@@ -89,6 +89,59 @@ func TestMacInstaller(t *testing.T) {
 	}
 }
 
+func TestMacInstallerChecksXcode(t *testing.T) {
+	for _, tc := range []struct {
+		attrs string
+		ok    bool
+	}{
+		{"501 20 755", false}, // user-owned Xcode
+		{"0 20 775", false},
+		{"0 80 777", false},
+		{"0 80 775", true}, // /Applications
+		{"0 0 755", true},
+	} {
+		script := `set -eu
+developer="$1"
+owner="$2"
+stat() {
+  case "$3" in
+    "$developer") echo '0 0 755' ;;
+    *) echo "$owner" ;;
+  esac
+}
+` + macCheckXcode
+		out, err := exec.Command("sh", "-c", script, "check", t.TempDir(), tc.attrs).CombinedOutput()
+		if (err == nil) != tc.ok || (!tc.ok && !strings.Contains(string(out), "must belong to root")) {
+			t.Errorf("Xcode ancestor %s: %v, %s", tc.attrs, err, out)
+		}
+	}
+}
+
+func TestMacInstallerWaitsForAgent(t *testing.T) {
+	const ready = `{"msg":"host key ready for approval","key_sha256":"new-key"}`
+	for _, tc := range []struct {
+		message, want string
+		ok            bool
+	}{
+		{ready, "new-key", true},
+		{`{"msg":"host agent failed","error":"macOS path must be controlled by root"}`, "controlled by root", false},
+		{"", "Enrollment not confirmed", false},
+	} {
+		script := `set -eu
+state="$1"
+message="$2"
+echo '{"msg":"host key ready for approval","key_sha256":"old-key"}' > "$state/launchd.out.log"
+sleep() { :; }
+launchctl() { echo "$message" >> "$state/launchd.out.log"; }
+` + macStartAgent
+		out, err := exec.Command("sh", "-c", script, "start", t.TempDir(), tc.message).CombinedOutput()
+		if (err == nil) != tc.ok || !strings.Contains(string(out), tc.want) ||
+			strings.Contains(string(out), "old-key") || strings.Contains(string(out), "check mark") != tc.ok {
+			t.Errorf("agent message %q: %v, %s", tc.message, err, out)
+		}
+	}
+}
+
 func TestOneTimeInstaller(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl unavailable")

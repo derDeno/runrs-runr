@@ -99,6 +99,7 @@ func (r *Registry) Revoke(ctx context.Context, name string) error {
 type HostRecord struct {
 	Name        string    `json:"name"`
 	Enrollment  string    `json:"enrollment"`
+	Expires     string    `json:"enrollment_expires,omitempty"`
 	Fingerprint string    `json:"key_sha256,omitempty"`
 	LastSeen    string    `json:"last_seen,omitempty"`
 	Poll        *Poll     `json:"report,omitempty"`
@@ -136,6 +137,9 @@ func (r *Registry) List(ctx context.Context) ([]HostRecord, error) {
 			item.Enrollment = "pending approval"
 		default:
 			item.Enrollment = "invited"
+		}
+		if item.Enrollment == "invited" || item.Enrollment == "pending approval" {
+			item.Expires = time.Unix(deadline, 0).UTC().Format(time.RFC3339)
 		}
 		if len(key) > 0 {
 			item.Fingerprint = keyFingerprint(key)

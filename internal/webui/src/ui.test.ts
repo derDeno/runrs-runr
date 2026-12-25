@@ -209,8 +209,10 @@ it('shows and copies the selected host’s full install command in a dialog and 
   })
   expect(get('table').textContent).not.toContain(command)
   expect(get('dialog h2').textContent).toBe('Installationsbefehl (mac)')
+  expect(get('dialog a').getAttribute('href')).toBe('/admin/hosts')
   expect(get('dialog').textContent).toContain('Einmalbefehl (v1.2.3)')
   expect(get('dialog').textContent).toContain('Xcode')
+  expect(get('dialog').textContent).toContain('root')
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   get('dialog button[aria-label="Befehl kopieren"]').click()
@@ -288,6 +290,54 @@ it('creates an invitation in a dialog and keeps the code available across live u
   await nextTick()
   expect(get('dialog')).toBeNull()
   expect(useUI().invitation).toBeUndefined()
+})
+
+it('reinvites an expired host and offers approval only after a fresh agent request', async () => {
+  const { update } = mockLiveUpdates()
+  const page = { ...base, Title: 'Hosts', HasHosts: true }
+  const expired = { name: 'lab', enrollment: 'expired', key_sha256: 'old-key' }
+  const { fetch } = await open('/admin/hosts', { ...page, Hosts: [expired] })
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('tbody button[aria-label="Host freigeben"]')).toBeNull()
+  const renew = get('tbody button[aria-haspopup=dialog]')
+  expect(renew.textContent).toBe('Erneut einladen')
+  renew.click()
+  await nextTick()
+  const target = get('dialog [name=target]') as HTMLInputElement
+  expect(target.value).toBe('lab')
+  expect(target.readOnly).toBe(true)
+  fetch.mockResolvedValueOnce(json({ Invitation: 'new-code', Command: 'run-agent' }))
+  get('dialog button[value=invite]').click()
+  await vi.waitFor(() => expect(get('dialog code')?.textContent).toBe('new-code'))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({
+    action: 'invite',
+    target: 'lab',
+    csrf: 'token',
+  })
+  expect(get('dialog').textContent).toContain('/etc/runrs-runr/enrollment.code')
+  expect(get('dialog').textContent).toContain('systemctl restart')
+  expect(get('dialog').textContent).toContain('launchctl kickstart')
+  const invited = { name: 'lab', enrollment: 'invited', enrollment_expires: '2026-03-01T10:15:00Z' }
+  update({ ...page, Hosts: [invited, { name: 'other', enrollment: 'pending approval' }] })
+  await nextTick()
+  expect(get('tbody time').getAttribute('datetime')).toBe(invited.enrollment_expires)
+  expect(get('tbody').textContent).toContain('Agentenprotokoll')
+  expect(get('dialog button[aria-haspopup=dialog]')).toBeNull()
+  const pending = { ...invited, enrollment: 'pending approval', key_sha256: 'new-key' }
+  update({ ...page, Hosts: [pending] })
+  await nextTick()
+  expect(get('tbody button[aria-label="Host freigeben"]')).toBeTruthy()
+  get('dialog button[aria-haspopup=dialog]').click()
+  await nextTick()
+  expect(get('dialog code').textContent).toBe('new-key')
+  expect((get('dialog input[name=fingerprint]') as HTMLInputElement).value).toBe('')
+  expect(useUI().invitation).toBeUndefined()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  update({ ...page, Hosts: [expired] })
+  await nextTick()
+  expect(get('dialog')).toBeNull()
+  expect(get('tbody button[aria-haspopup=dialog]').textContent).toBe('Erneut einladen')
 })
 
 it('copies each invitation value separately and selects it when clipboard access fails', async () => {

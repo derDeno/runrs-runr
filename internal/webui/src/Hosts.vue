@@ -10,17 +10,26 @@ import SettingsDialog from './SettingsDialog.vue'
 
 const { page } = defineProps<{ page: Admin }>()
 const ui = useUI()
-const inviting = ref(false)
+// An empty name starts a new invitation. A host name renews an expired one.
+const inviting = ref<string>()
 const selectedName = ref('')
 // Live updates replace the host objects, including the report in the open dialog.
 const selected = computed(() => page.Hosts?.find((host) => host.name === selectedName.value))
+const awaitingApproval = computed(() =>
+  page.Hosts?.some((host) => host.name === ui.invitation?.host && host.enrollment === 'pending approval'),
+)
 watch(selected, (host) => {
   if (!host?.report && host?.enrollment !== 'pending approval') selectedName.value = ''
 })
 
 function closeInvitation() {
-  inviting.value = false
+  inviting.value = undefined
   ui.invitation = undefined
+}
+
+function openApproval(name: string) {
+  selectedName.value = name
+  closeInvitation()
 }
 </script>
 <template>
@@ -32,7 +41,7 @@ function closeInvitation() {
           {{ t('Configure a host') }}
           <Icon name="arrow" />
         </RouterLink>
-        <button v-if="page.HasHosts" type="button" aria-haspopup="dialog" @click="inviting = true">
+        <button v-if="page.HasHosts" type="button" aria-haspopup="dialog" @click="inviting = ''">
           <Icon name="plus" />
           {{ t('Create invitation') }}
         </button>
@@ -59,6 +68,21 @@ function closeInvitation() {
             </td>
             <td>
               <span class="tag">{{ t(host.enrollment) }}</span>
+              <small v-if="host.enrollment === 'invited'">
+                {{ t('Waiting for the agent’s fingerprint. If this persists, check the agent log.') }}
+              </small>
+              <small v-else-if="host.enrollment === 'pending approval'">
+                {{ t('Click the check mark to verify the fingerprint.') }}
+              </small>
+              <small v-else-if="host.enrollment === 'expired'">
+                {{ t('A new invitation is required for approval.') }}
+              </small>
+              <small v-if="host.enrollment_expires">
+                {{ t('Valid until') }}
+                <time :datetime="host.enrollment_expires">
+                  {{ new Date(host.enrollment_expires).toLocaleTimeString(ui.lang) }}
+                </time>
+              </small>
               <small v-if="host.Draining">{{ t('Draining') }}</small>
               <small v-if="host.last_seen && !host.Fresh">{{ t('Offline or stale') }}</small>
             </td>
@@ -72,7 +96,15 @@ function closeInvitation() {
               <form class="inline actions" method="post" action="/admin">
                 <input type="hidden" name="target" :value="host.name" />
                 <button
-                  v-if="host.enrollment === 'pending approval'"
+                  v-if="host.enrollment === 'expired'"
+                  type="button"
+                  aria-haspopup="dialog"
+                  @click="inviting = host.name"
+                >
+                  {{ t('Invite again') }}
+                </button>
+                <button
+                  v-else-if="host.enrollment === 'pending approval'"
                   type="button"
                   aria-haspopup="dialog"
                   :aria-label="t('Approve host')"
@@ -134,21 +166,77 @@ function closeInvitation() {
         copied="Enrollment code copied."
       />
       <p>{{ t('Invitation expires in 15 minutes. Transfer the code securely to the host.') }}</p>
-      <p>{{ t('Save the code in the enrollment file on the Linux host and run') }}</p>
-      <CopyableCode :value="ui.invitation.Command" label="Copy command" copied="Command copied." />
-      <button type="button" @click="closeInvitation">{{ t('Close') }}</button>
+      <template v-if="inviting === ui.invitation.host">
+        <p>
+          {{
+            t(
+              'Replace the old code in the agent’s enrollment file, keeping its permissions. Restart the installed service.',
+            )
+          }}
+        </p>
+        <strong>Linux</strong>
+        <p><code>/etc/runrs-runr/enrollment.code</code></p>
+        <CopyableCode
+          value="sudo systemctl restart runrs-runr-agent.service"
+          label="Copy command"
+          copied="Command copied."
+        />
+        <strong>macOS</strong>
+        <p><code>/private/etc/runrs-runr/enrollment.code</code></p>
+        <CopyableCode
+          value="sudo launchctl kickstart -k system/com.runrs-runr.agent"
+          label="Copy command"
+          copied="Command copied."
+        />
+      </template>
+      <template v-else>
+        <p>{{ t('Save the code in the enrollment file on the Linux host and run') }}</p>
+        <CopyableCode :value="ui.invitation.Command" label="Copy command" copied="Command copied." />
+      </template>
+      <p v-if="!awaitingApproval">
+        {{ t('Once the agent reports its fingerprint, click the check mark in Hosts to approve it.') }}
+      </p>
+      <div class="items">
+        <button
+          v-if="awaitingApproval"
+          type="button"
+          aria-haspopup="dialog"
+          :aria-label="t('Approve host')"
+          :title="t('Approve host')"
+          @click="openApproval(ui.invitation.host)"
+        >
+          <Icon name="check" />
+        </button>
+        <button type="button" :class="{ secondary: awaitingApproval }" @click="closeInvitation">
+          {{ t('Close') }}
+        </button>
+      </div>
     </SettingsDialog>
     <SettingsDialog
-      v-else-if="inviting && page.HasHosts"
-      :title="t('Create invitation')"
+      v-else-if="inviting !== undefined && page.HasHosts"
+      :title="t(inviting ? 'Invite again' : 'Create invitation')"
       action="invite"
       endpoint="/admin"
       :submit-label="t('Create invitation')"
       @close="closeInvitation"
     >
+      <p v-if="inviting">
+        {{
+          t(
+            'The previous invitation expired. Use the new code on the installed host and approve it within 15 minutes.',
+          )
+        }}
+      </p>
       <label>
         {{ t('Host name') }}
-        <input name="target" pattern="[a-z0-9][a-z0-9\-]{0,47}" required autofocus />
+        <input
+          name="target"
+          :value="inviting || undefined"
+          :readonly="!!inviting"
+          pattern="[a-z0-9][a-z0-9\-]{0,47}"
+          required
+          autofocus
+        />
       </label>
     </SettingsDialog>
     <SettingsDialog
@@ -164,6 +252,13 @@ function closeInvitation() {
       <p>
         {{ t('Reported fingerprint') }}
         <code>{{ selected.key_sha256 }}</code>
+      </p>
+      <p>
+        {{
+          t(
+            'Compare this fingerprint with key_sha256 in the agent log. Enter the value from the log only if they match.',
+          )
+        }}
       </p>
       <label>
         {{ t('Fingerprint from the host') }}

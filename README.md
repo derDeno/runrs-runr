@@ -43,6 +43,15 @@ Copy the command from a trusted admin session and keep it private. It uses the c
 
 The controller needs access to the GitHub releases API. If there is no matching release, for example for a local build, use **Download enrollment bundle** and supply the [archives](#native-downloads) manually. Both methods create an enrollment invitation. If installation fails after fetching the script, revoke the outstanding invitation under **Hosts** or let it expire before trying again.
 
+Open **Operations → Hosts** after installation. **Invited** means the controller is waiting for the agent to submit its key. When the status changes to **Pending approval**, click the check mark. Compare the fingerprint with `key_sha256` in the agent log and enter the value from the log if they match. The 15-minute window starts when the invitation is created.
+
+If an installed host shows **Expired**, select **Invite again** in its row. Replace the contents of the existing enrollment file with the new code, preserving its permissions. Restart the agent and complete the fingerprint check. For hosts installed with the controller installer, use the following paths and commands.
+
+| Platform | Enrollment file | Restart agent | Check fingerprint |
+|---|---|---|---|
+| Linux | `/etc/runrs-runr/enrollment.code` | `sudo systemctl restart runrs-runr-agent.service` | `sudo journalctl -u runrs-runr-agent -n 50` |
+| macOS | `/private/etc/runrs-runr/enrollment.code` | `sudo launchctl kickstart -k system/com.runrs-runr.agent` | `sudo tail -n 50 /private/var/lib/runrs-runr-macos/state/launchd.out.log` |
+
 ### Publish the controller
 
 Create the admin account on the private HTTP address before publishing it. Use a strong, unique admin password. The controller prompts visitors to sign in and verifies GitHub deliveries with the configured webhook secret. Set up the tunnel or direct HTTPS listener before saving the public address in **Network**. GitHub then sends events to `https://ci.example.net/webhooks/github/<app-name>`.
@@ -250,6 +259,9 @@ To update runner tooling, bump the version and checksums in `images/linux/fetch-
 Use a Mac with Apple silicon. Each Mac serves one `macos` assignment at a time across its configured GitHub installations. Use one dedicated standard local CI account per installation. Keep those accounts signed out and reserve them for runrs-runr. The `launchd` service runs as root to start processes under the assigned account and clean up its remaining processes. Build steps run under the CI account. Configure the pilot for private repositories and trusted operators. CPU, RAM and disk thresholds control admission on macOS.
 
 1. Install Xcode in a root-controlled location, complete its initial setup and make the iOS SDK available. Set `developer_dir` in the agent settings to the Xcode developer directory. The agent reports Xcode, Swift and Flutter versions and opens the slot when the toolchain is ready. Set `extra_path` to trusted tool directories if your workflows need additional tools. [Xcode command-line tools settings](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings)
+
+   The installer checks `/Applications/Xcode.app/Contents/Developer` and every parent before running Xcode. Each directory must belong to root. Group write access is allowed only for wheel or admin. A user-owned Xcode app prevents the agent from contacting the controller. Check ownership with `ls -ld /Applications /Applications/Xcode.app /Applications/Xcode.app/Contents /Applications/Xcode.app/Contents/Developer`. If the service is already installed, correct the Xcode installation, [renew the invitation if expired](#install-a-managed-host) and restart the agent.
+
 2. Download `actions-runner-osx-arm64-*.tar.gz` from the [same release as the agent](#native-downloads) and prepare an arm64 Flutter SDK. Verify the runner archive checksum against the upstream release and extract it without configuring or registering it. Run `flutter precache --ios` and `flutter --version --machine` before placing that SDK in its root-owned template directory. Keep both template trees controlled by root. The agent copies the runner and Flutter SDK into each job, using filesystem cloning on APFS when possible. [GitHub runner release](https://github.com/actions/runner/releases/tag/v2.339.1)
 3. Extract the [`darwin-arm64` agent archive](#native-downloads) or compile the binary on the Mac. Create the service directories and copy and edit the [agent settings](examples/macos-agent.json). Set the controller's HTTPS origin and map each installation ID to its dedicated account. Install the CA and enrollment files with the configuration. Use `hostctl -data=/state invite mac-01` on the controller to issue the enrollment code.
 

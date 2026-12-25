@@ -164,7 +164,7 @@ func trustedMacPath(path string, directory bool) (string, error) {
 		writable := info.Mode().Perm()&0002 != 0 || (info.Mode().Perm()&0020 != 0 && stat.Gid != 0 && stat.Gid != 80)
 		if stat.Uid != 0 || writable || (wantDirectory && !info.IsDir()) ||
 			(!wantDirectory && !info.Mode().IsRegular()) {
-			return "", fmt.Errorf("macOS path must be controlled by root: %s", current)
+			return "", fmt.Errorf("macOS path must be controlled by root: %s (uid=%d gid=%d mode=%04o)", current, stat.Uid, stat.Gid, info.Mode().Perm())
 		}
 		if filepath.Dir(current) == current {
 			return resolved, nil

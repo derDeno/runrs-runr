@@ -264,7 +264,7 @@ func (c hostClient) register(ctx context.Context, codePath string, key []byte, l
 	if err != nil {
 		return nil, err
 	}
-	log.Info("host key ready for approval", "key_sha256", keyFingerprint(parsed.RawSubjectPublicKeyInfo))
+	reported := false
 	client := c.httpClient(nil)
 	defer client.CloseIdleConnections()
 	for {
@@ -278,6 +278,10 @@ func (c hostClient) register(ctx context.Context, codePath string, key []byte, l
 		}
 		if status != http.StatusAccepted {
 			return nil, errors.New("unexpected enrollment response")
+		}
+		if !reported {
+			log.Info("host key ready for approval", "host", response.Name, "key_sha256", keyFingerprint(parsed.RawSubjectPublicKeyInfo))
+			reported = true
 		}
 		if !pause(ctx, 3*time.Second) {
 			return nil, ctx.Err()

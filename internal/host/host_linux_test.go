@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -173,6 +174,104 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 	}
 	clock.Store(now.Add(16 * time.Minute).Unix())
 	postStatus(t, client, bootstrap, "/v1/enroll", enrollment{expired, csr}, &identity{}, 403)
+}
+
+func TestRegistrationOnlyAnnouncesAcceptedKey(t *testing.T) {
+	key, csr := testCSR(t)
+	request, err := x509.ParseCertificateRequest(csr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := filepath.Join(t.TempDir(), "enrollment.code")
+	if err := os.WriteFile(code, []byte("example"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{http.StatusForbidden, http.StatusAccepted} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				send(w, status, identity{Name: "test-host"})
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var output bytes.Buffer
+			// Stop polling as soon as the agent reports the fingerprint.
+			log := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{
+				ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+					if attr.Key == "key_sha256" {
+						cancel()
+					}
+					return attr
+				},
+			}))
+			_, err := (hostClient{url: server.URL}).register(ctx, code, key, log)
+			if status == http.StatusForbidden {
+				if err == nil || !strings.Contains(err.Error(), "403") || output.Len() != 0 {
+					t.Fatalf("rejected registration: %v, %s", err, output.String())
+				}
+			} else if !errors.Is(err, context.Canceled) || !strings.Contains(output.String(), keyFingerprint(request.RawSubjectPublicKeyInfo)) {
+				t.Fatalf("missing accepted fingerprint: %v, %s", err, output.String())
+			}
+		})
+	}
+}
+
+func TestReinviteExpiredHost(t *testing.T) {
+	ctx := t.Context()
+	registry, err := OpenRegistry(ctx, filepath.Join(t.TempDir(), "hosts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	authority, _ := testAuthority(t, time.Now())
+	controller := NewController(registry, authority)
+	_, raw := testCSR(t)
+	csr, err := x509.ParseCertificateRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := keyFingerprint(csr.RawSubjectPublicKeyInfo)
+	check := func(state string, deadline bool) {
+		t.Helper()
+		items, err := registry.List(ctx)
+		if err != nil || len(items) != 1 || items[0].Enrollment != state || (items[0].Expires != "") != deadline {
+			t.Fatalf("want %s with deadline=%t, got %+v, %v", state, deadline, items, err)
+		}
+	}
+	exchange := func(code string, want int) {
+		t.Helper()
+		if _, status, err := controller.exchange(ctx, code, csr); err != nil || status != want {
+			t.Fatalf("want %d, got %d, %v", want, status, err)
+		}
+	}
+	old, err := registry.Invite(ctx, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange(old, http.StatusAccepted)
+	if _, err := registry.db.ExecContext(ctx, "UPDATE hosts SET deadline = 0 WHERE name = 'lab'"); err != nil {
+		t.Fatal(err)
+	}
+	check("expired", false)
+	if registry.Approve(ctx, "lab", fingerprint) == nil {
+		t.Fatal("approved an expired invitation")
+	}
+	code, err := registry.Invite(ctx, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("invited", true)
+	exchange(old, http.StatusForbidden)
+	if registry.Approve(ctx, "lab", fingerprint) == nil {
+		t.Fatal("approved before the agent presented the new code")
+	}
+	exchange(code, http.StatusAccepted)
+	check("pending approval", true)
+	if err := registry.Approve(ctx, "lab", fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	exchange(code, http.StatusOK)
+	check("enrolled", false)
 }
 
 func TestInventoryPreservesLegacyPollBody(t *testing.T) {

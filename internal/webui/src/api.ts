@@ -88,6 +88,7 @@ export interface Report {
 interface Host {
   name: string
   enrollment: string
+  enrollment_expires?: string
   key_sha256?: string
   last_seen?: string
   report?: Report

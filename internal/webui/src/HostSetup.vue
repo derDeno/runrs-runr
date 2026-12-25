@@ -112,12 +112,15 @@ function closeEditor() {
       <p v-if="page.Hosts?.[ui.installer.HostName]?.Platform === 'darwin-arm64'">
         {{
           t(
-            'Initialize Xcode first. The installer asks for the absolute path to your prepared Apple silicon Flutter SDK.',
+            'Initialize Xcode first. The agent requires root ownership of /Applications/Xcode.app and its developer directory. The installer asks for the absolute path to your prepared Apple silicon Flutter SDK.',
           )
         }}
       </p>
       <p>{{ t('Copy the command before closing this dialog.') }}</p>
-      <button type="button" @click="ui.installer = undefined">{{ t('Close') }}</button>
+      <div class="items">
+        <button type="button" @click="ui.installer = undefined">{{ t('Close') }}</button>
+        <RouterLink to="/admin/hosts">{{ t('Open Hosts for approval') }}</RouterLink>
+      </div>
     </SettingsDialog>
     <details>
       <summary>{{ t('Manual installation with the enrollment bundle') }}</summary>

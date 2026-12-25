@@ -163,7 +163,7 @@ install -o root -g runrs-runr -m 0640 "$bundle_dir/host-ca.crt" "$bundle_dir/enr
 install -m 0644 "$bundle_dir/runrs-runr-agent.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now runrs-runr-agent.service
-echo "Compare the agent fingerprint in journalctl -u runrs-runr-agent with Administration > Hosts."
+echo "In Operations > Hosts, click the check mark and compare the fingerprint with key_sha256 in journalctl -u runrs-runr-agent before approving."
 {{PULLS}}
 `
 
@@ -192,8 +192,17 @@ const macInstaller = `#!/bin/sh
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
 [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] || { echo "This bundle requires Apple silicon."; exit 1; }
-[ ! -e /private/etc/runrs-runr/agent.json ] || { echo "A host agent is already configured."; exit 1; }
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -showsdks
+state=/private/var/lib/runrs-runr-macos/state
+developer=/Applications/Xcode.app/Contents/Developer
+` + macCheckXcode + `
+if [ -e /private/etc/runrs-runr/agent.json ]; then
+  echo "A host agent is already configured. Check $state/launchd.out.log." >&2
+  if [ ! -e "$state/host.crt" ]; then
+    echo "For an expired invitation, use Operations > Hosts > Invite again, update /private/etc/runrs-runr/enrollment.code and run sudo launchctl kickstart -k system/com.runrs-runr.agent." >&2
+  fi
+  exit 1
+fi
+DEVELOPER_DIR="$developer" /usr/bin/xcodebuild -showsdks
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -215,8 +224,45 @@ chmod -R go-w /opt/runrs-runr/runner /opt/runrs-runr/flutter
 install -o root -g wheel -m 0755 "$work/runrs-runr-agent" /opt/runrs-runr/agent
 install -o root -g wheel -m 0600 "$bundle_dir/agent.json" "$bundle_dir/enrollment.code" "$bundle_dir/host-ca.crt" /private/etc/runrs-runr/
 install -o root -g wheel -m 0644 "$bundle_dir/com.runrs-runr.agent.plist" /Library/LaunchDaemons/
+` + macStartAgent
+
+// Match trustedMacPath before running Xcode as root or installing any files.
+const macCheckXcode = `check_xcode() {
+  path=$(cd -P "$developer" && pwd -P) || exit 1
+  while :; do
+    attrs=$(stat -f '%u %g %Lp' "$path") || exit 1
+    set -- $attrs
+    if [ "$1" != 0 ] || [ $((0$3 & 0002)) -ne 0 ] ||
+       { [ $((0$3 & 0020)) -ne 0 ] && [ "$2" != 0 ] && [ "$2" != 80 ]; }; then
+      echo "Cannot start the agent. $path (uid=$1 gid=$2 mode=$3) must belong to root. Only root, wheel and admin may have write access. Check the Xcode installation." >&2
+      exit 1
+    fi
+    [ "$path" != / ] || break
+    path=$(dirname "$path")
+  done
+}
+check_xcode
+`
+
+const macStartAgent = `log="$state/launchd.out.log"
+first=1
+if [ -f "$log" ]; then first=$((1 + $(wc -l < "$log"))); fi
 launchctl bootstrap system /Library/LaunchDaemons/com.runrs-runr.agent.plist
-echo "Compare the fingerprint in the agent launchd log with Administration > Hosts."
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  sleep 1
+  if [ -s "$state/host.crt" ]; then echo "Host enrolled."; exit 0; fi
+  [ -f "$log" ] || continue
+  status=$(tail -n "+$first" "$log" | grep -E '"msg":"(host agent failed|host key ready for approval)"' | tail -n 1)
+  case "$status" in
+    *'"msg":"host agent failed"'*) echo "$status" >&2; break ;;
+    *'"msg":"host key ready for approval"'*)
+      echo "$status"
+      echo "In Operations > Hosts, click the check mark and compare the fingerprint with key_sha256 above before approving."
+      exit 0 ;;
+  esac
+done
+echo "Enrollment not confirmed. Check $log and $state/launchd.err.log. The agent is installed and will retry." >&2
+exit 1
 `
 
 const macService = `<?xml version="1.0" encoding="UTF-8"?>
