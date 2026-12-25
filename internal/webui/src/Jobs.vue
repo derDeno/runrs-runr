@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExternalLink from './ExternalLink.vue'
 import { t } from './store'
 import type { Dashboard } from './api'
 
@@ -23,7 +24,7 @@ const full = page.Title === 'Job queue'
       <tbody>
         <tr v-for="job in page.Jobs" :key="job.URL">
           <td>
-            <a :href="job.URL">{{ job.Name }}</a>
+            <ExternalLink :href="job.URL">{{ job.Name }}</ExternalLink>
           </td>
           <td>{{ job.Organization }}/{{ job.Repository }}</td>
           <td>{{ job.Profile }}</td>

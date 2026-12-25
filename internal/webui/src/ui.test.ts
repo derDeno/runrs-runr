@@ -17,6 +17,13 @@ const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
 
+function expectExternalTarget(selector: string) {
+  const element = get(selector)
+  expect(element.getAttribute('target')).toBe('_blank')
+  expect(element.getAttribute('rel')).toContain('noopener')
+  expect(element.querySelector('svg.icon path')).toBeTruthy()
+}
+
 async function open(path: string, response: object) {
   const fetch = vi.fn().mockResolvedValue(json(response))
   vi.stubGlobal('fetch', fetch)
@@ -87,6 +94,7 @@ it('uses localized breadcrumbs, one active menu item and a final network save ac
 
 it('keeps only compatible profiles when switching host platforms', async () => {
   await open('/admin/configuration?section=hosts', { ...base, Title: 'Host setup', Hosts: {}, Host: {} })
+  expectExternalTarget('a[href$="/releases"]')
   const form = get('#edit form') as HTMLFormElement
   expect(new FormData(form).getAll('profiles')).toEqual(['general'])
   const platform = get('[name=platform]') as HTMLSelectElement
@@ -121,11 +129,41 @@ it('displays job names as text, preserves filters on live updates and closes the
   await nextTick()
   expect(input.value).toBe('sample')
   expect(get('tbody a').textContent).toBe('Build <demo>')
+  expectExternalTarget('tbody a')
   expect(get('demo')).toBeNull()
   fetch.mockResolvedValueOnce(json({ ...base, Title: 'Appearance' }))
   await router.push('/admin/appearance')
   await vi.waitFor(() => expect(get('h1')?.textContent).toBe('Appearance'))
   expect(close).toHaveBeenCalled()
+})
+
+it('shows the logo download and guide in a separate card below the GitHub App settings', async () => {
+  await open('/admin/configuration?section=github', {
+    ...base,
+    Title: 'GitHub Apps',
+    SelectedInstallation: { ID: 0 },
+  })
+  const card = get('#github + section')
+  expect(card.querySelector('h2')?.textContent).toBe('Logo for your GitHub App')
+  expect(card.querySelector('a[download]')?.getAttribute('href')).toBe('/assets/runrs-runr-github-app.png')
+  expect(card.querySelector('a[download]')?.hasAttribute('target')).toBe(false)
+  expectExternalTarget('#github + section a[href^="https://docs.github.com/"]')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(card.querySelector('a[target="_blank"]')?.getAttribute('title')).toBe('Öffnet sich in einem neuen Tab')
+  expect(card.querySelector('h2')?.textContent).toBe('Logo für deine GitHub App')
+  expect(card.querySelector('p')?.textContent).toContain('PNG-Datei hochlädst')
+})
+
+it('opens GitHub registration in a new tab and keeps internal navigation in place', async () => {
+  await open('/admin/configuration?section=github', {
+    ...base,
+    Title: 'Create a GitHub App',
+    Manifest: '{}',
+    Target: 'https://github.com/settings/apps/new',
+  })
+  expectExternalTarget('form[action^="https://github.com/"]')
+  expect(get('a[href="/admin/configuration?section=github"]').hasAttribute('target')).toBe(false)
 })
 
 it('posts repeated repository IDs with the correct GitHub installation', async () => {
@@ -141,6 +179,7 @@ it('posts repeated repository IDs with the correct GitHub installation', async (
     ],
     Apps: [{ Name: 'ci', Slug: 'ci', Installations: [{ id: 42, organization: 'acme', repositories: [] }] }],
   })
+  expectExternalTarget('a[href="https://github.com/apps/ci/installations/new"]')
   fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
   for (const item of root.querySelectorAll<HTMLInputElement>('input[name=repositories]')) item.click()
   get('button[value=connect]').click()

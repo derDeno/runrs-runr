@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ActionButton from './ActionButton.vue'
+import ExternalLink from './ExternalLink.vue'
 import { t } from './store'
 import type { Config } from './api'
 
@@ -8,21 +9,13 @@ const { page } = defineProps<{ page: Config }>()
 <template>
   <section id="github">
     <h2>{{ t('GitHub Apps and organizations') }}</h2>
-    <p class="items">
-      <a href="/assets/runrs-runr-github-app.png" download>{{ t('Download runrs-runr logo (PNG)') }}</a>
-      <a
-        href="https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-custom-badge-for-your-github-app#creating-a-custom-badge"
-      >
-        {{ t('Set the App logo on GitHub') }}
-      </a>
-    </p>
     <ul v-if="page.Apps?.length">
       <li v-for="app in page.Apps" :key="app.Name">
         <h3>{{ app.Name }}</h3>
         <div class="items">
-          <a :href="'https://github.com/apps/' + app.Slug + '/installations/new'">
+          <ExternalLink :href="'https://github.com/apps/' + app.Slug + '/installations/new'">
             {{ t('Install on GitHub') }}
-          </a>
+          </ExternalLink>
           <RouterLink :to="{ path: '/admin/configuration', query: { app: app.Name }, hash: '#github' }">
             {{ t('Choose organization') }}
           </RouterLink>
@@ -158,5 +151,23 @@ const { page } = defineProps<{ page: Config }>()
         <ActionButton name="action" value="app">{{ t('Verify and save App') }}</ActionButton>
       </form>
     </details>
+  </section>
+  <section aria-labelledby="github-logo-title">
+    <h2 id="github-logo-title">{{ t('Logo for your GitHub App') }}</h2>
+    <p>
+      {{
+        t(
+          'Use the runrs-runr logo to make your app easier to recognize on GitHub. The guide shows you where to upload the PNG file.',
+        )
+      }}
+    </p>
+    <div class="items">
+      <a href="/assets/runrs-runr-github-app.png" download>{{ t('Download runrs-runr logo (PNG)') }}</a>
+      <ExternalLink
+        href="https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-custom-badge-for-your-github-app#creating-a-custom-badge"
+      >
+        {{ t('Open the GitHub guide') }}
+      </ExternalLink>
+    </div>
   </section>
 </template>

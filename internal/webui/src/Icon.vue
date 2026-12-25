@@ -57,6 +57,9 @@ defineProps<{ name: string }>()
     <template v-if="name === 'logout'"><path d="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5" /></template>
     <template v-if="name === 'menu'"><path d="M3 5h18M3 12h18M3 19h18" /></template>
     <template v-if="name === 'arrow'"><path d="M4 12h16m-6-6 6 6-6 6" /></template>
+    <template v-if="name === 'external-link'">
+      <path d="M14 3h7v7m0-7L10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
+    </template>
     <template v-if="name === 'eye'">
       <path d="M2 12Q12 -3 22 12 12 27 2 12Z" />
       <circle cx="12" cy="12" r="3" />

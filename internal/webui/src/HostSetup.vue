@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ActionButton from './ActionButton.vue'
+import ExternalLink from './ExternalLink.vue'
 import { t } from './store'
 import type { Config } from './api'
 import { computed, ref } from 'vue'
@@ -127,7 +128,9 @@ const general = ref(!page.HostName || selected('general'))
       {{ t('Transfer the bundle to the host, extract it, and run') }}
       <code>sudo sh install.sh AGENT_ARCHIVE</code>
       {{ t('with the matching') }}
-      <a href="https://github.com/derDeno/runrs-runr/releases">{{ t('agent release asset') }}</a>
+      <ExternalLink href="https://github.com/derDeno/runrs-runr/releases">
+        {{ t('agent release asset') }}
+      </ExternalLink>
       .
       {{
         t(

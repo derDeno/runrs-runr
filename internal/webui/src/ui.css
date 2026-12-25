@@ -36,6 +36,7 @@ p:last-child {margin-bottom: 0}
 small {display: block; color: var(--muted); font-size: .88rem; font-weight: 400; margin-top: 3px}
 strong {color: var(--text)}
 .icon {width: 19px; height: 19px; flex: none; vertical-align: -.28em}
+a[target="_blank"] .icon {width: 1em; height: 1em; margin-inline-start: .3em; vertical-align: -.12em}
 code, pre, textarea {font: .92em/1.6 ui-monospace, Consolas, monospace}
 code {background: var(--soft); border-radius: 4px; padding: 2px 5px}
 pre {overflow: auto; padding: 1em; background: var(--canvas); border-radius: 8px}

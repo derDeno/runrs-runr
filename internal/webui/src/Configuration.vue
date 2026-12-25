@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ActionButton from './ActionButton.vue'
+import Icon from './Icon.vue'
 import { t } from './store'
 import type { Config } from './api'
 import Network from './Network.vue'
@@ -114,9 +115,12 @@ jobs:
         )
       }}
     </p>
-    <form method="post" :action="page.Target">
+    <form method="post" :action="page.Target" target="_blank" rel="noopener noreferrer">
       <input type="hidden" name="manifest" :value="page.Manifest" />
-      <button>{{ t('Continue to GitHub') }}</button>
+      <button :title="t('Opens in a new tab')">
+        {{ t('Continue to GitHub') }}
+        <Icon name="external-link" />
+      </button>
     </form>
     <p>
       <RouterLink to="/admin/configuration?section=github" @click="$emit('refresh')">
