@@ -5,7 +5,6 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
-	_ "embed"
 	"errors"
 	"net/http"
 	"net/url"
@@ -23,14 +22,6 @@ import (
 	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
-//go:embed setup.html
-var setupHTML string
-
-func (h managedHost) HasProfile(name string) bool {
-	return slices.Contains(h.Profiles, name)
-}
-
-var setupTemplates = webui.Parse(setupHTML)
 var setupName = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,47}$")
 var setupAccount = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$")
 
@@ -48,6 +39,11 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	webui.Headers(w)
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/static/") {
+		webui.Static().ServeHTTP(w, r)
+		return
+	}
 	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/assets/") {
 		webui.Assets.ServeHTTP(w, r)
 		return
@@ -60,7 +56,11 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/setup", http.StatusSeeOther)
 		return
 	}
-	if r.URL.Path != "/setup" || (r.Method != http.MethodGet && r.Method != http.MethodPost) {
+	if r.URL.Path == "/setup" && r.Method == http.MethodGet {
+		webui.Index(w, r)
+		return
+	}
+	if r.URL.Path != "/api/setup" || (r.Method != http.MethodGet && r.Method != http.MethodPost) {
 		http.NotFound(w, r)
 		return
 	}
@@ -71,13 +71,13 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.active.Load() != nil {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		webui.Navigate(w, "/login")
 		return
 	}
 	ui := webui.New(r, "Create administrator account", "", true)
 	remaining := time.Until(m.deadline)
 	if remaining <= 0 {
-		renderSetup(w, ui, "bootstrap", setupPage{Page: ui, Expired: true}, http.StatusGone)
+		webui.JSON(w, http.StatusGone, setupPage{Page: ui, Expired: true})
 		return
 	}
 	page := setupPage{
@@ -86,19 +86,19 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		MinPassword: minAdminPasswordLength,
 	}
 	if r.Method == http.MethodGet {
-		renderSetup(w, ui, "bootstrap", page, http.StatusOK)
+		webui.JSON(w, http.StatusOK, page)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if r.ParseForm() != nil {
 		page.Notice, page.NoticeError = "Invalid setup form.", true
-		renderSetup(w, ui, "bootstrap", page, http.StatusBadRequest)
+		webui.JSON(w, http.StatusBadRequest, page)
 		return
 	}
 	password := r.PostForm.Get("password")
 	if utf8.RuneCountInString(password) < minAdminPasswordLength || len(password) > 1024 || password != r.PostForm.Get("confirmation") {
 		page.Notice, page.NoticeError = "Enter the same password twice and check the minimum length.", true
-		renderSetup(w, ui, "bootstrap", page, http.StatusBadRequest)
+		webui.JSON(w, http.StatusBadRequest, page)
 		return
 	}
 	next := defaultConfig()
@@ -112,35 +112,20 @@ func (m *managedServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		m.log.Error("initialize controller credentials", "error", err)
 		page.Notice, page.NoticeError = "Could not initialize credentials.", true
-		renderSetup(w, ui, "bootstrap", page, http.StatusInternalServerError)
+		webui.JSON(w, http.StatusInternalServerError, page)
 		return
 	}
 	if !time.Now().Before(m.deadline) {
-		renderSetup(w, ui, "bootstrap", setupPage{Page: ui, Expired: true}, http.StatusGone)
+		webui.JSON(w, http.StatusGone, setupPage{Page: ui, Expired: true})
 		return
 	}
 	if err := m.apply(r.Context(), next, "initialize controller"); err != nil {
 		m.log.Error("save initial controller configuration", "error", err)
 		page.Notice, page.NoticeError = "Could not save controller setup. Check that the volume is writable.", true
-		renderSetup(w, ui, "bootstrap", page, http.StatusInternalServerError)
+		webui.JSON(w, http.StatusInternalServerError, page)
 		return
 	}
-	http.Redirect(w, r, "/login?notice=account-created", http.StatusSeeOther)
-}
-
-func renderSetup(w http.ResponseWriter, ui webui.Page, name string, value any, status int) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// Same-origin form submissions must retain their Origin header.
-	w.Header().Set("Referrer-Policy", "same-origin")
-	policy := webui.Policy
-	if name == "manifest" {
-		policy += " https://github.com"
-	}
-	w.Header().Set("Content-Security-Policy", policy)
-	w.WriteHeader(status)
-	_ = setupTemplates[ui.Lang].ExecuteTemplate(w, name, value)
+	webui.Navigate(w, "/login?notice=account-created")
 }
 
 type setupAppView struct {
@@ -236,13 +221,13 @@ func (m *managedServer) configure(w http.ResponseWriter, r *http.Request) {
 					view.Notice, view.NoticeError = err.Error(), true
 				}
 			}
-			renderSetup(w, view.Page, "configuration", view, http.StatusOK)
+			webui.JSON(w, http.StatusOK, view)
 		}
 	case http.MethodPost:
 		if err := m.change(w, r); err != nil {
 			view := m.view(r)
 			view.Notice, view.NoticeError = err.Error(), true
-			renderSetup(w, view.Page, "configuration", view, http.StatusBadRequest)
+			webui.JSON(w, http.StatusBadRequest, view)
 		}
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -296,7 +281,7 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 		if err := m.addApp(r, credentials, revision(r)); err != nil {
 			return err
 		}
-		http.Redirect(w, r, "/admin/configuration?app="+url.QueryEscape(credentials.Name)+"&notice=saved", http.StatusSeeOther)
+		webui.Navigate(w, "/admin/configuration?app="+url.QueryEscape(credentials.Name)+"&notice=saved")
 		return nil
 	case "connect":
 		if err := m.connect(r); err != nil {
@@ -332,7 +317,7 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	http.Redirect(w, r, redirect, http.StatusSeeOther)
+	webui.Navigate(w, redirect)
 	return nil
 }
 

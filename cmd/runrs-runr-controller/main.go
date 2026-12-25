@@ -196,7 +196,10 @@ func openRuntime(ctx context.Context, data string, settings github.Settings, con
 			cancel = nil
 		}
 	}
+	lifetime, closeRuntime := context.WithCancel(ctx)
+	options.Done = lifetime.Done()
 	active.close = func() {
+		closeRuntime()
 		active.stop()
 		if planner != nil {
 			_ = planner.Close()

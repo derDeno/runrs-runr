@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
-	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,10 +16,14 @@ import (
 	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
-//go:embed queue.html
-var queueHTML string
-
-var queueTemplate = webui.Parse(queueHTML)
+// Keep the event store's numeric job state separate from its public label.
+func (j dashboardJob) MarshalJSON() ([]byte, error) {
+	type fields dashboardJob
+	return json.Marshal(struct {
+		fields
+		State string
+	}{fields(j), j.State.String()})
+}
 
 type dashboardJob struct {
 	Organization, Repository, Name, Profile, Conclusion, URL string
@@ -73,13 +77,12 @@ func (o *Observer) Authenticate(username, password string) bool {
 	return subtle.ConstantTimeCompare(actual[:], expected[:]) == 1 && username == "admin"
 }
 
-// Queue is mounted behind the controller's authenticated management session.
-func (o *Observer) Queue(w http.ResponseWriter, r *http.Request, ui webui.Page) {
+// Queue returns an authenticated dashboard snapshot, including the requested filters.
+func (o *Observer) Queue(r *http.Request, ui webui.Page) (dashboard, error) {
 	page, err := o.dashboard(r.Context())
 	if err != nil {
 		o.log.Error("read GitHub queue", "error", err)
-		http.Error(w, "queue unavailable", http.StatusServiceUnavailable)
-		return
+		return dashboard{}, errors.New("queue unavailable")
 	}
 	query := r.URL.Query()
 	page.Organization, page.Repository, page.Host, page.Profile = query.Get("organization"), query.Get("repository"), query.Get("host"), query.Get("profile")
@@ -101,12 +104,12 @@ func (o *Observer) Queue(w http.ResponseWriter, r *http.Request, ui webui.Page) 
 	if ui.Title == "Overview" && len(page.Jobs) > 6 {
 		page.Jobs = page.Jobs[:6]
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", webui.Policy)
-	if err := queueTemplate[ui.Lang].ExecuteTemplate(w, "dashboard", page); err != nil {
-		o.log.Warn("send GitHub queue", "error", err)
+	if ui.Title != "Assignments" {
+		page.Assignments = nil
+	} else {
+		page.Jobs = nil
 	}
+	return page, nil
 }
 
 func (d *dashboard) filter() {

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log/slog"
@@ -159,11 +160,11 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 		t.Fatalf("anonymous queue response: %d", got)
 	}
 	credentials := url.Values{"username": {"admin"}, "password": {"fixture-password"}}
-	if got := request("POST", "/login", "https://foreign.test", credentials, nil).Code; got != 403 {
+	if got := request("POST", "/api/login", "https://foreign.test", credentials, nil).Code; got != 403 {
 		t.Fatalf("cross-origin sign-in accepted: %d", got)
 	}
-	login := request("POST", "/login", origin, credentials, nil)
-	if login.Code != 303 || len(login.Result().Cookies()) != 1 {
+	login := request("POST", "/api/login", origin, credentials, nil)
+	if login.Code != 200 || len(login.Result().Cookies()) != 1 {
 		t.Fatalf("unexpected sign-in response: %d", login.Code)
 	}
 	cookie := login.Result().Cookies()[0]
@@ -175,40 +176,49 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 			t.Errorf("anonymous access to %s: %d", path, result.Code)
 		}
 		result := request("GET", path, "", nil, cookie)
-		html := result.Body.String()
-		if result.Code != 200 || !strings.Contains(html, "</html>") || strings.Count(html, `aria-current="page"`) != 1 || strings.Contains(html, "/admin/configuration") {
-			t.Errorf("incomplete or inconsistent navigation for %s: %d", path, result.Code)
+		if result.Code != 200 || !strings.Contains(result.Body.String(), `<div id="app"></div>`) || strings.Contains(result.Body.String(), "example-alpha") {
+			t.Errorf("missing static SPA entry point for %s", path)
+		}
+		api := "/api" + path
+		if path == "/" {
+			api = "/api/overview"
+		}
+		if got := request("GET", api, "", nil, nil); got.Code != 401 {
+			t.Errorf("anonymous data response for %s: %d", path, got.Code)
+		}
+		data := request("GET", api, "", nil, cookie)
+		if data.Code != 200 || !json.Valid(data.Body.Bytes()) || strings.Contains(data.Body.String(), "/admin/configuration") {
+			t.Errorf("unexpected API response for %s: %s", path, data.Body)
 		}
 	}
-	page := request("GET", "/admin", "", nil, cookie)
-	token := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())
-	if page.Code != 200 || len(token) != 2 || !strings.Contains(page.Body.String(), "example-alpha") ||
-		!strings.Contains(page.Body.String(), "Controller build") {
-		t.Fatalf("missing private form or connection: %d", page.Code)
+	page := request("GET", "/api/admin", "", nil, cookie)
+	var settingsPage managementPage
+	if err := json.Unmarshal(page.Body.Bytes(), &settingsPage); err != nil || settingsPage.CSRF == "" || len(settingsPage.Links) != 4 || !strings.Contains(page.Body.String(), "example-alpha") || !strings.Contains(page.Body.String(), "ControllerBuild") {
+		t.Fatalf("missing private settings: %d", page.Code)
 	}
-	if got := request("POST", "/admin", origin, url.Values{"action": {"pause"}}, cookie).Code; got != 403 {
+	if got := request("POST", "/api/admin", origin, url.Values{"action": {"pause"}}, cookie).Code; got != 403 {
 		t.Fatalf("missing write token accepted: %d", got)
 	}
-	form := url.Values{"action": {"pause"}, "csrf": {token[1]}}
-	if got := request("POST", "/admin", "https://foreign.test", form, cookie).Code; got != 403 {
+	form := url.Values{"action": {"pause"}, "csrf": {settingsPage.CSRF}}
+	if got := request("POST", "/api/admin", "https://foreign.test", form, cookie).Code; got != 403 {
 		t.Fatalf("cross-origin write accepted: %d", got)
 	}
-	if got := request("POST", "/admin", origin, form, cookie).Code; got != 303 {
+	if got := request("POST", "/api/admin", origin, form, cookie).Code; got != 200 {
 		t.Fatalf("pause failed: %d", got)
 	}
-	exclude := url.Values{"action": {"repository"}, "csrf": {token[1]}, "target": {"10"}, "repo": {"20"}, "value": {"false"}}
-	if result := request("POST", "/admin", origin, exclude, cookie); result.Code != 303 || result.Header().Get("Location") != "/admin/github?notice=saved" {
+	exclude := url.Values{"action": {"repository"}, "csrf": {settingsPage.CSRF}, "target": {"10"}, "repo": {"20"}, "value": {"false"}}
+	if result := request("POST", "/api/admin", origin, exclude, cookie); result.Code != 200 || !strings.Contains(result.Body.String(), "/admin/github?notice=saved") {
 		t.Fatalf("repository selection failed: %d", result.Code)
 	}
-	if result := request("GET", "/admin/github?notice=saved", "", nil, cookie); !strings.Contains(result.Body.String(), `data-message role="status">Settings saved`) {
-		t.Fatal("saved change did not render a success notification")
+	if result := request("GET", "/api/admin/github?notice=saved", "", nil, cookie); !strings.Contains(result.Body.String(), `"Notice":"Settings saved"`) {
+		t.Fatal("saved change did not return a success notification")
 	}
-	invalid := url.Values{"action": {"repository"}, "csrf": {token[1]}, "target": {"10"}, "repo": {"0"}, "value": {"false"}}
-	if result := request("POST", "/admin", origin, invalid, cookie); !strings.Contains(result.Body.String(), `data-message role="alert">repository is outside the configured installation`) {
-		t.Fatal("rejected change did not render an error notification")
+	invalid := url.Values{"action": {"repository"}, "csrf": {settingsPage.CSRF}, "target": {"10"}, "repo": {"0"}, "value": {"false"}}
+	if result := request("POST", "/api/admin", origin, invalid, cookie); result.Code != 400 || !strings.Contains(result.Body.String(), `"Notice":"repository is outside the configured installation`) {
+		t.Fatal("rejected change did not return an error notification")
 	}
-	invite := url.Values{"action": {"invite"}, "target": {"linux-01"}, "csrf": {token[1]}}
-	invited := request("POST", "/admin", origin, invite, cookie)
+	invite := url.Values{"action": {"invite"}, "target": {"linux-01"}, "csrf": {settingsPage.CSRF}}
+	invited := request("POST", "/api/admin", origin, invite, cookie)
 	if invited.Code != 200 || !strings.Contains(invited.Body.String(), "Enrollment code") {
 		t.Fatal("host invitation was not returned to the operator")
 	}
@@ -220,7 +230,17 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	if err != nil || len(history) != 5 || history[2].Action != "repository" || history[2].Actor != "admin" {
 		t.Fatalf("unexpected audit log: %+v, %v", history, err)
 	}
-	if got := request("POST", "/logout", origin, form, cookie).Code; got != 303 {
+	if response := request("GET", "/api/events?view=/jobs", "", nil, nil); response.Code != 401 {
+		t.Fatal("anonymous stream accepted")
+	}
+	done := make(chan struct{})
+	close(done)
+	server.Done = done
+	stream := request("GET", "/api/events?view=/jobs&status=Queued", "", nil, cookie)
+	if !stream.Flushed || stream.Header().Get("Content-Type") != "text/event-stream" || !strings.Contains(stream.Body.String(), `"Status":"Queued"`) {
+		t.Fatalf("unexpected event stream: %s", stream.Body)
+	}
+	if got := request("POST", "/api/logout", origin, form, cookie).Code; got != 200 {
 		t.Fatalf("logout failed: %d", got)
 	}
 	if got := request("GET", "/admin", "", nil, cookie).Code; got != 303 {
@@ -254,34 +274,30 @@ func loadFixture(t *testing.T, dir string) github.Settings {
 	return settings
 }
 
-func TestSignInPreferencesAndAssets(t *testing.T) {
+func TestStaticEntryAndAssets(t *testing.T) {
 	server, err := New(Options{Authenticate: func(string, string) bool { return false }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := server.Handler()
-	for _, test := range []struct{ lang, theme, heading string }{
-		{"", "", "Anmelden"}, {"en", "light", "Sign in"}, {"de", "dark", "Anmelden"}, {"unknown", "unknown", "Anmelden"},
-	} {
-		req := httptest.NewRequest("GET", "http://localhost/login", nil)
-		req.Header.Set("Accept-Language", "de-DE,de;q=0.9")
-		req.AddCookie(&http.Cookie{Name: "rr_lang", Value: test.lang})
-		req.AddCookie(&http.Cookie{Name: "rr_theme", Value: test.theme})
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, req)
-		theme := test.theme
-		if theme == "" || theme == "unknown" {
-			theme = "auto"
-		}
-		body := recorder.Body.String()
-		if !strings.Contains(body, "<h1>"+test.heading+"</h1>") || !strings.Contains(body, `data-theme="`+theme+`"`) || !strings.Contains(body, "/assets/mark.svg") {
-			t.Errorf("preferences not applied: %+v", test)
-		}
-	}
-	for _, asset := range []string{"ui.css", "ui.js", "mark.svg", "cluster.svg", "runrs-runr-github-app.png"} {
+	get := func(path string) *httptest.ResponseRecorder {
 		res := httptest.NewRecorder()
-		handler.ServeHTTP(res, httptest.NewRequest("GET", "http://localhost/assets/"+asset, nil))
-		if res.Code != 200 || res.Body.Len() == 0 {
+		handler.ServeHTTP(res, httptest.NewRequest("GET", "http://localhost"+path, nil))
+		return res
+	}
+	index := get("/login")
+	if index.Code != 200 || !strings.Contains(index.Body.String(), `<div id="app"></div>`) || strings.Contains(index.Body.String(), "<form") {
+		t.Fatalf("login must serve the static SPA: %s", index.Body)
+	}
+	if !strings.Contains(index.Header().Get("Content-Security-Policy"), "connect-src 'self'") {
+		t.Fatal("same-origin API requests must be permitted")
+	}
+	assets := regexp.MustCompile(`/static/[^"]+\.(js|css)`).FindAllString(index.Body.String(), -1)
+	if len(assets) < 2 {
+		t.Fatal("missing bundled JavaScript or stylesheet")
+	}
+	for _, asset := range append(assets, "/assets/mark.svg", "/assets/cluster.svg", "/assets/runrs-runr-github-app.png") {
+		if res := get(asset); res.Code != 200 || res.Body.Len() == 0 {
 			t.Errorf("missing asset %s", asset)
 		}
 	}

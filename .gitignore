@@ -3,3 +3,6 @@
 /config/
 /runrs-runr-controller.exe
 /agent.exe
+
+/internal/webui/node_modules/
+/internal/webui/dist/

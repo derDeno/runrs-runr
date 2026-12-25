@@ -1,9 +1,17 @@
+FROM --platform=$BUILDPLATFORM node:24-alpine AS webui
+WORKDIR /ui
+COPY internal/webui/package*.json ./
+RUN npm ci
+COPY internal/webui/ ./
+RUN npm run build
+
 FROM golang:1.26 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY --from=webui /ui/dist ./internal/webui/dist
 ARG RUNRS_RUNR_VERSION=devel
 ARG RUNRS_RUNR_REVISION
 RUN CGO_ENABLED=0 go build -trimpath \

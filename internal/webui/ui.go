@@ -1,35 +1,66 @@
-// Package webui shares navigation, translations and static assets across controller views.
+// Package webui serves the embedded Vue application and its navigation metadata.
 package webui
 
 import (
 	"embed"
-	"fmt"
-	"html/template"
+	"encoding/json"
+	"io/fs"
 	"net/http"
-	"strings"
 )
 
-//go:embed assets/*
-var assets embed.FS
+//go:embed dist assets
+var files embed.FS
 
-var Assets = http.FileServerFS(assets)
+var Assets = http.FileServerFS(files)
 
-const Policy = "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+func Static() http.Handler {
+	dist, err := fs.Sub(files, "dist")
+	if err != nil {
+		panic(err)
+	}
+	return http.FileServerFS(dist)
+}
 
-//go:embed shell.html
-var shell string
+// PrimeVue inserts an empty style element and its accessibility rules even
+// in unstyled mode. Permit just those two contents, keeping style attributes blocked.
+const Policy = "default-src 'none'; connect-src 'self'; style-src 'self'; " +
+	"style-src-elem 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' 'sha256-Fd0QD0FqL+7/xbtxgLdOiaqgrzQ+aCPAt30l0g1PmgI='; " +
+	"img-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+func Headers(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", Policy)
+	w.Header().Set("Referrer-Policy", "same-origin")
+}
+
+func Index(w http.ResponseWriter, r *http.Request) {
+	// The HTML is identical for every route, user and language.
+	http.ServeFileFS(w, r, files, "dist/index.html")
+}
+
+func JSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func Navigate(w http.ResponseWriter, path string) {
+	JSON(w, http.StatusOK, map[string]string{"Redirect": path})
+}
 
 type Page struct {
-	Lang, Theme, Title, CSRF string
-	Managed                  bool
-	Notice                   string
-	NoticeError              bool
+	Title, CSRF    string
+	Managed        bool
+	Notice         string
+	NoticeError    bool
+	Links, Parents []Link
 }
 
 func New(r *http.Request, title, csrf string, managed bool) Page {
-	p := Page{Title: title, CSRF: csrf, Managed: managed, Lang: Language(r), Theme: "auto"}
-	if theme, err := r.Cookie("rr_theme"); err == nil && (theme.Value == "dark" || theme.Value == "light") {
-		p.Theme = theme.Value
+	p := Page{Title: title, CSRF: csrf, Managed: managed}
+	if csrf != "" {
+		p.Links, p.Parents = p.Settings(), p.BreadcrumbParents()
 	}
 	if r.Method == http.MethodGet {
 		switch r.URL.Query().Get("notice") {
@@ -44,16 +75,6 @@ func New(r *http.Request, title, csrf string, managed bool) Page {
 		}
 	}
 	return p
-}
-
-func Language(r *http.Request) string {
-	if lang, err := r.Cookie("rr_lang"); err == nil && (lang.Value == "de" || lang.Value == "en") {
-		return lang.Value
-	}
-	if strings.HasPrefix(strings.ToLower(r.Header.Get("Accept-Language")), "de") {
-		return "de"
-	}
-	return "en"
 }
 
 type Link struct {
@@ -78,25 +99,18 @@ func (p Page) Settings() []Link {
 	return links
 }
 
-type Templates map[string]*template.Template
-
-// Compile one immutable template set per language. Never translate user data.
-func Parse(source string) Templates {
-	views := Templates{}
-	for _, lang := range []string{"en", "de"} {
-		views[lang] = template.Must(template.New("ui").Funcs(template.FuncMap{
-			"t":   func(value any) string { return Translate(lang, fmt.Sprint(value)) },
-			"mib": func(b uint64) uint64 { return b >> 20 },
-		}).Parse(shell + source))
+func (p Page) BreadcrumbParents() []Link {
+	if p.Title == "Assignment history" {
+		return []Link{{Title: "Assignments", URL: "/assignments"}}
 	}
-	return views
-}
-
-func Translate(lang, key string) string {
-	if lang == "de" {
-		if value, ok := german[key]; ok {
-			return value
+	settings := Link{Title: "Settings", URL: "/admin"}
+	for _, link := range p.Settings() {
+		if p.Title == link.Title {
+			return []Link{settings}
+		}
+		if p.Title == "Create a GitHub App" && link.Title == "GitHub Apps" {
+			return []Link{settings, link}
 		}
 	}
-	return key
+	return nil
 }

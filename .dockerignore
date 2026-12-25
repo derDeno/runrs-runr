@@ -5,3 +5,6 @@
 !cmd/**
 !internal/
 !internal/**
+
+internal/webui/node_modules/
+internal/webui/dist/

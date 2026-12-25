@@ -29,9 +29,9 @@ func TestBootstrapWindowAndOrigin(t *testing.T) {
 		server.bootstrap(w, r)
 		return w
 	}
-	setup := request("GET", publishedAddress+"/setup", "", "")
+	setup := request("GET", publishedAddress+"/api/setup", "", "")
 	if setup.Code != http.StatusOK ||
-		!strings.Contains(setup.Body.String(), `minlength="6"`) || strings.Contains(setup.Body.String(), `name="code"`) {
+		!strings.Contains(setup.Body.String(), `"MinPassword":6`) || strings.Contains(setup.Body.String(), `"code"`) {
 		t.Fatalf("unexpected setup response: %d %s", setup.Code, setup.Body)
 	}
 	if policy := setup.Header().Get("Referrer-Policy"); policy != "same-origin" {
@@ -39,7 +39,7 @@ func TestBootstrapWindowAndOrigin(t *testing.T) {
 	}
 	const password = "password=secret&confirmation=secret"
 	for _, origin := range []string{"http://example.test", "http://192.0.2.10:5015", "null", ""} {
-		if w := request("POST", publishedAddress+"/setup", origin, password); w.Code != http.StatusForbidden {
+		if w := request("POST", publishedAddress+"/api/setup", origin, password); w.Code != http.StatusForbidden {
 			t.Fatalf("POST with origin %q returned %d", origin, w.Code)
 		}
 	}
@@ -48,13 +48,13 @@ func TestBootstrapWindowAndOrigin(t *testing.T) {
 		"password=secret&confirmation=wrong",
 		"password=%C3%A4%C3%A4%C3%A4%C3%A4%C3%A4&confirmation=%C3%A4%C3%A4%C3%A4%C3%A4%C3%A4",
 	} {
-		if w := request("POST", publishedAddress+"/setup", publishedAddress, body); w.Code != http.StatusBadRequest {
+		if w := request("POST", publishedAddress+"/api/setup", publishedAddress, body); w.Code != http.StatusBadRequest {
 			t.Fatalf("invalid password submission returned %d", w.Code)
 		}
 	}
 	server.deadline = time.Now().Add(-time.Second)
 	for _, method := range []string{"GET", "POST"} {
-		if w := request(method, publishedAddress+"/setup", publishedAddress, password); w.Code != http.StatusGone {
+		if w := request(method, publishedAddress+"/api/setup", publishedAddress, password); w.Code != http.StatusGone {
 			t.Fatalf("expired setup %s returned %d", method, w.Code)
 		}
 	}
@@ -154,26 +154,27 @@ func TestSetupSections(t *testing.T) {
 	cfg.Apps = []managedApp{{ManagedApp: github.ManagedApp{Credentials: github.Credentials{Name: "ci-app"}}, Slug: "ci-app"}}
 	cfg.Hosts["linux-01"] = managedHost{Platform: "linux-arm64", Profiles: []string{"linux"}, TrustedDocker: false}
 	server := &managedServer{config: cfg}
-	for _, test := range []struct{ section, title, field string }{
-		{"network", "Netzwerk", `name="controller_origin"`},
-		{"github", "GitHub Apps", `value="remove-app"`},
-		{"hosts&host=linux-01", "Host-Einrichtung", `value="linux-arm64" selected`},
-		{"profiles", "Runner-Profile", `name="ram_mib"`},
-		{"verify", "Test-Workflow", "Testjob ausführen"},
+	for section, title := range map[string]string{
+		"network": "Network", "github": "GitHub Apps", "hosts&host=linux-01": "Host setup", "profiles": "Runner profiles", "verify": "Test workflow",
 	} {
-		req := httptest.NewRequest("GET", "/admin/configuration?section="+test.section, nil)
-		req.Header.Set("Accept-Language", "de")
+		req := httptest.NewRequest("GET", "/api/admin/configuration?section="+section, nil)
 		res := httptest.NewRecorder()
 		server.configure(res, req)
-		body := res.Body.String()
-		if res.Code != 200 || !strings.Contains(body, "<h1>"+test.title+"</h1>") || !strings.Contains(body, test.field) || !strings.Contains(body, "</html>") || strings.Count(body, `aria-current="page"`) != 1 {
-			t.Errorf("incomplete section %s: %s", test.section, body)
+		var view setupView
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &view) != nil || view.Title != title || !view.Managed {
+			t.Fatalf("unexpected setup section %s: %s", section, res.Body)
 		}
-		if test.section != "network" && strings.Contains(body, `name="agent_origin"`) {
-			t.Errorf("network form leaked into %s", test.section)
+		if parents := view.BreadcrumbParents(); len(parents) != 1 || parents[0].URL != "/admin" {
+			t.Errorf("missing settings parent for %s", section)
 		}
-		if test.section == "network" && !strings.Contains(body, `value="shared" selected`) {
+		if section == "network" && view.AdminAccess != "shared" {
 			t.Error("new installations should share the controller address")
+		}
+		if section == "hosts&host=linux-01" && view.Host.Platform != "linux-arm64" {
+			t.Error("selected host missing from response")
+		}
+		if strings.Contains(res.Body.String(), "PrivateKey") || strings.Contains(res.Body.String(), "WebhookSecret") || strings.Contains(res.Body.String(), "CAKey") {
+			t.Error("configuration response exposes credentials")
 		}
 	}
 }

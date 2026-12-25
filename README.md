@@ -277,13 +277,21 @@ statectl -data=/restored-state restore /backups/controller.tar.gz
 
 Restore into an empty volume, then start the controller with the recovered volume and the matching configuration and keys. Restored state pauses new starts and invalidates stored host reports and pending invitations. Verify the fresh reports, runner registrations, and any access changes made since the backup in Administration before resuming starts. Keep agent state directories on their original hosts.
 
-## Run the tests
+## Build the web UI and run the tests
 
-With Go 1.26 installed, run:
+The controller serves a Vue 3 single-page application. Docker and the release workflow build it automatically. For a local build, install Node.js 24 and Go 1.26, then run these commands from the repository root. Rebuild the UI after editing it so the next Go build embeds the updated files.
 
 ```sh
+npm --prefix internal/webui ci
+npm --prefix internal/webui test
+npm --prefix internal/webui run build
 go test ./...
+go build ./cmd/runrs-runr-controller
 ```
+
+The resulting controller binary serves the compiled assets directly. Node.js is only needed during development and builds. For live editing, run a local controller on port 8080, start `npm --prefix internal/webui run dev` and open `/setup` or `/login` on the Vite server.
+
+The browser reads JSON from `/api/overview`, `/api/jobs`, `/api/assignments` and the corresponding `/api/admin` paths. Writes use same-origin form-encoded POST requests with the existing session and CSRF checks. The host enrollment download returns a gzip archive. When using a reverse proxy, forward `/api/`, `/static/` and `/assets/` to the private controller and disable response buffering for `/api/events`. This authenticated event stream checks for dashboard or host changes every four seconds.
 
 The tests use temporary SQLite databases, local HTTP and TLS servers, and a simulated runner. They require no GitHub credentials or runner registration. On a Linux Docker host, an optional test also checks the real container lifecycle with intentionally unusable runner configuration.
 

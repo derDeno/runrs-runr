@@ -80,22 +80,19 @@ func TestWebhookPersistsAcrossRestartAndIsIdempotent(t *testing.T) {
 	}
 	assertStates(t, o, completed)
 
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/jobs", nil)
-	o.Queue(rec, req, webui.New(req, "Job queue", "", false))
-	html := rec.Body.String()
-	if rec.Code != 200 || !strings.Contains(html, "Build &lt;demo&gt;") || !strings.Contains(html, "/actions/runs/50/job/30") {
-		t.Fatalf("unexpected dashboard response: %d %s", rec.Code, html)
+	req := httptest.NewRequest(http.MethodGet, "/api/jobs", nil)
+	page, err := o.Queue(req, webui.New(req, "Job queue", "", false))
+	raw, encodeErr := json.Marshal(page)
+	if err != nil || encodeErr != nil || !strings.Contains(string(raw), `Build \u003cdemo\u003e`) || !strings.Contains(string(raw), "/actions/runs/50/job/30") || !strings.Contains(string(raw), `"State":"Completed"`) {
+		t.Fatalf("unexpected dashboard response: %s, %v", raw, err)
 	}
-	req = httptest.NewRequest("GET", "/jobs?status=Queued", nil)
-	req.Header.Set("Accept-Language", "de")
-	rec = httptest.NewRecorder()
-	o.Queue(rec, req, webui.New(req, "Job queue", "", false))
-	if strings.Contains(rec.Body.String(), "Build &lt;demo&gt;") || !strings.Contains(rec.Body.String(), "Keine Jobs passen zu diesen Filtern.") {
-		t.Error("job status filter or translation missing")
+	req = httptest.NewRequest("GET", "/api/jobs?status=Queued", nil)
+	page, err = o.Queue(req, webui.New(req, "Job queue", "", false))
+	if err != nil || len(page.Jobs) != 0 {
+		t.Error("job status filter missing")
 	}
 	for _, path := range []string{"/", "/readyz", "/simulation/claim"} {
-		rec = httptest.NewRecorder()
+		rec := httptest.NewRecorder()
 		o.WebhookHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("webhook listener exposes %s", path)

@@ -1,0 +1,168 @@
+import { nextTick, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useUI } from './store'
+import type { Config } from './api'
+
+function download(blob: Blob, filename: string) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = filename
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+}
+
+export function useController() {
+  const ui = useUI()
+  const route = useRoute()
+  const router = useRouter()
+  const failed = ref('')
+  const offline = ref(false)
+  const version = ref(0)
+  let stream: EventSource | undefined
+  let request: AbortController | undefined
+  let cleaned = ''
+
+  function stop() {
+    request?.abort()
+    stream?.close()
+    stream = undefined
+    offline.value = false
+  }
+  onUnmounted(stop)
+
+  function live(view: string, query: URLSearchParams) {
+    if (!['/overview', '/jobs', '/assignments', '/admin/hosts'].includes(view)) return
+    query.set('view', view)
+    const source = new EventSource('/api/events?' + query)
+    stream = source
+    source.onmessage = (e) => {
+      if (source !== stream) return
+      offline.value = false
+      ui.page = JSON.parse(e.data)
+    }
+    source.addEventListener('expired', () => {
+      if (source === stream) void router.replace('/login')
+    })
+    source.onerror = () => {
+      if (source !== stream) return
+      offline.value = true
+      // A rejected reconnect (e.g. expired session) needs a normal status check.
+      if (source.readyState === EventSource.CLOSED) void load()
+    }
+  }
+
+  async function load() {
+    stop()
+    const current = new AbortController()
+    request = current
+    const path = route.path === '/' ? '/overview' : route.path
+    const url = new URL(route.fullPath, location.origin)
+    failed.value = ''
+    ui.page = undefined
+    ui.invitation = undefined
+    ui.busy = false
+    version.value++
+    try {
+      const res = await fetch('/api' + path + url.search, { signal: current.signal })
+      if (current.signal.aborted) return
+      if (res.status === 401) return void router.replace('/login')
+      if (!res.headers.get('Content-Type')?.includes('application/json')) {
+        failed.value = (await res.text()).trim() || 'Could not load controller data.'
+        return
+      }
+      const data = await res.json()
+      if (current.signal.aborted) return
+      if (data.Redirect) return void router.replace(data.Redirect)
+      if (!data.Title) {
+        failed.value = data.Notice || 'Could not load controller data.'
+        return
+      }
+      ui.page = data
+      if (data.Notice) ui.notify(data.Notice, data.NoticeError)
+      const callback =
+        path === '/admin/configuration' &&
+        (url.searchParams.has('code') || url.searchParams.get('action') === 'manifest')
+      if (url.searchParams.has('notice') || callback) {
+        url.searchParams.delete('notice')
+        if (callback) {
+          url.search = '?section=github'
+        }
+        cleaned = url.pathname + url.search + url.hash
+        await router.replace(cleaned)
+      }
+      if (current.signal.aborted) return
+      live(path, url.searchParams)
+      await nextTick()
+      if (route.hash) document.getElementById(route.hash.slice(1))?.scrollIntoView()
+    } catch {
+      if (!current.signal.aborted) failed.value = 'Could not load controller data.'
+    }
+  }
+
+  watch(
+    () => route.fullPath,
+    (path) => {
+      if (path === cleaned) {
+        cleaned = ''
+        return
+      }
+      ui.notice = undefined
+      void load()
+    },
+    { immediate: true },
+  )
+
+  async function submit(event: SubmitEvent) {
+    const form = event.target as HTMLFormElement
+    // The action submit button shadows HTMLFormElement.action.
+    const url = new URL(form.getAttribute('action')!, location.origin)
+    // Only the explicit GitHub registration form leaves the application.
+    if (url.origin === 'https://github.com' && form.elements.namedItem('manifest')) return
+    event.preventDefault()
+    if (ui.busy || !ui.page || url.origin !== location.origin) return
+    const question = event.submitter?.dataset.confirm
+    if (question && !window.confirm(question)) return
+    const body = new URLSearchParams()
+    for (const [key, value] of new FormData(form, event.submitter)) body.append(key, String(value))
+    if (form.method === 'get') {
+      await router.push({ path: url.pathname, query: Object.fromEntries(body) })
+      return
+    }
+    if (ui.page.CSRF) body.set('csrf', ui.page.CSRF)
+    if (url.pathname === '/admin/configuration') body.set('revision', String((ui.page as Config).Revision))
+    const current = request!
+    ui.busy = true
+    try {
+      const res = await fetch('/api' + url.pathname, { method: 'POST', body, signal: current.signal })
+      if (current.signal.aborted) return
+      if (res.status === 401 && route.path !== '/login') return void router.replace('/login')
+      const file = res.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)
+      if (res.ok && file) {
+        download(await res.blob(), file[1])
+        return
+      }
+      if (!res.headers.get('Content-Type')?.includes('application/json')) {
+        ui.notify((await res.text()).trim() || 'Request failed.', true)
+        return
+      }
+      const data = await res.json()
+      if (current.signal.aborted) return
+      if (data.Redirect) {
+        if (route.path === '/setup' || data.Redirect.startsWith('https://')) location.replace(data.Redirect)
+        else await router.replace(data.Redirect)
+        return
+      }
+      if (data.Notice) ui.notify(data.Notice, !res.ok || data.NoticeError)
+      if (data.Invitation) {
+        ui.invitation = data
+        form.reset()
+      }
+      if (data.Manifest || data.Expired) ui.page = data
+    } catch {
+      if (!current.signal.aborted) ui.notify('Request failed.', true)
+    } finally {
+      if (!current.signal.aborted) ui.busy = false
+    }
+  }
+  return { failed, offline, version, load, submit }
+}

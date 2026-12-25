@@ -27,6 +27,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/scheduler"
 	"github.com/derDeno/runrs-runr/internal/sqlite"
 	"github.com/derDeno/runrs-runr/internal/state"
+	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 const setupWindow = 15 * time.Minute
@@ -311,7 +312,8 @@ func (m *managedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (m *managedServer) serveRequest(w http.ResponseWriter, r *http.Request, agent bool) {
 	// Configuration has its own write lock and shares administrator sessions with
 	// the active runtime. Normal requests hold the read lock for their duration.
-	if !agent && r.URL.Path == "/admin/configuration" {
+	// Streams stop when their runtime closes, without blocking configuration writes.
+	if !agent && (r.URL.Path == "/api/admin/configuration" || r.URL.Path == "/api/events") {
 		if active := m.active.Load(); active != nil {
 			active.admin.ServeHTTP(w, r)
 			return
@@ -330,6 +332,8 @@ func (m *managedServer) serveRequest(w http.ResponseWriter, r *http.Request, age
 		active.agents.ServeHTTP(w, r)
 	case strings.HasPrefix(r.URL.Path, "/webhooks/github/"):
 		active.webhooks.ServeHTTP(w, r)
+	case r.URL.Path == "/api/setup":
+		webui.Navigate(w, "/login")
 	case r.URL.Path == "/setup":
 		http.Redirect(w, r, "/admin/configuration", http.StatusSeeOther)
 	default:

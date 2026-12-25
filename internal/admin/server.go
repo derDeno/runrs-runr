@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	_ "embed"
 	"errors"
 	"log/slog"
 	"net"
@@ -23,15 +22,11 @@ import (
 	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
-//go:embed pages.html
-var pages string
-
-var templates = webui.Parse(pages)
-
 const sessionName = "runner_session"
 const sessionLifetime = 8 * time.Hour
 
 type Options struct {
+	Done         <-chan struct{}
 	Origin       string
 	Observer     *github.Observer
 	Store        *control.Store
@@ -80,38 +75,54 @@ func New(options Options) (*Server, error) {
 	return &Server{Options: options, Access: options.Access}, nil
 }
 
+var dashboards = map[string]string{
+	"/overview": "Overview", "/jobs": "Job queue", "/assignments": "Assignments",
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", s.Observer.Ready)
 	mux.Handle("GET /assets/", webui.Assets)
-	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /static/", webui.Static())
+	mux.HandleFunc("GET /login", webui.Index)
+	mux.HandleFunc("GET /api/login", func(w http.ResponseWriter, r *http.Request) {
 		s.signIn(w, r, http.StatusOK, "")
 	})
-	mux.HandleFunc("POST /login", s.login)
-	mux.Handle("POST /logout", s.protected(http.HandlerFunc(s.logout)))
-	for path, title := range map[string]string{"/{$}": "Overview", "/jobs": "Job queue", "/assignments": "Assignments"} {
-		mux.Handle("GET "+path, s.protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Keep bookmarked filters from the original queue at /.
-			if title == "Overview" && r.URL.RawQuery != "" {
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.Handle("POST /api/logout", s.protected(http.HandlerFunc(s.logout)))
+	add := func(path string, handler http.HandlerFunc) {
+		route := path
+		if path == "/overview" {
+			route = "/{$}"
+		}
+		mux.Handle("GET "+route, s.protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if path == "/overview" && r.URL.RawQuery != "" {
 				http.Redirect(w, r, "/jobs?"+r.URL.RawQuery, http.StatusSeeOther)
 				return
 			}
-			s.Observer.Queue(w, r, webui.New(r, title, CSRF(r), s.Managed))
+			webui.Index(w, r)
 		})))
+		mux.Handle("GET /api"+path, s.protected(handler))
+	}
+	for path := range dashboards {
+		add(path, s.page)
 	}
 	for path := range adminPages {
-		mux.Handle("GET "+path, s.protected(http.HandlerFunc(s.page)))
+		add(path, s.page)
 	}
-	mux.Handle("POST /admin", s.protected(http.HandlerFunc(s.change)))
-	mux.Handle("GET /admin/runner", s.protected(http.HandlerFunc(s.runner)))
+	add("/admin/runner", s.runner)
+	mux.Handle("GET /api/events", s.protected(http.HandlerFunc(s.events)))
+	mux.Handle("POST /api/admin", s.protected(http.HandlerFunc(s.change)))
 	if s.Configure != nil {
-		mux.Handle("/admin/configuration", s.protected(s.Configure))
+		add("/admin/configuration", s.Configure.ServeHTTP)
+		mux.Handle("POST /api/admin/configuration", s.protected(s.Configure))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", webui.Policy)
-		w.Header().Set("Referrer-Policy", "same-origin")
+		webui.Headers(w)
+		if s.Managed {
+			// A managed SPA can submit a GitHub App manifest from any entry route.
+			w.Header().Set("Content-Security-Policy", webui.Policy+" https://github.com")
+		}
 		if r.URL.Path != "/readyz" && !s.validOrigin(r) {
 			http.Error(w, "administrator origin rejected", http.StatusForbidden)
 			return
@@ -243,7 +254,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if s.Managed && len(s.Observer.Connections()) == 0 {
 		destination = "/admin/configuration"
 	}
-	http.Redirect(w, r, destination, http.StatusSeeOther)
+	webui.Navigate(w, destination)
 }
 
 func (s *Server) protected(next http.Handler) http.Handler {
@@ -256,7 +267,7 @@ func (s *Server) protected(next http.Handler) http.Handler {
 			s.mu.Unlock()
 		}
 		if !current.expires.After(time.Now()) {
-			if r.Method == http.MethodGet {
+			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") {
 				http.Redirect(w, r, "/login", http.StatusSeeOther)
 			} else {
 				s.signIn(w, r, http.StatusUnauthorized, "Your session has expired. Sign in again.")
@@ -265,7 +276,7 @@ func (s *Server) protected(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodPost {
 			limit := int64(16 << 10)
-			if r.URL.Path == "/admin/configuration" {
+			if r.URL.Path == "/api/admin/configuration" {
 				limit = 128 << 10
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -284,7 +295,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	delete(s.sessions, current.key)
 	s.mu.Unlock()
 	http.SetCookie(w, s.cookie(r, "", -1))
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	webui.Navigate(w, "/login")
 }
 
 func (s *Server) cookie(r *http.Request, value string, maxAge int) *http.Cookie {
@@ -304,18 +315,9 @@ func CSRF(r *http.Request) string {
 }
 
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request, status int, message string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
 	p := webui.New(r, "Sign in", "", s.Managed)
 	if message != "" {
 		p.Notice, p.NoticeError = message, true
 	}
-	s.render(w, p, "login", p)
-}
-
-func (s *Server) render(w http.ResponseWriter, ui webui.Page, page string, data any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := templates[ui.Lang].ExecuteTemplate(w, page, data); err != nil {
-		s.Logger.Warn("send administrator view", "error", err)
-	}
+	webui.JSON(w, status, p)
 }

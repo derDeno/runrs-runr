@@ -11,6 +11,7 @@ import (
 
 	"github.com/derDeno/runrs-runr/internal/admin"
 	"github.com/derDeno/runrs-runr/internal/github"
+	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 type manifestRequest struct {
@@ -63,11 +64,11 @@ func (m *managedServer) beginManifest(w http.ResponseWriter, r *http.Request) er
 	}
 	m.manifests[state] = manifestRequest{name, view.CSRF, view.Revision, time.Now().Add(15 * time.Minute)}
 	m.manifestMu.Unlock()
-	view.Title = "Create a GitHub App"
-	renderSetup(w, view.Page, "manifest", struct {
+	view.Page = webui.New(r, "Create a GitHub App", view.CSRF, true)
+	webui.JSON(w, http.StatusOK, struct {
 		setupView
 		Target, Manifest string
-	}{view, target + "?state=" + state, string(payload)}, http.StatusOK)
+	}{view, target + "?state=" + state, string(payload)})
 	return nil
 }
 
@@ -93,10 +94,10 @@ func (m *managedServer) finishManifest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		view := m.view(r)
 		view.Notice, view.NoticeError = err.Error(), true
-		renderSetup(w, view.Page, "configuration", view, http.StatusBadRequest)
+		webui.JSON(w, http.StatusBadRequest, view)
 		return
 	}
-	http.Redirect(w, r, "/admin/configuration?app="+pending.Name+"&notice=saved", http.StatusSeeOther)
+	webui.Navigate(w, "/admin/configuration?app="+pending.Name+"&notice=saved")
 }
 
 func (m *managedServer) addApp(r *http.Request, credentials github.Credentials, version int) error {

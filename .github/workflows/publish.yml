@@ -61,6 +61,9 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+      - name: Test and build the web UI
+        working-directory: internal/webui
+        run: npm ci && npm test && npm run build
       - run: go test ./...
 
   native:
@@ -86,6 +89,10 @@ jobs:
         if: matrix.component != 'runner'
         with:
           go-version-file: go.mod
+      - name: Build the embedded web UI
+        if: matrix.component == 'controller'
+        working-directory: internal/webui
+        run: npm ci && npm run build
       - name: Build native archives
         run: |
           pkg=github.com/derDeno/runrs-runr/internal/buildinfo

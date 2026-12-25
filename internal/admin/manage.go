@@ -49,7 +49,6 @@ var adminPages = map[string]string{
 type managementPage struct {
 	webui.Page
 	ControllerBuild         buildinfo.Info
-	Invitation, Command     string
 	Pilot, Paused, HasHosts bool
 	Connections             []connectionView
 	Hosts                   []hostView
@@ -57,42 +56,37 @@ type managementPage struct {
 	History                 []control.Audit
 }
 
-func (s *Server) page(w http.ResponseWriter, r *http.Request) {
-	s.management(w, r, r.URL.Path, "", "", "")
-}
-
-func (s *Server) management(w http.ResponseWriter, r *http.Request, path, notice, invitation, command string) {
+func (s *Server) management(r *http.Request, path string) (managementPage, error) {
 	ctx := r.Context()
 	state, err := s.Store.Read(ctx)
 	if err != nil {
-		http.Error(w, "operator settings unavailable", http.StatusServiceUnavailable)
-		return
+		return managementPage{}, errors.New("operator settings unavailable")
 	}
 	data := managementPage{
 		ControllerBuild: buildinfo.Current(),
 		Page:            webui.New(r, adminPages[path], CSRF(r), s.Managed),
-		Invitation:      invitation, Command: command,
-		Pilot: s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
+		Pilot:           s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
 	}
-	if notice != "" {
-		data.Notice, data.NoticeError = notice, invitation == ""
-	}
-	for _, connection := range s.Observer.Connections() {
-		entry := connectionView{Connection: connection, State: state.Installation(connection.ID),
-			Pilot: s.pilotEnabled(state, connection.ID)}
-		for _, repo := range connection.Repositories {
-			entry.Repos = append(entry.Repos, repositoryView{Repository: repo, Selected: !state.ExcludedRepos[control.RepositoryKey(connection.ID, repo.ID)]})
+	if path == "/admin" || path == "/admin/github" {
+		for _, connection := range s.Observer.Connections() {
+			entry := connectionView{Connection: connection, State: state.Installation(connection.ID),
+				Pilot: s.pilotEnabled(state, connection.ID)}
+			for _, repo := range connection.Repositories {
+				entry.Repos = append(entry.Repos, repositoryView{Repository: repo, Selected: !state.ExcludedRepos[control.RepositoryKey(connection.ID, repo.ID)]})
+			}
+			data.Connections = append(data.Connections, entry)
 		}
-		data.Connections = append(data.Connections, entry)
 	}
 	if s.Hosts != nil && (path == "/admin/hosts" || path == "/admin/limits") {
 		hosts, err := s.Hosts.List(ctx)
 		if err != nil {
-			http.Error(w, "host registry unavailable", http.StatusServiceUnavailable)
-			return
+			return managementPage{}, errors.New("host registry unavailable")
 		}
 		for _, item := range hosts {
-			data.Hosts = append(data.Hosts, hostView{item, item.Poll != nil && time.Since(item.SeenAt) <= 15*time.Second, state.DrainingHosts[item.Name]})
+			if path == "/admin/hosts" {
+				data.Hosts = append(data.Hosts, hostView{item, item.Poll != nil && time.Since(item.SeenAt) <= 15*time.Second, state.DrainingHosts[item.Name]})
+				continue
+			}
 			if data.Pilot && item.Enrollment == "enrolled" {
 				data.Limits = append(data.Limits, limitView{Scope: "host", Name: item.Name, Limits: state.Hosts[item.Name]})
 				if item.Poll != nil {
@@ -105,17 +99,18 @@ func (s *Server) management(w http.ResponseWriter, r *http.Request, path, notice
 			}
 		}
 	}
-	for _, profile := range s.Pilot.ProfileNames() {
-		data.Limits = append(data.Limits, limitView{Scope: "profile", Name: profile, Limits: state.Profiles[profile]})
+	if path == "/admin/limits" {
+		for _, profile := range s.Pilot.ProfileNames() {
+			data.Limits = append(data.Limits, limitView{Scope: "profile", Name: profile, Limits: state.Profiles[profile]})
+		}
 	}
 	if path == "/admin/audit" {
 		data.History, err = s.Store.History(ctx, 40)
 		if err != nil {
-			http.Error(w, "audit log unavailable", http.StatusServiceUnavailable)
-			return
+			return managementPage{}, errors.New("audit log unavailable")
 		}
 	}
-	s.render(w, data.Page, "manage", data)
+	return data, nil
 }
 
 func (s *Server) change(w http.ResponseWriter, r *http.Request) {
@@ -164,18 +159,18 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 		err = errors.New("unknown administrator action")
 	}
 	if err != nil {
-		s.management(w, r, path, clip(err.Error()), "", "")
+		webui.JSON(w, http.StatusBadRequest, map[string]string{"Notice": clip(err.Error())})
 		return
 	}
 	if invitation != "" {
-		s.management(w, r, path, "Enrollment code created", invitation, command)
+		webui.JSON(w, http.StatusOK, map[string]string{"Notice": "Enrollment code created", "Invitation": invitation, "Command": command})
 		return
 	}
 	notice := "saved"
 	if action == "test connection" {
 		notice = "verified"
 	}
-	http.Redirect(w, r, path+"?notice="+notice, http.StatusSeeOther)
+	webui.Navigate(w, path+"?notice="+notice)
 }
 
 func (s *Server) pilotEnabled(policy control.Snapshot, id int64) bool {
@@ -398,7 +393,7 @@ func parseLimits(r *http.Request, maximum int) (control.Limits, error) {
 	if value := r.PostForm.Get("parallel"); value != "" {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 || n > maximum {
-			return limits, fmt.Errorf(webui.Translate(webui.Language(r), "parallel limit must be between 0 and %d"), maximum)
+			return limits, fmt.Errorf("parallel limit must be between 0 and %d", maximum)
 		}
 		limits.Parallel = &n
 	}
@@ -448,7 +443,7 @@ func (s *Server) runner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := webui.New(r, "Assignment history", CSRF(r), s.Managed)
-	s.render(w, p, "runner", struct {
+	webui.JSON(w, http.StatusOK, struct {
 		webui.Page
 		Items []github.AssignmentView
 	}{p, items})

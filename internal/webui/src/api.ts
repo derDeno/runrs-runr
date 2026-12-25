@@ -1,0 +1,166 @@
+export interface Link {
+  Title: string
+  URL: string
+  Icon: string
+  Description: string
+}
+export interface Page {
+  Title: string
+  Managed: boolean
+  CSRF: string
+  Links: Link[]
+  Parents: Link[] | null
+  Notice: string
+  NoticeError: boolean
+}
+export interface Login extends Page {
+  Expired?: boolean
+  MinPassword?: number
+  Minutes?: number
+}
+export interface Assignment {
+  ID: string
+  Organization: string
+  Profile: string
+  Host: string
+  Phase: string
+  Reason: string
+  Updated: string
+  RunnerID: number
+  JobID: number
+}
+interface Job {
+  ID: number
+  RepositoryID: number
+  Organization: string
+  Repository: string
+  Name: string
+  Profile: string
+  Conclusion: string
+  URL: string
+  Attempt: number
+  State: string
+  RunnerID: number
+  Host: string
+  Waiting: { Reason: string; Hosts: string[] | null }
+}
+export interface Dashboard extends Page {
+  Pilot: boolean
+  Queued: number
+  Running: number
+  Completed: number
+  Jobs: Job[] | null
+  Assignments: Assignment[] | null
+  Sync: { Organization: string; Installation: number; LastSuccess: string }[] | null
+  Organization: string
+  Repository: string
+  Host: string
+  Profile: string
+  Status: string
+}
+interface Build {
+  version?: string
+  revision?: string
+}
+export function build(info?: Build) {
+  return (info?.version || 'unknown') + (info?.revision ? ' (commit ' + info.revision + ')' : '')
+}
+export interface Report {
+  resources: {
+    os: string
+    arch: string
+    cpus: number
+    free_ram_bytes: number
+    parallel?: number
+    toolchain_error?: string
+    toolchains?: Record<string, string>
+    disks: { path: string; free_bytes: number }[]
+  }
+  inventory?: {
+    agent: Build
+    runners?: Record<
+      string,
+      { image?: string; image_id?: string; image_build?: Build; github_runner?: string }
+    >
+  }
+  statuses: { id: string; phase: string; reason?: string }[] | null
+}
+interface Host {
+  name: string
+  enrollment: string
+  key_sha256?: string
+  last_seen?: string
+  report?: Report
+  Fresh: boolean
+  Draining: boolean
+}
+interface Repo {
+  id: number
+  name: string
+}
+interface Connection {
+  id: number
+  organization: string
+  App: string
+  State: string
+  Pilot: boolean
+  Repos: (Repo & { Selected: boolean })[]
+}
+interface Limit {
+  Scope: string
+  Name: string
+  Profile: string
+  Limits: Partial<
+    Record<
+      'parallel' | 'reserve_cpu' | 'reserve_ram' | 'reserve_disk' | 'cache_bytes' | 'cache_hours',
+      number
+    >
+  >
+}
+export interface Admin extends Page {
+  ControllerBuild: Build
+  Pilot: boolean
+  Paused: boolean
+  HasHosts: boolean
+  Hosts: Host[] | null
+  Connections: Connection[] | null
+  Limits: Limit[] | null
+  History: { At: string; Actor: string; Action: string; Target: string; Detail: string }[] | null
+}
+interface ManagedHost {
+  Platform: string
+  Profiles: string[] | null
+  TrustedDocker: boolean
+  Accounts: Record<number, string> | null
+}
+interface Installation {
+  ID: number
+  Organization: string
+}
+interface App {
+  Name: string
+  Slug: string
+  HookURL: string
+  Installations: { id: number; organization: string; repositories: Repo[] | null }[] | null
+}
+export interface Config extends Page {
+  Revision: number
+  Parallel: number
+  AdminOrigin: string
+  AgentOrigin: string
+  WebhookOrigin: string
+  AdminAccess: string
+  Apps: App[] | null
+  Hosts: Record<string, ManagedHost> | null
+  Host: ManagedHost
+  HostName: string
+  Profiles: Record<string, { cpus: number; memory_bytes: number; min_free_bytes: number; parallel: number }>
+  Groups: Record<number, string> | null
+  SelectedApp: string
+  SelectedInstallation: Installation
+  Installations: Installation[] | null
+  Repositories: Repo[] | null
+  RunnerGroups: { ID: number; Name: string }[] | null
+  Target?: string
+  Manifest?: string
+}

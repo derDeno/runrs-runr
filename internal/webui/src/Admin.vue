@@ -1,0 +1,137 @@
+<script setup lang="ts">
+import ActionButton from './ActionButton.vue'
+import { t } from './store'
+import { build, type Admin } from './api'
+import Preferences from './Preferences.vue'
+import Icon from './Icon.vue'
+import Connections from './Connections.vue'
+
+defineProps<{ page: Admin }>()
+const fields = [
+  ['parallel', 'parallel', 'Parallel slots'],
+  ['cpu', 'reserve_cpu', 'CPU reserve'],
+  ['ram', 'reserve_ram', 'RAM reserve (bytes)'],
+  ['disk', 'reserve_disk', 'Disk reserve (bytes)'],
+  ['cache_bytes', 'cache_bytes', 'Cache budget (bytes)'],
+  ['cache_hours', 'cache_hours', 'Cache age (hours)'],
+] as const
+</script>
+<template>
+  <template v-if="page.Title === 'Settings'">
+    <div class="tiles">
+      <RouterLink v-for="link in page.Links" :to="link.URL" :key="link.URL">
+        <Icon :name="link.Icon" />
+        <div>
+          <strong>{{ t(link.Title) }}</strong>
+          <small>{{ t(link.Description) }}</small>
+        </div>
+      </RouterLink>
+    </div>
+    <section>
+      <h2>Controller</h2>
+      <p>
+        {{ t('Controller build') }}
+        <code>{{ build(page.ControllerBuild) }}</code>
+      </p>
+      <p>
+        {{
+          t(
+            page.Managed
+              ? 'Managed through this interface'
+              : 'Network, apps and runner profiles are configured in files.',
+          )
+        }}
+      </p>
+      <RouterLink v-if="page.Connections?.length" to="/admin/github" class="items">
+        <span class="tag" v-for="item in page.Connections" :key="item.id">{{ item.organization }}</span>
+      </RouterLink>
+    </section>
+  </template>
+  <section v-else-if="page.Title === 'Appearance'">
+    <h2>{{ t('Browser preferences') }}</h2>
+    <p>{{ t('Changes apply immediately and are saved in this browser.') }}</p>
+    <Preferences expanded />
+  </section>
+  <Connections v-else-if="page.Title === 'GitHub access'" :page="page" />
+  <div v-else-if="page.Title === 'Audit log'" class="table">
+    <table>
+      <thead>
+        <tr>
+          <th>{{ t('Time') }}</th>
+          <th>Administrator</th>
+          <th>{{ t('Action') }}</th>
+          <th>{{ t('Target') }}</th>
+          <th>{{ t('Detail') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="(row, i) in page.History" :key="i">
+          <td>{{ new Date(row.At).toISOString().slice(0, 19).replace('T', ' ') }} UTC</td>
+          <td>{{ row.Actor }}</td>
+          <td>{{ t(row.Action) }}</td>
+          <td>{{ row.Target }}</td>
+          <td>{{ t(row.Detail) }}</td>
+        </tr>
+        <tr v-if="!page.History?.length">
+          <td colspan="5">{{ t('No audit entries.') }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <section v-else-if="!page.Pilot">
+    <h2 v-if="page.Title === 'Scheduling'">{{ t('New jobs') }}</h2>
+    <p>{{ t('The controller is observing GitHub jobs.') }}</p>
+    <template v-if="page.Managed">
+      <p>{{ t('Connect an organization and configure a host to enable scheduling.') }}</p>
+      <div class="items">
+        <RouterLink to="/admin/configuration?section=github">GitHub Apps</RouterLink>
+        <RouterLink to="/admin/configuration?section=hosts">{{ t('Host setup') }}</RouterLink>
+      </div>
+    </template>
+    <p v-else>{{ t('Enable pilot scheduling in the controller configuration to use these settings.') }}</p>
+  </section>
+  <section v-else-if="page.Title === 'Scheduling'">
+    <h2>{{ t('New jobs') }}</h2>
+    <form class="inline" method="post" action="/admin">
+      <span>{{ t(page.Paused ? 'New starts paused' : 'New starts enabled') }}</span>
+      <ActionButton name="action" :value="page.Paused ? 'resume' : 'pause'">
+        {{ t(page.Paused ? 'Resume starts' : 'Pause starts') }}
+      </ActionButton>
+    </form>
+  </section>
+  <template v-else-if="page.Title === 'Resource limits'">
+    <p>
+      {{
+        t(
+          'Limits apply to new starts. Leave parallel slots blank to inherit the configured limit. Cache budgets apply when namespaces become idle.',
+        )
+      }}
+    </p>
+    <article v-for="item in page.Limits" :key="item.Scope + ':' + item.Name + ':' + item.Profile">
+      <details>
+        <summary>
+          {{ t(item.Scope) }} {{ item.Name }}{{ item.Profile ? ' (' + item.Profile + ')' : '' }}
+        </summary>
+        <form class="fields" method="post" action="/admin">
+          <input type="hidden" name="target" :value="item.Name" />
+          <input type="hidden" name="scope" :value="item.Scope" />
+          <input type="hidden" name="profile" :value="item.Profile" />
+          <label v-for="[name, key, title] in fields" :key="key">
+            {{ t(title) }}
+            <input
+              type="number"
+              min="0"
+              :name="name"
+              :value="item.Limits[key] ?? (key === 'parallel' ? '' : 0)"
+            />
+          </label>
+          <label v-if="item.Scope === 'host-profile'">
+            {{ t('Clear host override') }}
+            <input type="checkbox" name="remove" value="true" />
+          </label>
+          <ActionButton name="action" value="limits">{{ t('Save policy') }}</ActionButton>
+        </form>
+      </details>
+    </article>
+  </template>
+</template>

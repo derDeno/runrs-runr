@@ -21,7 +21,7 @@ NATIVE = {
 SHA = re.compile(r"[a-f0-9]{40}")
 CONTROLLER_ONLY = (
     "cmd/runrs-runr-controller/", "cmd/hostctl/", "cmd/statectl/",
-    "internal/admin/", "internal/control/", "internal/github/", "internal/scheduler/", "internal/state/",
+    "internal/webui/", "internal/admin/", "internal/control/", "internal/github/", "internal/scheduler/", "internal/state/",
 )
 
 
