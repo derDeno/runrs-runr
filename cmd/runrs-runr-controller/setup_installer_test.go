@@ -1,0 +1,178 @@
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
+	"github.com/derDeno/runrs-runr/internal/host"
+)
+
+type releaseTransport func(*http.Request) (*http.Response, error)
+
+func (f releaseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestHostRelease(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	const revision = "123456abcdef123456abcdef123456abcdef1234"
+	const dev = "1.2.3-dev+g123456abcdef"
+	const pre = "runrs-runr-1.2.3-dev-g123456abcdef"
+	const mac = "darwin-arm64"
+	const runner = "actions-runner-osx-arm64-2.339.1.tar.gz"
+	digest := "sha256:" + strings.Repeat("a", 64)
+	amd := releaseAsset{"runrs-runr-agent-linux-amd64-latest.tar.gz", digest}
+	arm := releaseAsset{"runrs-runr-agent-linux-arm64-dev.tar.gz", digest}
+	apple := releaseAsset{"runrs-runr-agent-darwin-arm64-dev.tar.gz", digest}
+	for _, tc := range []struct {
+		version, tag, platform string
+		assets                 []releaseAsset
+		want                   error
+	}{
+		{"1.2.3", "v1.2.3", "linux-amd64", []releaseAsset{amd, arm}, nil},
+		{dev, pre, "linux-arm64", []releaseAsset{arm, apple}, nil},
+		{dev, pre, mac, []releaseAsset{apple, {runner, digest}}, nil},
+		{dev, pre, mac, []releaseAsset{apple}, errReleaseAssets},
+		{dev, pre, mac, []releaseAsset{apple, {runner, digest}, {runner, digest}}, errReleaseAssets},
+		{dev, pre, "linux-amd64", []releaseAsset{amd}, errReleaseAssets},
+		{dev, pre, "linux-arm64", []releaseAsset{{arm.Name, "sha256:bad"}}, errReleaseAssets},
+		{"devel", "", "linux-amd64", nil, errNoRelease},
+	} {
+		http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+			if tc.tag == "" || req.URL.String() != "https://api.github.com/repos/derDeno/runrs-runr/releases/tags/"+tc.tag {
+				t.Fatalf("unexpected request %s", req.URL)
+			}
+			data, _ := json.Marshal(map[string]any{"tag_name": tc.tag, "target_commitish": revision, "assets": tc.assets})
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+		})
+		got, err := resolveHostRelease(t.Context(), buildinfo.Info{Version: tc.version, Revision: revision}, tc.platform)
+		if err != tc.want {
+			t.Fatalf("%s %s: %v, want %v", tc.version, tc.platform, err, tc.want)
+		}
+		if err == nil && (got.tag != tc.tag || got.agent != tc.assets[0] || (got.runner.Name == runner) != (tc.platform == mac)) {
+			t.Errorf("unexpected release %+v", got)
+		}
+		if err == nil {
+			_, err = resolveHostRelease(t.Context(), buildinfo.Info{Version: tc.version, Revision: "wrong"}, tc.platform)
+			if err != errNoRelease {
+				t.Errorf("mismatched release revision: %v", err)
+			}
+		}
+	}
+}
+
+func TestMacInstaller(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	release := hostRelease{
+		tag:    "v1.2.3",
+		agent:  releaseAsset{"runrs-runr-agent-darwin-arm64-latest.tar.gz", digest},
+		runner: releaseAsset{"actions-runner-osx-arm64-2.339.1.tar.gz", digest},
+	}
+	script := strings.Replace(macInstaller, "{{PREPARE}}", release.prepare(nil), 1)
+	args := `set -- "$work/` + release.agent.Name + `" "$work/` + release.runner.Name + `" "$flutter"`
+	if !strings.Contains(script, args) || !strings.Contains(script, "shasum -a 256 -c -") || strings.Count(script, "\ndownload '") != 2 {
+		t.Fatal("expected verified agent and runner downloads followed by the Flutter SDK argument")
+	}
+	if out, err := exec.Command("sh", "-n", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("invalid macOS installer: %v, %s", err, out)
+	}
+}
+
+func TestOneTimeInstaller(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl unavailable")
+	}
+	cert, key, err := host.CreateAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := host.ManagedAuthority(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := host.OpenRegistry(t.Context(), filepath.Join(t.TempDir(), "hosts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	invitation, err := registry.Invite(t.Context(), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &managedServer{config: managedConfig{CACert: cert}, registry: registry}
+	m.active.Store(&managedRuntime{})
+	server := httptest.NewUnstartedServer(m)
+	agentTLS := ca.ServerTLS("127.0.0.1")
+	server.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return agentTLS, nil
+	}}
+	server.StartTLS()
+	defer server.Close()
+	m.config.AgentOrigin = server.URL
+	res := httptest.NewRecorder()
+	m.issueInstaller(res, "test", "v1.0.0", pendingInstaller{"secret", invitation})
+	var response struct{ InstallCommand string }
+	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil || strings.Contains(response.InstallCommand, "secret") {
+		t.Fatalf("invalid response: %v", err)
+	}
+	// Capture the script in place of executing any privileged commands.
+	run := func() ([]byte, error) {
+		cmd := exec.Command("sh", "-c", "sudo() { cat \"$2\"; }\n"+response.InstallCommand)
+		return cmd.CombinedOutput()
+	}
+	first, err := run()
+	if err != nil || string(first) != "secret" {
+		t.Fatalf("installer retrieval failed: %v, %s", err, first)
+	}
+	if _, err := run(); err == nil {
+		t.Fatal("replayed download succeeded")
+	}
+	m.installers.Store("revoked", pendingInstaller{"secret", invitation})
+	if err := registry.Revoke(t.Context(), "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, auth := range []string{"", "Bearer invalid", "Bearer revoked"} {
+		req := httptest.NewRequest("GET", "https://example.test/install.sh", nil)
+		req.Header.Set("Authorization", auth)
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, req)
+		if w.Code != 404 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected installer response: %d", w.Code)
+		}
+	}
+}
+
+func TestInstallerChecksDownloadBeforeExtraction(t *testing.T) {
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		t.Skip("sha256sum unavailable")
+	}
+	asset := releaseAsset{"agent.tar.gz", fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("verified")))}
+	release := hostRelease{tag: "v1.0.0", agent: asset}
+	files := []bundleFile{{"agent.json", "literal ' $(false)", 0600}}
+	for _, data := range []string{"verified", "corrupted"} {
+		script := `set -eu
+work=$1
+data=$2
+curl() { printf '%s' "$data" > "$work/agent.tar.gz"; }
+` + release.prepare(files) + `
+[ "$(cat "$bundle_dir/agent.json")" = "literal ' \$(false)" ]
+[ "$1" = "$work/agent.tar.gz" ]
+echo ready`
+		cmd := exec.Command("sh", "-c", script, "test", t.TempDir(), data)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != (data == "verified") || strings.Contains(string(out), "ready") != (data == "verified") {
+			t.Fatalf("download %q: %v, %s", data, err, out)
+		}
+	}
+}

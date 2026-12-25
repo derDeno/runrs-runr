@@ -157,7 +157,7 @@ func setupSection(r *http.Request) string {
 	switch r.PostForm.Get("action") {
 	case "app", "connect", "manifest", "remove-app":
 		return "github"
-	case "host", "bundle":
+	case "host", "bundle", "installer":
 		return "hosts"
 	case "profile":
 		return "profiles"
@@ -272,8 +272,8 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 	switch action := r.PostForm.Get("action"); action {
 	case "manifest":
 		return m.beginManifest(w, r)
-	case "bundle":
-		return m.downloadBundle(w, r)
+	case "bundle", "installer":
+		return m.hostSetup(w, r, action == "installer")
 	case "app":
 		credentials := github.Credentials{
 			Name: value(r, "name"), ClientID: value(r, "client_id"), PrivateKey: value(r, "private_key"), WebhookSecret: value(r, "webhook_secret"),

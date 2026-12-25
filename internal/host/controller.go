@@ -38,6 +38,8 @@ func (r *Registry) InvalidateReports(ctx context.Context) error {
 	return err
 }
 
+const InvitationLifetime = 15 * time.Minute
+
 func (r *Registry) Invite(ctx context.Context, name string) (string, error) {
 	if !identifier.MatchString(name) {
 		return "", errors.New("invalid host name")
@@ -50,11 +52,22 @@ func (r *Registry) Invite(ctx context.Context, name string) (string, error) {
 			code_hash = excluded.code_hash, deadline = excluded.deadline, csr = NULL,
 			approved = 0, revoked = 0, serial = '', previous_serial = '', certificate = '', report = NULL, last_seen = NULL
 		WHERE hosts.revoked = 1 OR (hosts.serial = '' AND hosts.deadline <= ?)`,
-		name, hash[:], time.Now().Add(15*time.Minute).Unix(), time.Now().Unix())
+		name, hash[:], time.Now().Add(InvitationLifetime).Unix(), time.Now().Unix())
 	if err := affected(res, err, "host already registered or has an active invitation"); err != nil {
 		return "", err
 	}
 	return code, nil
+}
+
+// InvitationActive checks that an installer still belongs to an unused,
+// unexpired invitation, even if an administrator has since re-invited the host.
+func (r *Registry) InvitationActive(ctx context.Context, code string) bool {
+	hash := sha256.Sum256([]byte(code))
+	var active bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM hosts WHERE code_hash = ? AND revoked = 0 AND csr IS NULL AND deadline > ?
+	)`, hash[:], time.Now().Unix()).Scan(&active)
+	return err == nil && active
 }
 
 func randBytes() []byte {

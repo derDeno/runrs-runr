@@ -105,6 +105,36 @@ it('keeps only compatible profiles when switching host platforms', async () => {
   expect(get('[name=docker]').hasAttribute('disabled')).toBe(true)
 })
 
+it('requests the install command for the selected host and clears it on navigation', async () => {
+  const { fetch, router } = await open('/admin/configuration?section=hosts', {
+    ...base,
+    Title: 'Host setup',
+    Hosts: { linux: { Platform: 'linux-amd64' }, mac: { Platform: 'darwin-arm64' } },
+    Host: {},
+    Revision: 7,
+  })
+  useUI().preference('lang', 'de')
+  await nextTick()
+  const command = 'echo "start"\ncurl https://controller/install.sh'
+  fetch.mockResolvedValueOnce(json({ InstallCommand: command, HostName: 'mac', Release: 'v1.2.3' }))
+  const button = root.querySelectorAll<HTMLButtonElement>('button[value=installer]')[1]
+  expect(button.textContent).toBe('Installationsbefehl erzeugen')
+  button.click()
+  await vi.waitFor(() => expect(get('#install-mac')).toBeTruthy())
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    name: 'mac',
+    action: 'installer',
+    csrf: 'token',
+    revision: '7',
+  })
+  expect(get('#install-linux')).toBeNull()
+  expect((get('#install-mac') as HTMLTextAreaElement).value).toBe(command)
+  expect(get('#hosts').textContent).toContain('Einmalbefehl (v1.2.3)')
+  fetch.mockResolvedValueOnce(json({ ...base, Title: 'Network' }))
+  await router.push('/admin/configuration')
+  await vi.waitFor(() => expect(useUI().installers).toEqual({}))
+})
+
 it('displays job names as text, preserves filters on live updates and closes the stream on navigation', async () => {
   const close = vi.fn()
   let source: { onmessage: (e: { data: string }) => void }

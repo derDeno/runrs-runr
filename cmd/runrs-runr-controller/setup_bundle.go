@@ -11,12 +11,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
 const dind = "docker:29.10.2-dind"
 
-func (m *managedServer) downloadBundle(w http.ResponseWriter, r *http.Request) error {
+func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automatic bool) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	name := value(r, "name")
@@ -87,14 +88,27 @@ func (m *managedServer) downloadBundle(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
+	var release hostRelease
+	if automatic {
+		release, err = resolveHostRelease(r.Context(), buildinfo.Current(), entry.Platform)
+		if err != nil {
+			return err
+		}
+	}
 	invitation, err := m.registry.Invite(r.Context(), name)
 	if err != nil {
 		return err
 	}
 	files = append(files, bundleFile{"agent.json", string(data) + "\n", 0600},
 		bundleFile{"host-ca.crt", string(cfg.CACert), 0644},
-		bundleFile{"enrollment.code", invitation + "\n", 0600},
-		bundleFile{"install.sh", script, 0700})
+		bundleFile{"enrollment.code", invitation + "\n", 0600})
+	if automatic {
+		script = strings.Replace(script, "{{PREPARE}}", release.prepare(files), 1)
+		m.issueInstaller(w, name, release.tag, pendingInstaller{script, invitation})
+		return nil
+	}
+	script = strings.Replace(script, "{{PREPARE}}", `bundle_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)`, 1)
+	files = append(files, bundleFile{"install.sh", script, 0700})
 	bundle, err := packBundle(files)
 	if err != nil {
 		return err
@@ -130,14 +144,14 @@ func packBundle(files []bundleFile) ([]byte, error) {
 const linuxInstaller = `#!/bin/sh
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
-case "$(uname -m):{{ARCH}}" in x86_64:amd64|aarch64:arm64) ;; *) echo "Wrong host architecture."; exit 1;; esac
+case "$(uname -s):$(uname -m):{{ARCH}}" in Linux:x86_64:amd64|Linux:aarch64:arm64) ;; *) echo "Wrong host platform."; exit 1;; esac
 command -v systemctl >/dev/null
 docker version >/dev/null
 [ ! -e /etc/runrs-runr/host-agent.json ] || { echo "A host agent is already configured."; exit 1; }
-bundle_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+{{PREPARE}}
 tar -xzf "${1:?Pass the Linux agent archive from the corresponding GitHub release.}" -C "$work" runrs-runr-agent
 getent group runrs-runr >/dev/null || groupadd --gid 10001 runrs-runr
 id runrs-runr >/dev/null 2>&1 || useradd --uid 10001 --gid runrs-runr --system --no-create-home --shell /usr/sbin/nologin runrs-runr
@@ -177,17 +191,17 @@ WantedBy=multi-user.target
 const macInstaller = `#!/bin/sh
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
-[ "$(uname -m)" = arm64 ] || { echo "This bundle requires Apple silicon."; exit 1; }
+[ "$(uname -s):$(uname -m)" = Darwin:arm64 ] || { echo "This bundle requires Apple silicon."; exit 1; }
 [ ! -e /private/etc/runrs-runr/agent.json ] || { echo "A host agent is already configured."; exit 1; }
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -showsdks
+umask 077
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+{{PREPARE}}
 agent=${1:?Pass the Apple silicon agent archive.}
 runner=${2:?Pass the matching actions-runner-osx-arm64 archive.}
 flutter=${3:?Pass the absolute path to the prepared arm64 Flutter SDK directory.}
 [ -x "$flutter/bin/flutter" ]
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -showsdks
-bundle_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-umask 077
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 tar -xzf "$agent" -C "$work" runrs-runr-agent
 install -d -o root -g wheel -m 0755 /opt/runrs-runr /private/etc/runrs-runr /private/var/lib/runrs-runr-macos
 install -d -o root -g wheel -m 0700 /private/var/lib/runrs-runr-macos/state

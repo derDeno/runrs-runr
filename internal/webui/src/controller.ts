@@ -60,6 +60,7 @@ export function useController() {
     failed.value = ''
     ui.page = undefined
     ui.invitation = undefined
+    ui.installers = {}
     ui.busy = false
     version.value++
     try {
@@ -153,6 +154,7 @@ export function useController() {
         return
       }
       if (data.Notice) ui.notify(data.Notice, !res.ok || data.NoticeError)
+      if (data.InstallCommand) ui.installers[data.HostName] = data
       if (data.Invitation) {
         ui.invitation = data
         form.reset()

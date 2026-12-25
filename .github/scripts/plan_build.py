@@ -133,6 +133,10 @@ def main():
             baseline = published_image(f"ghcr.io/{repo.lower()}{suffix}:dev")
             if target in affected(changes(baseline, revision))[0]:
                 images.add(target)
+    # Even an image-only controller rebuild needs a release at its exact tag
+    # for host setup. The release reuses unchanged agent and runner archives.
+    if "controller" in images and not native:
+        native.add("controller")
     # A controller image contains native programs and keeps the Go test gate.
     go_tests |= "controller" in images or bool(native & {"controller", "agent"})
     for target in IMAGES:

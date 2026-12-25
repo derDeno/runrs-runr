@@ -21,6 +21,7 @@ export const useUI = defineStore('ui', () => {
   const busy = ref(false)
   const notice = ref<{ message: string; error: boolean }>()
   const invitation = ref<{ Invitation: string; Command: string }>()
+  const installers = ref<Record<string, { InstallCommand: string; Release: string }>>({})
   function notify(message: string, error = false) {
     notice.value = { message, error }
   }
@@ -45,7 +46,7 @@ export const useUI = defineStore('ui', () => {
     else theme.value = value
     notify('Settings saved')
   }
-  return { lang, theme, preference, translate, page, busy, notice, notify, invitation }
+  return { lang, theme, preference, translate, page, busy, notice, notify, invitation, installers }
 })
 export function t(key: string) {
   return useUI().translate(key)

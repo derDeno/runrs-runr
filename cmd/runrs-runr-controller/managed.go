@@ -133,6 +133,7 @@ type managedServer struct {
 
 	manifestMu sync.Mutex
 	manifests  map[string]manifestRequest
+	installers sync.Map // One-time bearer token to pendingInstaller.
 }
 
 func runManaged(ctx context.Context, address, publicHTTPS, data string, log *slog.Logger) error {
@@ -328,6 +329,8 @@ func (m *managedServer) serveRequest(w http.ResponseWriter, r *http.Request, age
 	}
 	defer m.mu.RUnlock()
 	switch {
+	case agent && r.URL.Path == "/install.sh":
+		m.serveInstaller(w, r)
 	case agent:
 		active.agents.ServeHTTP(w, r)
 	case strings.HasPrefix(r.URL.Path, "/webhooks/github/"):

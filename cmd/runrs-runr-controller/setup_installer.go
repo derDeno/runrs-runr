@@ -1,0 +1,92 @@
+package main
+
+import (
+	"crypto/rand"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/webui"
+)
+
+type pendingInstaller struct {
+	script, invitation string
+}
+
+// Called with m.mu held for reading, after the admin has issued an invitation.
+func (m *managedServer) issueInstaller(w http.ResponseWriter, name, tag string, installer pendingInstaller) {
+	token := rand.Text()
+	m.installers.Store(token, installer)
+	time.AfterFunc(host.InvitationLifetime, func() { m.installers.Delete(token) })
+
+	// Trust only the managed host CA for the first download. Keep the token
+	// out of URLs and curl's command line and finish the transfer before sudo.
+	command := fmt.Sprintf(`(
+  set -eu
+  umask 077
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  printf '%%s' %s > "$dir/ca.crt"
+  printf '%%s\n' 'Authorization: Bearer %s' | curl -qfsS --cacert "$dir/ca.crt" -H @- -o "$dir/install.sh" %s
+  sudo sh "$dir/install.sh"
+)`, shellQuote(string(m.config.CACert)), token, shellQuote(m.config.AgentOrigin+"/install.sh"))
+	webui.JSON(w, http.StatusOK, map[string]string{"InstallCommand": command, "HostName": name, "Release": tag})
+}
+
+func (m *managedServer) serveInstaller(w http.ResponseWriter, r *http.Request) {
+	webui.Headers(w)
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || r.Method != http.MethodGet {
+		http.NotFound(w, r)
+		return
+	}
+	value, _ := m.installers.LoadAndDelete(token)
+	installer, ok := value.(pendingInstaller)
+	if !ok || !m.registry.InvitationActive(r.Context(), installer.invitation) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="install.sh"`)
+	io.WriteString(w, installer.script)
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+func (r hostRelease) prepare(files []bundleFile) string {
+	var script strings.Builder
+	script.WriteString("bundle_dir=$work\n")
+	for _, file := range files {
+		fmt.Fprintf(&script, "printf '%%s' %s > \"$work/%s\"\n", shellQuote(file.content), file.name)
+	}
+	check := "sha256sum"
+	if r.runner.Name != "" {
+		check = "shasum -a 256"
+		script.WriteString(`printf 'Absolute path to the prepared Apple silicon Flutter SDK: '
+IFS= read -r flutter </dev/tty
+case "$flutter" in /*) ;; *) echo "An absolute path is required."; exit 1;; esac
+[ -x "$flutter/bin/flutter" ] || { echo "Flutter SDK not found."; exit 1; }
+`)
+	}
+	fmt.Fprintf(&script, `download() {
+  echo "Downloading $1 from %s"
+  curl -qfsSL --proto '=https' --retry 2 -o "$work/$1" "https://github.com/derDeno/runrs-runr/releases/download/%s/$1"
+  (cd "$work" && printf '%%s  %%s\n' "$2" "$1" | %s -c -)
+}
+`, r.tag, r.tag, check)
+	for _, asset := range []releaseAsset{r.agent, r.runner} {
+		if asset.Name != "" {
+			fmt.Fprintf(&script, "download %s %s\n", shellQuote(asset.Name), shellQuote(strings.TrimPrefix(asset.Digest, "sha256:")))
+		}
+	}
+	fmt.Fprintf(&script, `set -- "$work/%s"`, r.agent.Name)
+	if r.runner.Name != "" {
+		fmt.Fprintf(&script, ` "$work/%s" "$flutter"`, r.runner.Name)
+	}
+	return script.String()
+}
