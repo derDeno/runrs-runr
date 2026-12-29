@@ -32,7 +32,8 @@ type repositoryView struct {
 
 type hostView struct {
 	host.HostRecord
-	Fresh, Draining bool
+	Fresh, RunnerReportFresh, Draining bool
+	OfflineSince, RunnerOfflineSince   string
 }
 
 type limitView struct {
@@ -49,6 +50,8 @@ var adminPages = map[string]string{
 type managementPage struct {
 	webui.Page
 	ControllerBuild         buildinfo.Info
+	HostTimeoutSeconds      int
+	RunnerTimeoutSeconds    int
 	Pilot, Paused, HasHosts bool
 	Connections             []connectionView
 	Hosts                   []hostView
@@ -63,9 +66,11 @@ func (s *Server) management(r *http.Request, path string) (managementPage, error
 		return managementPage{}, errors.New("operator settings unavailable")
 	}
 	data := managementPage{
-		ControllerBuild: buildinfo.Current(),
-		Page:            webui.New(r, adminPages[path], CSRF(r), s.Managed),
-		Pilot:           s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
+		ControllerBuild:      buildinfo.Current(),
+		HostTimeoutSeconds:   int(state.HostTimeout() / time.Second),
+		RunnerTimeoutSeconds: int(state.RunnerTimeout() / time.Second),
+		Page:                 webui.New(r, adminPages[path], CSRF(r), s.Managed),
+		Pilot:                s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
 	}
 	if path == "/admin" || path == "/admin/github" {
 		for _, connection := range s.Observer.Connections() {
@@ -82,9 +87,17 @@ func (s *Server) management(r *http.Request, path string) (managementPage, error
 		if err != nil {
 			return managementPage{}, errors.New("host registry unavailable")
 		}
+		now := time.Now()
 		for _, item := range hosts {
 			if path == "/admin/hosts" {
-				data.Hosts = append(data.Hosts, hostView{item, item.Poll != nil && time.Since(item.SeenAt) <= 15*time.Second, state.DrainingHosts[item.Name]})
+				data.Hosts = append(data.Hosts, hostView{
+					HostRecord:         item,
+					Fresh:              item.ReportFresh(now, state.HostTimeout()),
+					RunnerReportFresh:  item.ReportFresh(now, state.EffectiveRunnerTimeout()),
+					OfflineSince:       item.OfflineSince(now, state.HostTimeout()),
+					RunnerOfflineSince: item.OfflineSince(now, state.EffectiveRunnerTimeout()),
+					Draining:           state.DrainingHosts[item.Name],
+				})
 				continue
 			}
 			if data.Pilot && item.Enrollment == "enrolled" {
@@ -122,6 +135,20 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 	var invitation, command string
 	var err error
 	switch action {
+	case "timeouts":
+		hostSeconds, hostErr := strconv.Atoi(r.PostForm.Get("host_timeout_seconds"))
+		runnerSeconds, runnerErr := strconv.Atoi(r.PostForm.Get("runner_timeout_seconds"))
+		if hostErr != nil || runnerErr != nil ||
+			hostSeconds < 5 || hostSeconds > 3600 || runnerSeconds < 5 || runnerSeconds > 3600 {
+			err = errors.New("Enter whole seconds from 5 to 3600 for both timeouts.")
+			break
+		}
+		audit.Target = "Controller"
+		audit.Detail = fmt.Sprintf("Host %d s, Runner %d s", hostSeconds, runnerSeconds)
+		err = s.Store.Change(ctx, audit, func(state *control.Settings) error {
+			state.HostSeconds, state.RunnerSeconds = hostSeconds, runnerSeconds
+			return nil
+		})
 	case "pause", "resume":
 		path = "/admin/scheduling"
 		err = s.Store.Change(ctx, audit, func(state *control.Settings) error {

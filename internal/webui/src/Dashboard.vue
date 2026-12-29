@@ -4,6 +4,7 @@ import type { Dashboard } from './api'
 import Jobs from './Jobs.vue'
 import { reactive } from 'vue'
 import Icon from './Icon.vue'
+import OnlineBadge from './OnlineBadge.vue'
 
 const { page } = defineProps<{ page: Dashboard }>()
 const filters = reactive({
@@ -124,7 +125,8 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
           <tr>
             <th>{{ t('Organization') }}</th>
             <th>Host / {{ t('Profile') }}</th>
-            <th>Status</th>
+            <th>{{ t('Runner status') }}</th>
+            <th>{{ t('Phase') }}</th>
             <th>{{ t('Runner / job ID') }}</th>
             <th>{{ t('State changed') }}</th>
           </tr>
@@ -133,6 +135,15 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
           <tr v-for="item in page.Assignments" :key="item.ID">
             <td>{{ item.Organization }}</td>
             <td>{{ item.Host }} / {{ item.Profile }}</td>
+            <td>
+              <OnlineBadge
+                v-if="item.Phase !== 'closed'"
+                :online="item.RunnerOnline"
+                :last-seen="item.RunnerLastSeen"
+                :offline-since="item.RunnerOfflineSince"
+              />
+              <span v-else>—</span>
+            </td>
             <td>
               <RouterLink :to="{ path: '/admin/runner', query: { id: item.ID } }">
                 {{ t(item.Phase) }}
@@ -143,7 +154,7 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
             <td>{{ item.Updated }}</td>
           </tr>
           <tr v-if="!page.Assignments?.length">
-            <td colspan="5">{{ t('No matching assignments.') }}</td>
+            <td colspan="6">{{ t('No matching assignments.') }}</td>
           </tr>
         </tbody>
       </table>

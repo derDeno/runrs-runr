@@ -18,6 +18,7 @@ export const useUI = defineStore('ui', () => {
   const color = cookie('theme')
   const theme = ref(color === 'light' || color === 'dark' ? color : 'auto')
   const page = shallowRef<Page>()
+  const now = ref(Date.now())
   const busy = ref(false)
   const dialog = shallowRef<HTMLDialogElement>()
   const notice = ref<{ message: string; error: boolean }>()
@@ -47,7 +48,20 @@ export const useUI = defineStore('ui', () => {
     else theme.value = value
     notify('Settings saved')
   }
-  return { lang, theme, preference, translate, page, busy, dialog, notice, notify, invitation, installer }
+  return {
+    lang,
+    theme,
+    preference,
+    translate,
+    page,
+    now,
+    busy,
+    dialog,
+    notice,
+    notify,
+    invitation,
+    installer,
+  }
 })
 export function t(key: string) {
   return useUI().translate(key)

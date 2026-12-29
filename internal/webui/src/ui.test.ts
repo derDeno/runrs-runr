@@ -56,6 +56,7 @@ async function open(path: string, response: object) {
 }
 afterEach(() => {
   app.unmount()
+  vi.useRealTimers()
   root.remove()
   vi.unstubAllGlobals()
   for (const key of ['rr_lang', 'rr_theme']) document.cookie = key + '=; Max-Age=0; Path=/'
@@ -408,7 +409,10 @@ it('asks for confirmation before revoking host access via the trash icon', async
   fetch.mockResolvedValueOnce(json({ Notice: 'Settings saved' }))
   revoke.click()
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({ action: 'revoke', target: 'beta' })
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    action: 'revoke',
+    target: 'beta',
+  })
 })
 
 it.each([
@@ -435,12 +439,171 @@ it.each([
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({ action, target: 'alpha' })
 })
 
+it('saves separate host and runner timeouts in controller settings', async () => {
+  const { fetch } = await open('/admin', {
+    ...base,
+    Title: 'Settings',
+    Links: [],
+    ControllerBuild: { version: 'test' },
+    HostTimeoutSeconds: 30,
+    RunnerTimeoutSeconds: 15,
+  })
+  useUI().preference('lang', 'de')
+  await nextTick()
+  const host = get('input[name=host_timeout_seconds]') as HTMLInputElement
+  const runner = get('input[name=runner_timeout_seconds]') as HTMLInputElement
+  expect(host.value).toBe('30')
+  expect(runner.value).toBe('15')
+  expect(get('button[value=timeouts]').textContent).toBe('Zeitlimits speichern')
+  host.value = '4'
+  expect(host.checkValidity()).toBe(false)
+  host.value = '60'
+  runner.value = '3601'
+  expect(runner.checkValidity()).toBe(false)
+  runner.value = '20'
+  fetch.mockResolvedValueOnce(json({ Notice: 'Settings saved' }))
+  get('button[value=timeouts]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({
+    action: 'timeouts',
+    csrf: 'token',
+    host_timeout_seconds: '60',
+    runner_timeout_seconds: '20',
+  })
+})
+
+it('keeps elapsed report times moving without polling and clears timeout dates on reconnect', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.setSystemTime(new Date('2026-03-01T10:00:59Z'))
+  const { update } = mockLiveUpdates()
+  const host = {
+    name: 'alpha',
+    enrollment: 'enrolled',
+    Fresh: false,
+    RunnerReportFresh: false,
+    last_seen: '2026-03-01T10:00:00Z',
+    OfflineSince: '2026-03-01T10:00:30Z',
+    RunnerOfflineSince: '2026-03-01T10:00:15Z',
+    report: { resources: {}, statuses: [{ id: 'rr-1', phase: 'running' }] },
+  }
+  const page = { ...base, Title: 'Hosts', HasHosts: true }
+  const { fetch } = await open('/admin/hosts', {
+    ...page,
+    Hosts: [host, { name: 'beta', enrollment: 'invited' }],
+  })
+  expect(get('tbody tr:last-child').textContent).toContain('Never')
+  expect(get('tbody tr:last-child time')).toBeNull()
+  expect(get(`tbody time[datetime="${host.last_seen}"]`).textContent).toBe('59 sec. ago')
+  expect(get(`tbody time[datetime="${host.OfflineSince}"]`)).toBeTruthy()
+  get('button[aria-label="Details"]').click()
+  useUI().preference('lang', 'de')
+  vi.advanceTimersByTime(1000)
+  await nextTick()
+  expect(get(`tbody time[datetime="${host.last_seen}"]`).textContent).toBe('vor 1 Min.')
+  expect(get(`dialog time[datetime="${host.RunnerOfflineSince}"]`)).toBeTruthy()
+  expect(get('dialog').textContent).toContain('Letzte Meldung vor 1 Min.')
+  expect(fetch).toHaveBeenCalledTimes(1)
+  update({
+    ...page,
+    Hosts: [{ ...host, Fresh: true, RunnerReportFresh: true, last_seen: new Date().toISOString() }],
+  })
+  await nextTick()
+  expect(get('tbody time').textContent).toBe('gerade eben')
+  expect(get('dialog').textContent).not.toContain('Seit')
+})
+
+it('marks every runner offline when the host goes offline while the report stays open', async () => {
+  const { update } = mockLiveUpdates()
+  const host = {
+    name: 'alpha',
+    enrollment: 'enrolled',
+    Fresh: true,
+    RunnerReportFresh: true,
+    Draining: true,
+    report: {
+      resources: {},
+      statuses: [
+        { id: 'rr-1', phase: 'running' },
+        { id: 'rr-2', phase: 'running' },
+      ],
+    },
+  }
+  const page = { ...base, Title: 'Hosts', HasHosts: true }
+  await open('/admin/hosts', { ...page, Hosts: [host, { name: 'beta', enrollment: 'invited' }] })
+  expect(get('tbody [data-online=true]').textContent).toBe('Online')
+  expect(get('tbody tr:last-child [data-online]')).toBeNull()
+  get('button[aria-label="Details"]').click()
+  await nextTick()
+  expect(root.querySelectorAll('dialog [data-online=true]')).toHaveLength(2)
+  useUI().preference('lang', 'de')
+  update({ ...page, Hosts: [{ ...host, Fresh: false }] })
+  await nextTick()
+  expect(get('thead').textContent).toContain('Verbindung')
+  expect(get('tbody [data-online=false]').textContent).toBe('Offline')
+  expect(root.querySelectorAll('dialog [data-online=false]')).toHaveLength(2)
+  expect(get('dialog').textContent).toContain('Zuletzt gemeldete Phase (läuft)')
+  update({ ...page, Hosts: [{ ...host, RunnerReportFresh: false }] })
+  await nextTick()
+  expect(get('tbody [data-online=true]').textContent).toBe('Online')
+  expect(root.querySelectorAll('dialog [data-online=false]')).toHaveLength(2)
+  update({ ...page, Hosts: [host] })
+  await nextTick()
+  expect(root.querySelectorAll('dialog [data-online=true]')).toHaveLength(2)
+})
+
+it('updates runner connectivity independently of assignment phase', async () => {
+  const { update } = mockLiveUpdates()
+  const item = { ID: 'rr-1', Phase: 'registered', RunnerOnline: true }
+  const page = { ...base, Title: 'Assignments', Pilot: true }
+  await open('/assignments', { ...page, Assignments: [item, { ID: 'rr-2', Phase: 'closed' }] })
+  expect(get('tbody [data-online=true]').textContent).toBe('Online')
+  expect(get('tbody tr:last-child [data-online]')).toBeNull()
+  const RunnerLastSeen = '2026-03-01T10:00:00Z'
+  const RunnerOfflineSince = '2026-03-01T10:00:15Z'
+  update({ ...page, Assignments: [{ ...item, RunnerOnline: false, RunnerLastSeen, RunnerOfflineSince }] })
+  await nextTick()
+  expect(get('tbody [data-online=false]').textContent).toBe('Offline')
+  expect(get(`tbody time[datetime="${RunnerOfflineSince}"]`)).toBeTruthy()
+  expect(get(`tbody time[datetime="${RunnerLastSeen}"]`).title).toBe('2026-03-01 10:00:00 UTC')
+  expect(get('tbody a').getAttribute('href')).toBe('/admin/runner?id=rr-1')
+})
+
+it('formats available RAM and free disk space in the host dialog across languages and updates', async () => {
+  const { update } = mockLiveUpdates()
+  const page = { ...base, Title: 'Hosts', HasHosts: true }
+  const host = {
+    name: 'alpha',
+    enrollment: 'enrolled',
+    Fresh: true,
+    RunnerReportFresh: true,
+    report: {
+      resources: { free_ram_bytes: 8_543_210_000, disks: [{ path: '/work', free_bytes: 750_000_000 }] },
+    },
+  }
+  await open('/admin/hosts', { ...page, Hosts: [host] })
+  get('button[aria-label="Details"]').click()
+  await nextTick()
+  expect(get('dialog').textContent).toContain('8.5 GB available RAM')
+  expect(get('dialog').textContent).toContain('750 MB free')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('dialog [title="8.543.210.000 B"]').textContent).toContain('8,5 GB RAM verfügbar')
+  expect(get('dialog').textContent).toContain('750 MB frei')
+  const resources = { free_ram_bytes: 512_000_000, disks: [{ path: '/work', free_bytes: 0 }] }
+  update({ ...page, Hosts: [{ ...host, report: { resources } }] })
+  await nextTick()
+  expect(get('dialog').textContent).toContain('512 MB RAM verfügbar')
+  expect(get('dialog').textContent).toContain('0 B frei')
+})
+
 it('keeps the correct live host report and submits approval for the selected host', async () => {
   const { update } = mockLiveUpdates()
   const host = {
     name: 'alpha',
     enrollment: 'enrolled',
     last_seen: '2026-03-01T10:00:00Z',
+    Fresh: true,
+    RunnerReportFresh: true,
     report: { resources: { os: 'linux', arch: 'amd64', cpus: 2 } },
   }
   const pending = { name: 'beta', enrollment: 'pending approval', key_sha256: 'abc' }
@@ -530,6 +693,49 @@ it('shows the logo download and guide in a separate card below the GitHub App se
   expect(card.querySelector('p')?.textContent).toContain('PNG-Datei hochlädst')
 })
 
+it('opens management in a dialog for the selected GitHub App and leaves its table in place', async () => {
+  await open('/admin/configuration?section=github', {
+    ...base,
+    Title: 'GitHub Apps',
+    Apps: [
+      {
+        Name: 'ci',
+        Slug: 'ci',
+        Installations: [
+          { id: 5, organization: 'alpha', repositories: [{ id: 12 }] },
+          { id: 9, organization: 'beta', repositories: null },
+        ],
+      },
+      { Name: 'new', Slug: 'new', Installations: null },
+    ],
+    Groups: { 5: 'alpha-runners' },
+  })
+  expect(get('#github dialog')).toBeNull()
+  get('button[aria-label="Manage app (ci)"]').click()
+  await nextTick()
+  expect(get('dialog[open] h2').textContent).toBe('Manage app (ci)')
+  expect(get('dialog a[href="/admin/configuration?app=ci"]')).toBeTruthy()
+  expectExternalTarget('dialog a[href="https://github.com/apps/ci/installations/new"]')
+  const table = get('#github table[aria-label="Organizations (ci)"]')
+  expect(table.closest('dialog')).toBeNull()
+  const cells = (selector: string) =>
+    Array.from(table.querySelectorAll(selector), (cell) => cell.textContent)
+  expect(cells('td')).toEqual(['alpha', 'alpha-runners', '1', 'beta', '—', '0'])
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('dialog h2').textContent).toBe('App verwalten (ci)')
+  expect(cells('th')).toEqual(['Organisation', 'Runner-Gruppe', 'Ausgewählte Repositories'])
+  get('dialog button[aria-label="Schließen"]').click()
+  await nextTick()
+  expect(get('dialog')).toBeNull()
+  get('button[aria-label="App verwalten (new)"]').click()
+  await nextTick()
+  expect(get('dialog[open] a[href="/admin/configuration?app=new"]')).toBeTruthy()
+  get('dialog').dispatchEvent(new Event('cancel', { cancelable: true }))
+  await nextTick()
+  expect(get('dialog')).toBeNull()
+})
+
 it('copies the webhook URL of each GitHub App and skips apps without a URL', async () => {
   const apps = [
     { Name: 'alpha', HookURL: 'https://ci.example.org/webhooks/github/alpha' },
@@ -541,15 +747,19 @@ it('copies the webhook URL of each GitHub App and skips apps without a URL', asy
   await nextTick()
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
-  const buttons = root.querySelectorAll<HTMLButtonElement>(
-    '#github button[aria-label="Webhook-URL kopieren"]',
-  )
-  expect(buttons).toHaveLength(2)
-  expect(get('#github tbody tr:last-child .copyable-code')).toBeNull()
-  buttons[1].click()
-  await vi.waitFor(() => expect(get('[role=status]')?.textContent).toBe('Webhook-URL kopiert.'))
-  buttons[0].click()
-  expect(writeText.mock.calls).toEqual([[apps[1].HookURL], [apps[0].HookURL]])
+  for (const app of apps) {
+    get(`button[aria-label="App verwalten (${app.Name})"]`).click()
+    await nextTick()
+    if (app.HookURL) {
+      get('dialog button[aria-label="Webhook-URL kopieren"]').click()
+      await vi.waitFor(() => expect(get('dialog [role=status]')?.textContent).toBe('Webhook-URL kopiert.'))
+    } else {
+      expect(get('dialog .copyable-code')).toBeNull()
+    }
+    get('dialog button[aria-label="Schließen"]').click()
+    await nextTick()
+  }
+  expect(writeText.mock.calls).toEqual([[apps[0].HookURL], [apps[1].HookURL]])
 })
 
 it('asks for confirmation before removing a GitHub App via its trash icon', async () => {
@@ -558,14 +768,14 @@ it('asks for confirmation before removing a GitHub App via its trash icon', asyn
     Title: 'GitHub Apps',
     Apps: [{ Name: 'ci', Slug: 'ci' }],
   })
-  const remove = get('button[value="remove-app"]')
-  expect(remove.textContent?.trim()).toBe('')
+  get('button[aria-label="Manage app (ci)"]').click()
+  await nextTick()
+  const remove = get('dialog button[value="remove-app"]')
+  expect(remove.textContent?.trim()).toBe('Remove from controller')
   expect(remove.querySelector('svg.icon path')).toBeTruthy()
-  expect(remove.title).toBe('Remove from controller')
   useUI().preference('lang', 'de')
   await nextTick()
-  expect(remove.title).toBe('Aus Controller entfernen')
-  expect(remove.getAttribute('aria-label')).toBe(remove.title)
+  expect(remove.textContent?.trim()).toBe('Aus Controller entfernen')
   const confirm = vi.fn().mockReturnValue(false)
   vi.stubGlobal('confirm', confirm)
   remove.click()
@@ -717,7 +927,6 @@ it('posts repeated repository IDs with the correct GitHub installation', async (
     ],
     Apps: [{ Name: 'ci', Slug: 'ci', Installations: [{ id: 42, organization: 'acme', repositories: [] }] }],
   })
-  expectExternalTarget('a[href="https://github.com/apps/ci/installations/new"]')
   fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
   for (const item of root.querySelectorAll<HTMLInputElement>('input[name=repositories]')) item.click()
   get('button[value=connect]').click()

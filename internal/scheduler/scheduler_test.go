@@ -233,12 +233,123 @@ func TestIdleRunnerDrainsBeforeStopAndBusyRunnerStaysOnline(t *testing.T) {
 	f.command(r.id, host.Stop)
 }
 
+func TestRunnerOnlineFollowsCurrentHostReport(t *testing.T) {
+	f := newFixture(t, demand(100, 1))
+	f.tick()
+	r := f.active(100, reserved)
+	f.tick()
+	f.report(r.id, host.Prepared)
+	f.tick()
+	r = f.active(100, registered)
+	check := func(want bool) github.AssignmentView {
+		t.Helper()
+		items, err := f.scheduler.View(t.Context())
+		if err != nil || len(items) != 1 || items[0].RunnerOnline != want {
+			t.Fatalf("want runner online=%t, got %+v, %v", want, items, err)
+		}
+		return items[0]
+	}
+	f.host.record.LastSeen = f.host.record.SeenAt.UTC().Format(time.RFC3339)
+	check(false)
+	f.report("another-runner", host.Running)
+	if item := check(false); item.RunnerLastSeen != "" || item.RunnerOfflineSince != "" {
+		t.Fatal("attributed another runner's report to the assignment")
+	}
+	f.report(r.id, host.Running)
+	f.now = f.now.Add(control.DefaultReportTimeout)
+	if item := check(true); item.RunnerLastSeen != f.host.record.LastSeen || item.RunnerOfflineSince != "" {
+		t.Fatalf("unexpected live report times: %+v", item)
+	}
+	deadline := f.now.UTC().Format(time.RFC3339)
+	f.now = f.now.Add(time.Second)
+	if item := check(false); item.RunnerOfflineSince != deadline || item.RunnerLastSeen != f.host.record.LastSeen {
+		t.Fatalf("unexpected timeout: %+v", item)
+	}
+	f.report(r.id, host.Exited)
+	if item := check(false); item.RunnerOfflineSince != "" {
+		t.Fatal("assigned a timeout to a runner reported as exited")
+	}
+	f.report(r.id, host.Running)
+	f.host.record.SeenAt = f.now
+	f.host.record.LastSeen = f.now.UTC().Format(time.RFC3339)
+	if item := check(true); item.RunnerOfflineSince != "" || item.RunnerLastSeen != f.host.record.LastSeen {
+		t.Fatalf("unexpected timestamps after reconnect: %+v", item)
+	}
+	f.report(r.id, host.Exited)
+	check(false)
+	f.report(r.id, host.Running)
+	f.host.record.Generation++
+	check(false)
+	f.host.record.Generation--
+	f.host.record.Enrollment = "revoked"
+	check(false)
+	f.host.record.Enrollment = "enrolled"
+	if err := f.scheduler.save(t.Context(), r, closed, "done"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+func TestRunnerGoesOfflineWhenEitherReportTimeoutExpires(t *testing.T) {
+	f := newFixture(t, demand(100, 1))
+	operator, err := control.Open(t.Context(), filepath.Join(t.TempDir(), "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer operator.Close()
+	f.scheduler.SetOperator(operator)
+	setTimeouts := func(hostSeconds, runnerSeconds int) {
+		t.Helper()
+		err := operator.Change(t.Context(), control.Audit{Actor: "test", Action: "timeouts"}, func(settings *control.Settings) error {
+			settings.HostSeconds, settings.RunnerSeconds = hostSeconds, runnerSeconds
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	setTimeouts(30, 10)
+	f.host.record.SeenAt = f.now.Add(-20 * time.Second)
+	if err := f.scheduler.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := f.active(100, reserved)
+	f.tick()
+	f.report(r.id, host.Prepared)
+	f.tick()
+	f.report(r.id, host.Running)
+	f.now = f.now.Add(12 * time.Second)
+	check := func(wantOnline bool) {
+		t.Helper()
+		items, err := f.scheduler.View(t.Context())
+		if err != nil || len(items) != 1 || items[0].RunnerOnline != wantOnline {
+			t.Fatalf("want runner online=%t, got %+v, %v", wantOnline, items, err)
+		}
+		if !wantOnline && items[0].RunnerOfflineSince != f.host.record.SeenAt.Add(10*time.Second).UTC().Format(time.RFC3339) {
+			t.Fatalf("expected the earlier timeout, got %+v", items[0])
+		}
+	}
+	check(false)
+	setTimeouts(30, 30)
+	check(true)
+	setTimeouts(10, 30)
+	check(false)
+	if err := f.scheduler.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.active(100, registered).reason; got != "Waiting for a fresh report from the reserved host" {
+		t.Fatalf("scheduler ignored shorter host timeout: %s", got)
+	}
+	f.host.record.SeenAt = f.now
+	check(true)
+}
+
 func TestPilotRequiresFreshAgentAndMatchingResourceBudget(t *testing.T) {
 	f := newFixture(t, demand(100, 1))
 	f.host.record.Poll.Resources.Disks[0].FreeBytes = 1
 	f.tick()
 	f.host.record.Poll.Resources.Disks[0].FreeBytes = 100
-	f.host.record.SeenAt = f.now.Add(-hostFreshness - time.Second)
+	f.host.record.SeenAt = f.now.Add(-control.DefaultReportTimeout - time.Second)
 	if err := f.scheduler.tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -411,12 +522,12 @@ func TestMacRoutingRequiresAnAccountAndLeavesLinuxAvailable(t *testing.T) {
 		t.Fatal("unavailable Mac prevented an independent Linux job")
 	}
 	mac.Poll.Resources.ToolchainError = ""
-	mac.SeenAt = f.now.Add(-hostFreshness - time.Second)
-	if s.fresh(mac) {
+	mac.SeenAt = f.now.Add(-control.DefaultReportTimeout - time.Second)
+	if mac.ReportFresh(s.now(), s.policy.HostTimeout()) {
 		t.Fatal("offline Mac qualified for a new job")
 	}
 	mac.SeenAt = f.now
-	if !s.fresh(mac) || !s.fits(mac, mapped.Profile, mapped.Installation) {
+	if !mac.ReportFresh(s.now(), s.policy.HostTimeout()) || !s.fits(mac, mapped.Profile, mapped.Installation) {
 		t.Fatal("fresh Mac could not take new work after reconnect")
 	}
 }

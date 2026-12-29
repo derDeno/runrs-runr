@@ -6,6 +6,8 @@ import { useUI, t } from './store'
 import type { Admin } from './api'
 import Icon from './Icon.vue'
 import HostReport from './HostReport.vue'
+import OnlineBadge from './OnlineBadge.vue'
+import ReportAge from './ReportAge.vue'
 import SettingsDialog from './SettingsDialog.vue'
 
 const { page } = defineProps<{ page: Admin }>()
@@ -54,6 +56,7 @@ function openApproval(name: string) {
           <tr>
             <th>{{ t('Host name') }}</th>
             <th>Status</th>
+            <th>{{ t('Connection') }}</th>
             <th>{{ t('Last contact') }}</th>
             <th>{{ t('Actions') }}</th>
           </tr>
@@ -84,12 +87,20 @@ function openApproval(name: string) {
                 </time>
               </small>
               <small v-if="host.Draining">{{ t('Draining') }}</small>
-              <small v-if="host.last_seen && !host.Fresh">{{ t('Offline or stale') }}</small>
+            </td>
+            <td :data-label="t('Connection')">
+              <OnlineBadge
+                v-if="host.enrollment === 'enrolled'"
+                :online="host.Fresh"
+                :offline-since="host.OfflineSince"
+              />
+              <span v-else>—</span>
             </td>
             <td :data-label="t('Last contact')">
-              <time v-if="host.last_seen" :datetime="host.last_seen">
-                {{ host.last_seen.replace('T', ' ').replace('Z', ' UTC') }}
-              </time>
+              <span v-if="host.last_seen">
+                <ReportAge :at="host.last_seen" />
+                <small>{{ host.last_seen.replace('T', ' ').replace('Z', ' UTC') }}</small>
+              </span>
               <span v-else>{{ t('Never') }}</span>
             </td>
             <td>
@@ -149,7 +160,7 @@ function openApproval(name: string) {
             </td>
           </tr>
           <tr v-if="!page.Hosts?.length">
-            <td colspan="4">{{ t('No hosts registered.') }}</td>
+            <td colspan="5">{{ t('No hosts registered.') }}</td>
           </tr>
         </tbody>
       </table>
@@ -270,7 +281,12 @@ function openApproval(name: string) {
       :title="t('Details') + ' (' + selected.name + ')'"
       @close="selectedName = ''"
     >
-      <HostReport :report="selected.report" />
+      <HostReport
+        :report="selected.report"
+        :runner-report-fresh="selected.Fresh && selected.RunnerReportFresh"
+        :last-seen="selected.last_seen"
+        :offline-since="selected.RunnerOfflineSince"
+      />
     </SettingsDialog>
   </section>
 </template>

@@ -107,6 +107,24 @@ type HostRecord struct {
 	Generation  int64     `json:"-"`
 }
 
+func (h HostRecord) hasReport() bool {
+	return h.Enrollment == "enrolled" && h.Generation > 0 && h.Poll != nil &&
+		h.Poll.Version == Version && !h.SeenAt.IsZero()
+}
+
+// ReportFresh uses the controller's receipt time, independent of the agent's clock.
+func (h HostRecord) ReportFresh(now time.Time, timeout time.Duration) bool {
+	return h.hasReport() && now.Sub(h.SeenAt) <= timeout
+}
+
+// OfflineSince is known only when a valid report has timed out.
+func (h HostRecord) OfflineSince(now time.Time, timeout time.Duration) string {
+	if !h.hasReport() || now.Sub(h.SeenAt) <= timeout {
+		return ""
+	}
+	return h.SeenAt.Add(timeout).UTC().Format(time.RFC3339)
+}
+
 func (r *Registry) List(ctx context.Context) ([]HostRecord, error) {
 	rows, err := r.db.QueryContext(ctx, "SELECT name, csr, approved, revoked, serial, report, last_seen, deadline, generation FROM hosts ORDER BY name")
 	if err != nil {

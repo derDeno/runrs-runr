@@ -26,6 +26,9 @@ export interface Assignment {
   Phase: string
   Reason: string
   Updated: string
+  RunnerOnline: boolean
+  RunnerLastSeen?: string
+  RunnerOfflineSince?: string
   RunnerID: number
   JobID: number
 }
@@ -93,6 +96,9 @@ interface Host {
   last_seen?: string
   report?: Report
   Fresh: boolean
+  OfflineSince?: string
+  RunnerReportFresh: boolean
+  RunnerOfflineSince?: string
   Draining: boolean
 }
 interface Repo {
@@ -120,6 +126,8 @@ export interface Limit {
 }
 export interface Admin extends Page {
   ControllerBuild: Build
+  HostTimeoutSeconds: number
+  RunnerTimeoutSeconds: number
   Pilot: boolean
   Paused: boolean
   HasHosts: boolean

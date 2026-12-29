@@ -12,6 +12,7 @@ import type { Config } from './api'
 const { page } = defineProps<{ page: Config }>()
 const router = useRouter()
 const dialog = ref<'create' | 'import'>()
+const managing = ref<string>()
 </script>
 <template>
   <section id="github">
@@ -27,68 +28,74 @@ const dialog = ref<'create' | 'import'>()
         </button>
       </div>
     </div>
-    <div class="settings-table">
-      <table :aria-label="t('GitHub Apps and organizations')">
-        <thead>
-          <tr>
-            <th>{{ t('App name') }}</th>
-            <th>{{ t('Organizations') }}</th>
-            <th>{{ t('Actions') }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="app in page.Apps" :key="app.Name">
-            <td>
-              <strong>{{ app.Name }}</strong>
-              <template v-if="app.HookURL">
-                <small>{{ t('Webhook URL') }}</small>
-                <CopyableCode :value="app.HookURL" label="Copy webhook URL" copied="Webhook URL copied." />
-              </template>
-            </td>
-            <td>
-              <div v-for="install in app.Installations" :key="install.id">
+    <p v-if="!page.Apps?.length">{{ t('No GitHub Apps configured.') }}</p>
+    <div v-for="app in page.Apps" :key="app.Name" class="github-app">
+      <div class="row">
+        <h3>{{ app.Name }}</h3>
+        <button
+          type="button"
+          class="secondary"
+          aria-haspopup="dialog"
+          :aria-label="t('Manage app') + ' (' + app.Name + ')'"
+          @click="managing = app.Name"
+        >
+          <Icon name="sliders" />
+          {{ t('Manage app') }}
+        </button>
+      </div>
+      <div v-if="app.Installations?.length" class="settings-table">
+        <table :aria-label="t('Organizations') + ' (' + app.Name + ')'">
+          <thead>
+            <tr>
+              <th>{{ t('Organization') }}</th>
+              <th>{{ t('Runner group') }}</th>
+              <th>{{ t('Selected repositories') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="install in app.Installations" :key="install.id">
+              <td>
                 <strong>{{ install.organization }}</strong>
-                <small class="items">
-                  <span>{{ page.Groups?.[install.id] }}</span>
-                  <span>
-                    {{ install.repositories?.length ?? 0 }}
-                    {{ t(install.repositories?.length === 1 ? 'selected repository' : 'selected repositories') }}
-                  </span>
-                </small>
-              </div>
-              <span v-if="!app.Installations?.length">{{ t('No installations connected.') }}</span>
-            </td>
-            <td>
-              <div class="items">
-                <ExternalLink :href="'https://github.com/apps/' + app.Slug + '/installations/new'">
-                  {{ t('Install on GitHub') }}
-                </ExternalLink>
-                <RouterLink
-                  aria-haspopup="dialog"
-                  :to="{ path: '/admin/configuration', query: { app: app.Name } }"
-                >
-                  {{ t('Choose organization') }}
-                </RouterLink>
-              </div>
-              <form class="inline" method="post" action="/admin/configuration">
-                <input type="hidden" name="app" :value="app.Name" />
-                <ActionButton
-                  name="action"
-                  value="remove-app"
-                  :aria-label="t('Remove from controller')"
-                  :title="t('Remove from controller')"
-                  :data-confirm="t('Remove this GitHub App and its installations from the controller?')"
-                >
-                  <Icon name="trash" />
-                </ActionButton>
-              </form>
-            </td>
-          </tr>
-          <tr v-if="!page.Apps?.length">
-            <td colspan="3">{{ t('No GitHub Apps configured.') }}</td>
-          </tr>
-        </tbody>
-      </table>
+              </td>
+              <td :data-label="t('Runner group')">{{ page.Groups?.[install.id] || '—' }}</td>
+              <td :data-label="t('Selected repositories')">{{ install.repositories?.length ?? 0 }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else>{{ t('No installations connected.') }}</p>
+      <SettingsDialog
+        v-if="managing === app.Name"
+        :title="t('Manage app') + ' (' + app.Name + ')'"
+        @close="managing = undefined"
+      >
+        <div class="items">
+          <ExternalLink :href="'https://github.com/apps/' + app.Slug + '/installations/new'">
+            {{ t('Install on GitHub') }}
+          </ExternalLink>
+          <RouterLink
+            aria-haspopup="dialog"
+            :to="{ path: '/admin/configuration', query: { app: app.Name } }"
+          >
+            {{ t('Choose organization') }}
+          </RouterLink>
+        </div>
+        <template v-if="app.HookURL">
+          <h3>{{ t('Webhook URL') }}</h3>
+          <CopyableCode :value="app.HookURL" label="Copy webhook URL" copied="Webhook URL copied." />
+        </template>
+        <form class="inline" method="post" action="/admin/configuration">
+          <input type="hidden" name="app" :value="app.Name" />
+          <ActionButton
+            name="action"
+            value="remove-app"
+            :data-confirm="t('Remove this GitHub App and its installations from the controller?')"
+          >
+            <Icon name="trash" />
+            {{ t('Remove from controller') }}
+          </ActionButton>
+        </form>
+      </SettingsDialog>
     </div>
     <SettingsDialog
       v-if="page.SelectedApp"

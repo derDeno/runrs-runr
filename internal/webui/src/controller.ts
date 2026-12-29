@@ -19,10 +19,12 @@ export function useController() {
   const offline = ref(false)
   const version = ref(0)
   let stream: EventSource | undefined
+  let clock: number | undefined
   let request: AbortController | undefined
   let cleaned = ''
 
   function stop() {
+    window.clearInterval(clock)
     request?.abort()
     stream?.close()
     stream = undefined
@@ -92,6 +94,16 @@ export function useController() {
         await router.replace(cleaned)
       }
       if (current.signal.aborted) return
+      // One clock keeps ages moving even when the event stream sends only keepalives.
+      if (path === '/admin/hosts' || path === '/assignments') {
+        const serverTime = Date.parse(res.headers.get('Date') ?? '')
+        const offset = Number.isFinite(serverTime) ? serverTime - Date.now() : 0
+        const tick = () => {
+          ui.now = Date.now() + offset
+        }
+        tick()
+        clock = window.setInterval(tick, 1000)
+      }
       live(path, url.searchParams)
       await nextTick()
       if (route.hash) document.getElementById(route.hash.slice(1))?.scrollIntoView()

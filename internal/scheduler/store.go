@@ -151,16 +151,38 @@ func (s *Scheduler) saveAt(ctx context.Context, r reservation, next phase, reaso
 
 func (s *Scheduler) View(ctx context.Context) ([]github.AssignmentView, error) {
 	items, err := s.reservations(ctx, true)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	policy, err := s.operator.Read(ctx)
 	if err != nil {
 		return nil, err
 	}
+	agents, err := s.hosts.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	runnerTimeout := policy.EffectiveRunnerTimeout()
 	var result []github.AssignmentView
 	for _, r := range items {
-		result = append(result, github.AssignmentView{
+		item := github.AssignmentView{
 			ID: r.id, Organization: r.organization, Profile: r.profile, Host: r.host, Phase: string(r.phase), Reason: r.reason,
 			Updated: r.changed.UTC().Format("2006-01-02 15:04:05 UTC"), RunnerID: r.runner, JobID: r.actualJob,
 			RepositoryID: r.actualRepo,
-		})
+		}
+		agent := findHost(agents, r.host)
+		if r.phase != closed && agent.Generation == r.generation && agent.Poll != nil {
+			status := statusOf(agent, r.id)
+			if status.ID != "" {
+				item.RunnerLastSeen = agent.LastSeen
+			}
+			if status.Phase == host.Running {
+				item.RunnerOnline = agent.ReportFresh(now, runnerTimeout)
+				item.RunnerOfflineSince = agent.OfflineSince(now, runnerTimeout)
+			}
+		}
+		result = append(result, item)
 	}
 	return result, nil
 }
@@ -222,7 +244,7 @@ func (s *Scheduler) Placement(ctx context.Context) (map[github.JobKey]github.Pla
 		item := github.Placement{Reason: "No fresh host meets the profile and resource requirements"}
 		free := false
 		for _, agent := range agents {
-			if s.fresh(agent) && fits(agent, job.Profile, job.Installation, s.config, policy) {
+			if agent.ReportFresh(s.now(), policy.HostTimeout()) && fits(agent, job.Profile, job.Installation, s.config, policy) {
 				item.Hosts = append(item.Hosts, agent.Name)
 				free = free || s.hostHasRoom(agent, job.Profile, reservations, "", policy)
 			}

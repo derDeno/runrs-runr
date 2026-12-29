@@ -56,6 +56,8 @@ type dashboard struct {
 type AssignmentView struct {
 	ID, Organization, Profile, Host, Phase, Reason, Updated string
 	RunnerID, JobID, RepositoryID                           int64
+	RunnerOnline                                            bool
+	RunnerLastSeen, RunnerOfflineSince                      string `json:",omitempty"`
 }
 
 type JobKey struct{ Installation, Repository, ID int64 }

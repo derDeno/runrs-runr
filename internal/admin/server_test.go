@@ -230,6 +230,31 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	if err != nil || len(history) != 5 || history[2].Action != "repository" || history[2].Actor != "admin" {
 		t.Fatalf("unexpected audit log: %+v, %v", history, err)
 	}
+	if settingsPage.HostTimeoutSeconds != 15 || settingsPage.RunnerTimeoutSeconds != 15 {
+		t.Fatal("expected 15-second default timeouts")
+	}
+	timeouts := url.Values{"action": {"timeouts"}, "csrf": {settingsPage.CSRF},
+		"host_timeout_seconds": {"5"}, "runner_timeout_seconds": {"3600"}}
+	if result := request("POST", "/api/admin", origin, timeouts, cookie); result.Code != 200 || !strings.Contains(result.Body.String(), "/admin?notice=saved") {
+		t.Fatalf("save timeouts: %d %s", result.Code, result.Body)
+	}
+	for _, invalid := range [][2]string{{"4", "10"}, {"10", "3601"}, {"", "10"}, {"10", "5.5"}} {
+		timeouts.Set("host_timeout_seconds", invalid[0])
+		timeouts.Set("runner_timeout_seconds", invalid[1])
+		if got := request("POST", "/api/admin", origin, timeouts, cookie).Code; got != 400 {
+			t.Errorf("timeout values %v returned %d", invalid, got)
+		}
+	}
+	saved := request("GET", "/api/admin", "", nil, cookie)
+	var updated managementPage
+	if err := json.Unmarshal(saved.Body.Bytes(), &updated); err != nil ||
+		updated.HostTimeoutSeconds != 5 || updated.RunnerTimeoutSeconds != 3600 || !updated.Paused {
+		t.Fatalf("unexpected settings after saving timeouts: %s", saved.Body)
+	}
+	history, err = store.History(ctx, 10)
+	if err != nil || len(history) != 6 || history[0].Action != "timeouts" || history[0].Detail != "Host 5 s, Runner 3600 s" {
+		t.Fatalf("unexpected timeout audit: %+v, %v", history, err)
+	}
 	if response := request("GET", "/api/events?view=/jobs", "", nil, nil); response.Code != 401 {
 		t.Fatal("anonymous stream accepted")
 	}

@@ -170,6 +170,8 @@ details .fields {margin-top: 1rem}
 .metrics a:nth-child(2) svg, [data-state="In progress"] {color: var(--brand)}
 .metrics a:last-child svg, [data-state="Completed"] {color: var(--green)}
 .tag {display: inline-block; font-size: .85rem; padding: .27rem .6rem; background: var(--soft); border-radius: 6px; font-weight: 600}
+.tag[data-online=true] {color: var(--green)}
+.tag[data-online=false] {color: var(--danger)}
 .welcome {background: #1b1d21; color: white; display: flex; align-items: center; max-width: none; position: relative; overflow: hidden}
 .welcome div {max-width: 65%; z-index: 1}
 .welcome img {width: 36%; height: 110%; position: absolute; right: 0}
@@ -209,6 +211,8 @@ section > .row > .items {align-items: center}
   .settings-table td[data-label] {display: flex; justify-content: space-between; gap: 1rem}
   .settings-table td[data-label]::before {content: attr(data-label); color: var(--muted)}
   .settings-table td[data-label] .items {justify-content: end}
+  .github-app td[data-label] {text-align: right}
+  .github-app td[data-label]::before {flex: none; max-width: 65%; text-align: left}
   #hosts tr {grid-template-columns: 1fr auto}
   #hosts td:is([colspan], :nth-child(n+3)) {grid-column: 1/-1}
   #hosts .actions {display: flex}
@@ -230,8 +234,16 @@ dialog form > p {margin: 0}
 .copyable-code code {padding: .65rem .8rem}
 #verify .copyable-code {margin-top: 1rem}
 .copyable-code button {flex: none; padding-inline: .65rem}
-#github .copyable-code {align-items: center; gap: .4rem; margin: .25rem 0 0; font-size: .88rem}
-#github .copyable-code code {padding: .3rem .4rem}
+.github-app {overflow-wrap: anywhere; border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 1rem}
+.github-app > .row {margin: 0 0 .75rem}
+.github-app button.secondary {min-height: 36px; padding: .45rem .7rem}
+.github-app .inline {display: flex; margin: 1.25rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line)}
+.github-app :is(th, td):last-child {text-align: right; font-variant-numeric: tabular-nums}
+@container (min-width: 601px) {
+  .github-app table {table-layout: fixed}
+  .github-app :is(th, td) {padding: .6rem .8rem}
+}
+.github-app .copyable-code {align-items: center; margin: .5rem 0 0}
 #install-command code {white-space: pre-wrap; max-height: min(36dvh, 20rem); overflow: auto}
 @media (min-width: 881px) and (max-height: 855px) {
   aside nav span {padding-top: .9rem; padding-bottom: .35rem}

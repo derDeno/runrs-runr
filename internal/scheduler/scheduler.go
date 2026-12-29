@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	hostFreshness      = 15 * time.Second
 	preparationTimeout = 45 * time.Second
 	// GitHub requeues an assigned job if the runner has not picked it up
 	// within 60 seconds. Allow that window to pass after removing routing labels.
@@ -136,7 +135,7 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	}
 	var available []host.HostRecord
 	for _, agent := range hosts {
-		if s.fresh(agent) {
+		if agent.ReportFresh(s.now(), policy.HostTimeout()) {
 			available = append(available, agent)
 		}
 	}
@@ -190,7 +189,7 @@ func (s *Scheduler) advance(ctx context.Context, r reservation, agent host.HostR
 			s.log.Info("pilot runner assigned", "assignment_id", r.id, "runner_id", r.runner, "job_id", r.actualJob)
 		}
 	}
-	if !s.fresh(agent) || agent.Generation != r.generation {
+	if !agent.ReportFresh(s.now(), s.policy.HostTimeout()) || agent.Generation != r.generation {
 		// Do not queue lifecycle commands against a stale or re-enrolled host.
 		s.relay.Clear(r.host, r.id)
 		delete(s.sent, r.id)
@@ -286,7 +285,8 @@ func (s *Scheduler) ready(ctx context.Context, r reservation) (bool, error) {
 		return false, err
 	}
 	current := findHost(hosts, r.host)
-	return s.fresh(current) && s.fits(current, r.profile, r.installation) && current.Generation == r.generation &&
+	return current.ReportFresh(s.now(), currentPolicy.HostTimeout()) && current.Generation == r.generation &&
+		s.fits(current, r.profile, r.installation) &&
 		statusOf(current, r.id).Phase == host.Prepared && s.now().Sub(r.changed) < preparationTimeout, nil
 }
 
@@ -449,11 +449,6 @@ func smallest(values ...uint64) uint64 {
 		}
 	}
 	return result
-}
-
-func (s *Scheduler) fresh(agent host.HostRecord) bool {
-	return agent.Enrollment == "enrolled" && agent.Generation > 0 && agent.Poll != nil &&
-		agent.Poll.Version == host.Version && s.now().Sub(agent.SeenAt) <= hostFreshness
 }
 
 func (s *Scheduler) fits(agent host.HostRecord, profile string, installation int64) bool {

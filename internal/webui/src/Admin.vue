@@ -10,6 +10,7 @@ import Icon from './Icon.vue'
 import Connections from './Connections.vue'
 
 defineProps<{ page: Admin }>()
+defineEmits<{ refresh: [] }>()
 const editing = shallowRef<Limit>()
 function limitTarget(item: Limit) {
   return item.Name + (item.Profile ? ' (' + item.Profile + ')' : '')
@@ -52,6 +53,40 @@ const fields = [
       <RouterLink v-if="page.Connections?.length" to="/admin/github" class="items">
         <span class="tag" v-for="item in page.Connections" :key="item.id">{{ item.organization }}</span>
       </RouterLink>
+      <h3>{{ t('Offline timeouts') }}</h3>
+      <p>
+        {{
+          t(
+            'Both timeouts start with the last agent report. When a host goes offline, all its runners appear offline and the host receives no new jobs.',
+          )
+        }}
+      </p>
+      <form class="fields" method="post" action="/admin">
+        <label>
+          {{ t('Host timeout (seconds)') }}
+          <input
+            type="number"
+            name="host_timeout_seconds"
+            min="5"
+            max="3600"
+            :value="page.HostTimeoutSeconds"
+            required
+          />
+        </label>
+        <label>
+          {{ t('Runner timeout (seconds)') }}
+          <input
+            type="number"
+            name="runner_timeout_seconds"
+            min="5"
+            max="3600"
+            :value="page.RunnerTimeoutSeconds"
+            required
+          />
+        </label>
+        <ActionButton name="action" value="timeouts">{{ t('Save timeouts') }}</ActionButton>
+      </form>
+      <small>{{ t('5 to 3600 seconds each, default 15 seconds.') }}</small>
     </section>
   </template>
   <section v-else-if="page.Title === 'Appearance'">

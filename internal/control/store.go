@@ -35,7 +35,11 @@ type Limits struct {
 	CacheHours  int    `json:"cache_hours,omitempty"`
 }
 
+const DefaultReportTimeout = 15 * time.Second
+
 type Settings struct {
+	HostSeconds   int                          `json:"host_timeout_seconds,omitempty"`
+	RunnerSeconds int                          `json:"runner_timeout_seconds,omitempty"`
 	StartsPaused  bool                         `json:"starts_paused,omitempty"`
 	Installations map[int64]string             `json:"installations,omitempty"`
 	PilotEnabled  map[int64]bool               `json:"pilot_enabled,omitempty"`
@@ -49,6 +53,21 @@ type Settings struct {
 type Snapshot struct {
 	Revision int64
 	Settings
+}
+
+func reportTimeout(seconds int) time.Duration {
+	if seconds == 0 {
+		return DefaultReportTimeout
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (s Settings) HostTimeout() time.Duration   { return reportTimeout(s.HostSeconds) }
+func (s Settings) RunnerTimeout() time.Duration { return reportTimeout(s.RunnerSeconds) }
+
+// Both timers use the same agent report. A runner cannot outlast its host.
+func (s Settings) EffectiveRunnerTimeout() time.Duration {
+	return min(s.HostTimeout(), s.RunnerTimeout())
 }
 
 func (s Settings) Installation(id int64) string {
