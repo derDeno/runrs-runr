@@ -40,6 +40,7 @@ export const useUI = defineStore('ui', () => {
     InstallCommand: string
     Release: string
     ProfileUpdate: boolean
+    AgentUpgrade?: boolean
   }>()
   function notify(message: string, error = false) {
     notice.value = { message, error }

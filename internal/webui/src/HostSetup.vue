@@ -2,6 +2,7 @@
 import Button from 'primevue/button'
 import Tag from 'primevue/tag'
 import ActionButton from './ActionButton.vue'
+import AgentUpgradeDialog from './AgentUpgradeDialog.vue'
 import CopyableCode from './CopyableCode.vue'
 import EditButton from './EditButton.vue'
 import ExternalLink from './ExternalLink.vue'
@@ -17,6 +18,12 @@ const { page } = defineProps<{ page: Config }>()
 const ui = useUI()
 const router = useRouter()
 const editing = ref<string | undefined>(page.HostName || undefined)
+
+function commandLabel(name: string) {
+  return t(
+    page.MacAgentActions?.[name] === 'upgrade' ? 'Generate upgrade command' : 'Generate install command',
+  )
+}
 
 function closeEditor() {
   editing.value = undefined
@@ -35,7 +42,7 @@ function closeEditor() {
     <p>
       {{
         t(
-          'Run the install command on the host. For an enrolled Linux host, the same button generates a command to apply the saved profiles.',
+          'Run the install command on the host. For enrolled Linux hosts, the command applies saved profiles. For an older Mac, drain the host before generating the upgrade command.',
         )
       }}
     </p>
@@ -70,16 +77,27 @@ function closeEditor() {
             <td>
               <form method="post" action="/admin/configuration" class="inline actions">
                 <input type="hidden" name="name" :value="name" />
+                <RouterLink
+                  v-if="page.MacAgentActions?.[name] === 'update'"
+                  class="button secondary"
+                  to="/admin/hosts"
+                  :aria-label="t('Update agent in Hosts')"
+                  :title="t('Update agent in Hosts')"
+                >
+                  <Icon name="download" />
+                </RouterLink>
                 <ActionButton
+                  v-else
                   name="action"
                   value="installer"
                   aria-haspopup="dialog"
-                  :aria-label="t('Generate install command')"
-                  :title="t('Generate install command')"
+                  :aria-label="commandLabel(name)"
+                  :title="commandLabel(name)"
                 >
                   <Icon name="terminal" />
                 </ActionButton>
                 <ActionButton
+                  v-if="!page.MacAgentActions?.[name]"
                   name="action"
                   value="bundle"
                   :aria-label="t('Download enrollment bundle')"
@@ -107,8 +125,11 @@ function closeEditor() {
     >
       <HostForm :page="page" :name="editing" />
     </SettingsDialog>
+    <AgentUpgradeDialog v-if="ui.installer?.AgentUpgrade">
+      <RouterLink to="/admin/hosts">{{ t('Hosts') }}</RouterLink>
+    </AgentUpgradeDialog>
     <SettingsDialog
-      v-if="ui.installer"
+      v-else-if="ui.installer"
       id="install-command"
       :title="
         t(ui.installer.ProfileUpdate ? 'Update runner profiles' : 'Install command') +

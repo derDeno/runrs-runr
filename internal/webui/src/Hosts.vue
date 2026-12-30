@@ -4,6 +4,7 @@ import InputText from 'primevue/inputtext'
 import Tag from 'primevue/tag'
 import { computed, ref, watch } from 'vue'
 import ActionButton from './ActionButton.vue'
+import AgentUpgradeDialog from './AgentUpgradeDialog.vue'
 import CopyableCode from './CopyableCode.vue'
 import { useUI, t } from './store'
 import type { Admin } from './api'
@@ -239,26 +240,7 @@ function openApproval(name: string) {
         </tbody>
       </table>
     </div>
-    <SettingsDialog
-      v-if="ui.installer"
-      :title="t('Upgrade agent') + ' (' + ui.installer.HostName + ')'"
-      @close="ui.installer = undefined"
-    >
-      <p>
-        {{
-          t(
-            'Run this command on the drained host. It installs the agent, enables remote updates and restarts the service. Enrollment and runner settings stay in place.',
-          )
-        }}
-      </p>
-      <p>{{ t('One-time command') }} ({{ ui.installer.Release }})</p>
-      <CopyableCode :value="ui.installer.InstallCommand" label="Copy command" copied="Command copied." />
-      <p>
-        {{ t('Keep this command secret. It expires in 15 minutes and can only download the script once.') }}
-      </p>
-      <p>{{ t('Wait for a fresh report and the Update agent action before accepting new jobs.') }}</p>
-      <Button @click="ui.installer = undefined">{{ t('Close') }}</Button>
-    </SettingsDialog>
+    <AgentUpgradeDialog v-if="ui.installer" />
     <SettingsDialog
       v-else-if="ui.invitation"
       :title="t('Enrollment code') + ' (' + ui.invitation.host + ')'"

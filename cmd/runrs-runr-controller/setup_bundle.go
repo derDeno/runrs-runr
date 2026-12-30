@@ -37,6 +37,16 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 	var generation int64
 	files := []bundleFile{}
 	if entry.Platform == "darwin-arm64" {
+		key, _, err := m.registry.EnrolledKey(r.Context(), name)
+		if err != nil {
+			return err
+		}
+		if key != "" {
+			if !automatic {
+				return errors.New("This Mac is enrolled. Manage its agent under Operations → Hosts.")
+			}
+			return m.generateAgentUpgrade(w, r, name, entry.Platform)
+		}
 		if len(entry.Accounts) == 0 {
 			return errors.New("connect a GitHub organization and enter its macOS CI account")
 		}

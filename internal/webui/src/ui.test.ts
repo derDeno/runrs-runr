@@ -341,6 +341,39 @@ it('shows and copies the selected host’s full install command in a dialog and 
   await vi.waitFor(() => expect(useUI().installer).toBeUndefined())
 })
 
+it('offers the one-time Mac upgrade in Host setup until the agent supports remote updates', async () => {
+  const { fetch } = await open('/admin/configuration?section=hosts', {
+    ...base,
+    Title: 'Host setup',
+    Hosts: { lab: { Platform: 'darwin-arm64' }, current: { Platform: 'darwin-arm64' } },
+    MacAgentActions: { lab: 'upgrade', current: 'update' },
+    Revision: 7,
+  })
+  expect(get('button[value=bundle]')).toBeNull()
+  expect(get('tbody a[aria-label="Update agent in Hosts"]').getAttribute('href')).toBe('/admin/hosts')
+  expect(root.querySelectorAll('button[value=installer]')).toHaveLength(1)
+  const button = get('button[value=installer]')
+  expect(button.title).toBe('Generate upgrade command')
+  fetch.mockResolvedValueOnce(
+    json({ InstallCommand: 'upgrade-mac', HostName: 'lab', Release: 'v1.2.3', AgentUpgrade: true }),
+  )
+  button.click()
+  await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe('upgrade-mac'))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    name: 'lab',
+    action: 'installer',
+    revision: '7',
+    csrf: 'token',
+  })
+  expect(get('[role=dialog] h2').textContent).toBe('Upgrade agent (lab)')
+  expect(get('[role=dialog]').textContent).not.toMatch(/Flutter|Xcode|approval/)
+  expect(get('[role=dialog] a').getAttribute('href')).toBe('/admin/hosts')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(button.title).toBe('Upgrade-Befehl erzeugen')
+  expect(get('[role=dialog] h2').textContent).toBe('Agent für Remote-Updates einrichten (lab)')
+})
+
 it('explains how to apply saved profiles without another host approval', async () => {
   const { fetch } = await open('/admin/configuration?section=hosts', {
     ...base,

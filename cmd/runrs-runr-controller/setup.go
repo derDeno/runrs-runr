@@ -140,6 +140,7 @@ type setupView struct {
 	Revision, Parallel                      int
 	Apps                                    []setupAppView
 	Hosts                                   map[string]managedHost
+	MacAgentActions                         map[string]string `json:",omitempty"`
 	Profiles                                map[string]scheduler.Profile
 	Groups                                  map[int64]string
 	SelectedApp                             string
@@ -197,6 +198,22 @@ func (m *managedServer) view(r *http.Request) setupView {
 		view.AdminAccess = "separate"
 	default:
 		view.AdminAccess = "direct"
+	}
+	if setupSection(r) == "hosts" && m.registry != nil {
+		hosts, err := m.registry.List(r.Context())
+		if err != nil {
+			view.Notice, view.NoticeError = "host registry unavailable", true
+		}
+		view.MacAgentActions = make(map[string]string)
+		for _, item := range hosts {
+			if item.Enrollment != "enrolled" || cfg.Hosts[item.Name].Platform != "darwin-arm64" {
+				continue
+			}
+			view.MacAgentActions[item.Name] = "upgrade"
+			if item.Poll != nil && item.Poll.UpdatePlatform() != "" {
+				view.MacAgentActions[item.Name] = "update"
+			}
+		}
 	}
 	if name := r.URL.Query().Get("host"); name != "" {
 		if saved, ok := cfg.Hosts[name]; ok {

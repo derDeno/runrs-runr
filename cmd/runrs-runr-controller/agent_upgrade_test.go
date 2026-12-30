@@ -156,6 +156,111 @@ func TestOneTimeAgentUpgrade(t *testing.T) {
 	issue(false)
 }
 
+func TestHostSetupUpgradesEnrolledMac(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts.db")
+	registry, err := host.OpenRegistry(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	policy, err := control.Open(ctx, filepath.Join(dir, "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer policy.Close()
+	m := &managedServer{registry: registry, policy: policy, config: defaultConfig()}
+	m.config.AgentOrigin = "https://controller.test"
+	m.config.Hosts["mac"] = managedHost{Platform: "darwin-arm64", Accounts: map[int64]string{1: "ci"}}
+	if _, err := db.Exec(`INSERT INTO hosts(name,deadline,serial,csr,last_seen,report)
+		VALUES ('mac',0,'123',?,unixepoch(),?)`, []byte("mac key"), `{"version":2,"resources":{"os":"darwin","arch":"arm64"}}`); err != nil {
+		t.Fatal(err)
+	}
+	original, tag, revision := http.DefaultTransport, buildinfo.ReleaseTag, buildinfo.Revision
+	t.Cleanup(func() { http.DefaultTransport, buildinfo.ReleaseTag, buildinfo.Revision = original, tag, revision })
+	buildinfo.ReleaseTag, buildinfo.Revision = "v1.2.3", "abc"
+	http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/repos/derDeno/runrs-runr/releases/tags/v1.2.3" {
+			t.Fatalf("unexpected lookup %s", req.URL)
+		}
+		digest := "sha256:" + strings.Repeat("a", 64)
+		body := fmt.Sprintf(`{"tag_name":"v1.2.3","target_commitish":"abc","assets":[
+			{"name":"runrs-runr-agent-darwin-arm64-latest.tar.gz","digest":%q},
+			{"name":"actions-runner-osx-arm64-2.339.1.tar.gz","digest":%q}]}`, digest, digest)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	command := func(action string) (*httptest.ResponseRecorder, error) {
+		r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
+		r.PostForm = map[string][]string{"name": {"mac"}, "revision": {"0"}, "action": {action}}
+		w := httptest.NewRecorder()
+		return w, m.change(w, r)
+	}
+	view := httptest.NewRequest("GET", "/api/admin/configuration?section=hosts", nil)
+	if got := m.view(view).MacAgentActions["mac"]; got != "upgrade" {
+		t.Fatalf("expected upgrade command for enrolled Mac, got %q", got)
+	}
+	if _, err := command("installer"); err == nil || !strings.Contains(err.Error(), "Drain") {
+		t.Fatalf("expected drain instructions, got %v", err)
+	}
+	if err := policy.Change(ctx, control.Audit{Actor: "admin", Action: "drain"}, func(s *control.Settings) error {
+		s.DrainingHosts = map[string]bool{"mac": true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := command("bundle"); err == nil {
+		t.Fatal("issued a new enrollment bundle for an enrolled Mac")
+	}
+	w, err := command("installer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		AgentUpgrade, ProfileUpdate       bool
+		InstallCommand, HostName, Release string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || !result.AgentUpgrade || result.ProfileUpdate ||
+		result.HostName != "mac" || result.Release != "v1.2.3" {
+		t.Fatalf("expected a Mac upgrade command, got %v", err)
+	}
+	_, rest, _ := strings.Cut(result.InstallCommand, "Authorization: Bearer ")
+	token, _, _ := strings.Cut(rest, "'")
+	r := httptest.NewRequest("GET", "/install.sh", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	m.serveInstaller(w, r)
+	script := w.Body.String()
+	if w.Code != 200 || !strings.Contains(script, "launchctl bootout") || !strings.Contains(script, "-self-update") ||
+		strings.Contains(script, "enrollment.code") || strings.Contains(script, "flutter") || strings.Contains(script, "actions-runner-osx") {
+		t.Fatal("host setup did not return the macOS agent-only upgrade")
+	}
+	if _, err := db.Exec(`UPDATE hosts SET report='{"version":2,"resources":{"os":"darwin","arch":"arm64"},"inventory":{"update":{}}}'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.view(view).MacAgentActions["mac"]; got != "update" {
+		t.Fatalf("expected remote updates for upgraded Mac, got %q", got)
+	}
+	if _, err := command("installer"); err == nil || !strings.Contains(err.Error(), "Update agent") {
+		t.Fatalf("expected remote update instructions, got %v", err)
+	}
+	m.config.Hosts["fresh"] = m.config.Hosts["mac"]
+	r = httptest.NewRequest("POST", "/api/admin/configuration", nil)
+	r.PostForm = map[string][]string{"name": {"fresh"}, "revision": {"0"}, "action": {"installer"}}
+	w = httptest.NewRecorder()
+	if err := m.change(w, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.AgentUpgrade || result.HostName != "fresh" {
+		t.Fatalf("new Mac did not get a fresh install command: %v", err)
+	}
+}
+
 func TestAgentUpgradeScript(t *testing.T) {
 	cert, key, err := host.CreateAuthority()
 	if err != nil {

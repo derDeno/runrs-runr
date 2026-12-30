@@ -67,7 +67,7 @@ The request expires after one minute without delivery. Once delivered, allow up 
 For an older Linux or Apple silicon agent using the standard service paths, run one command on the host. Future updates only require the controller.
 
 1. In **Operations → Hosts** on the managed controller, select **Drain host**. Keep the agent online and wait for its assignments to clear.
-2. Select **Generate upgrade command** (terminal icon) in that host's row. Copy the command and run it on that host with `sudo` access. Keep it private. The download works once and expires in 15 minutes. Generate a new command if the controller restarts or its configuration changes.
+2. Select **Generate upgrade command** (terminal icon) in that host's row. For an enrolled Mac, the same command is available in **Settings → Host setup**. Copy the command and run it on that host with `sudo` access. Keep it private. The download works once and expires in 15 minutes. Generate a new command if the controller restarts or its configuration changes.
 3. Keep the host drained until a fresh report shows **Update agent** (download icon). Then select **Accept new jobs**.
 
 The script checks the platform, controller CA and enrolled host key with OpenSSL. It downloads the agent from the controller's release, checks its SHA-256 digest, adds `-self-update` to the existing service and restarts it. If the restart check fails, it restores the previous binary and service file. The command leaves enrollment, configuration, runner images, SDKs and caches in place.

@@ -40,6 +40,7 @@ func (m *managedServer) issueInstaller(w http.ResponseWriter, name, tag string, 
 	webui.JSON(w, http.StatusOK, map[string]any{
 		"InstallCommand": command, "HostName": name, "Release": tag,
 		"ProfileUpdate": installer.updateHost != "" && installer.upgradePlatform == "",
+		"AgentUpgrade":  installer.upgradePlatform != "",
 	})
 }
 

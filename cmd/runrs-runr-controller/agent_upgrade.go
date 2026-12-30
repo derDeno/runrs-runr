@@ -12,7 +12,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
-// Both the authenticated admin action and /install.sh run under m.mu.RLock.
+// The admin action, host setup and /install.sh all hold m.mu.RLock.
 // Recheck the live host and scheduler at redemption, independently of other hosts.
 func (m *managedServer) upgradeTarget(ctx context.Context, name string) (host.HostRecord, string, error) {
 	var empty host.HostRecord
@@ -28,9 +28,15 @@ func (m *managedServer) upgradeTarget(ctx context.Context, name string) (host.Ho
 		if item.Name != name {
 			continue
 		}
+		if item.Enrollment == "enrolled" && item.Poll != nil && item.Poll.UpdatePlatform() != "" {
+			return empty, "", errors.New("Remote updates are enabled. Use Update agent under Operations → Hosts.")
+		}
 		platform := item.UpgradePlatform(time.Now(), policy.HostTimeout())
-		if m.config.AgentOrigin == "" || !policy.DrainingHosts[name] || platform == "" {
+		if m.config.AgentOrigin == "" || platform == "" {
 			break
+		}
+		if !policy.DrainingHosts[name] {
+			return empty, "", errors.New("Drain the host under Operations → Hosts before generating the upgrade command.")
 		}
 		if !item.Poll.Idle() {
 			return empty, "", errors.New("host has an unfinished local assignment")
@@ -50,9 +56,16 @@ func (m *managedServer) upgradeTarget(ctx context.Context, name string) (host.Ho
 }
 
 func (m *managedServer) issueAgentUpgrade(w http.ResponseWriter, r *http.Request) error {
-	item, platform, err := m.upgradeTarget(r.Context(), r.PostForm.Get("target"))
+	return m.generateAgentUpgrade(w, r, r.PostForm.Get("target"), "")
+}
+
+func (m *managedServer) generateAgentUpgrade(w http.ResponseWriter, r *http.Request, name, expectedPlatform string) error {
+	item, platform, err := m.upgradeTarget(r.Context(), name)
 	if err != nil {
 		return err
+	}
+	if expectedPlatform != "" && platform != expectedPlatform {
+		return errors.New("The saved platform does not match the enrolled host.")
 	}
 	release, err := resolveHostRelease(r.Context(), buildinfo.Current(), platform)
 	if err != nil {
