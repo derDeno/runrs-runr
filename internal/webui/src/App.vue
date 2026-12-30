@@ -16,6 +16,7 @@ const operations = [
   ['Job queue', '/jobs', 'jobs'],
   ['Assignments', '/assignments', 'play'],
   ['Hosts', '/admin/hosts', 'server'],
+  ['Agents', '/admin/agents', 'terminal'],
   ['Audit log', '/admin/audit', 'history'],
 ]
 const navigation = operations.map(([Title, URL, Icon]) => ({ Title, URL, Icon }))

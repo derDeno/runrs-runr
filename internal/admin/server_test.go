@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -171,7 +172,7 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("management cookie lacks security attributes")
 	}
-	for _, path := range []string{"/", "/jobs", "/assignments", "/admin", "/admin/appearance", "/admin/hosts", "/admin/github", "/admin/audit", "/admin/scheduling", "/admin/limits"} {
+	for _, path := range []string{"/", "/jobs", "/assignments", "/admin", "/admin/appearance", "/admin/hosts", "/admin/agents", "/admin/github", "/admin/audit", "/admin/scheduling", "/admin/limits"} {
 		if result := request("GET", path, "", nil, nil); result.Code != 303 || result.Header().Get("Location") != "/login" {
 			t.Errorf("anonymous access to %s: %d", path, result.Code)
 		}
@@ -264,6 +265,25 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	stream := request("GET", "/api/events?view=/jobs&status=Queued", "", nil, cookie)
 	if !stream.Flushed || stream.Header().Get("Content-Type") != "text/event-stream" || !strings.Contains(stream.Body.String(), `"Status":"Queued"`) {
 		t.Fatalf("unexpected event stream: %s", stream.Body)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "hosts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `INSERT INTO hosts(name,deadline,serial,revoked) VALUES
+		('linux-02',0,'123',0), ('linux-03',0,'456',1)`); err != nil {
+		t.Fatal(err)
+	}
+	agents := request("GET", "/api/admin/agents", "", nil, cookie)
+	var agentPage managementPage
+	if err := json.Unmarshal(agents.Body.Bytes(), &agentPage); err != nil || agentPage.Title != "Agents" ||
+		len(agentPage.Hosts) != 1 || agentPage.Hosts[0].Name != "linux-02" {
+		t.Fatalf("expected only the enrolled agent: %s", agents.Body)
+	}
+	stream = request("GET", "/api/events?view=/admin/agents", "", nil, cookie)
+	if !stream.Flushed || !strings.Contains(stream.Body.String(), `"name":"linux-02"`) || strings.Contains(stream.Body.String(), "linux-01") {
+		t.Fatalf("unexpected agent stream: %s", stream.Body)
 	}
 	if got := request("POST", "/api/logout", origin, form, cookie).Code; got != 200 {
 		t.Fatalf("logout failed: %d", got)

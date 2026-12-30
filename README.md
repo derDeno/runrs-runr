@@ -85,7 +85,9 @@ Both timers start when the controller receives a valid agent report. Once a host
 
 The time since the last report updates every second. For a timeout, the offline timestamp is the last report time plus the current timeout. For runners, the shorter of the two timeouts applies. Runner timestamps appear only when the latest report includes that assignment. A reported exit has no timeout timestamp.
 
-Open **Hosts** for each connected agent's last reported build. Linux profiles show the locally available image, its image ID and build, and the GitHub Actions runner version installed in it. The macOS profile reports the runner version from its local template. Older agents and images can show unknown version fields until they are updated. The controller build is shown under **Settings** and in the startup log. `hostctl -data=/state list` returns the host reports as JSON.
+Open **Operations → Agents** to compare the last reported builds, profiles and slots across enrolled hosts. Offline agents stay in the list. Select the eye icon under **Agents** or **Hosts** to see the full report.
+
+Linux profiles show the locally available image, its image ID and build, and the GitHub Actions runner version installed in it. The macOS profile reports the runner version from its local template. Older agents and images can show unknown version fields until they are updated. The controller build is shown under **Settings** and in the startup log. `hostctl -data=/state list` returns the host reports as JSON.
 
 ```sh
 docker compose -f compose.controller.yaml exec runrs-runr-controller runrs-runr-controller --version

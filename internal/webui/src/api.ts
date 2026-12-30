@@ -74,6 +74,7 @@ export interface Report {
     arch: string
     cpus: number
     free_ram_bytes: number
+    profiles?: string[]
     parallel?: number
     toolchain_error?: string
     toolchains?: Record<string, string>
@@ -88,7 +89,7 @@ export interface Report {
   }
   statuses: { id: string; phase: string; reason?: string }[] | null
 }
-interface Host {
+export interface Host {
   name: string
   enrollment: string
   enrollment_expires?: string

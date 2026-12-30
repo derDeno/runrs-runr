@@ -5,7 +5,7 @@ import CopyableCode from './CopyableCode.vue'
 import { useUI, t } from './store'
 import type { Admin } from './api'
 import Icon from './Icon.vue'
-import HostReport from './HostReport.vue'
+import HostReportDialog from './HostReportDialog.vue'
 import OnlineBadge from './OnlineBadge.vue'
 import ReportAge from './ReportAge.vue'
 import SettingsDialog from './SettingsDialog.vue'
@@ -276,17 +276,6 @@ function openApproval(name: string) {
         <input name="fingerprint" required autofocus />
       </label>
     </SettingsDialog>
-    <SettingsDialog
-      v-else-if="selected?.report"
-      :title="t('Details') + ' (' + selected.name + ')'"
-      @close="selectedName = ''"
-    >
-      <HostReport
-        :report="selected.report"
-        :runner-report-fresh="selected.Fresh && selected.RunnerReportFresh"
-        :last-seen="selected.last_seen"
-        :offline-since="selected.RunnerOfflineSince"
-      />
-    </SettingsDialog>
+    <HostReportDialog v-else-if="selected?.report" :host="selected" @close="selectedName = ''" />
   </section>
 </template>

@@ -42,7 +42,7 @@ type limitView struct {
 }
 
 var adminPages = map[string]string{
-	"/admin": "Settings", "/admin/hosts": "Hosts", "/admin/audit": "Audit log",
+	"/admin": "Settings", "/admin/hosts": "Hosts", "/admin/agents": "Agents", "/admin/audit": "Audit log",
 	"/admin/appearance": "Appearance", "/admin/github": "GitHub access",
 	"/admin/scheduling": "Scheduling", "/admin/limits": "Resource limits",
 }
@@ -82,14 +82,17 @@ func (s *Server) management(r *http.Request, path string) (managementPage, error
 			data.Connections = append(data.Connections, entry)
 		}
 	}
-	if s.Hosts != nil && (path == "/admin/hosts" || path == "/admin/limits") {
+	if s.Hosts != nil && (path == "/admin/hosts" || path == "/admin/agents" || path == "/admin/limits") {
 		hosts, err := s.Hosts.List(ctx)
 		if err != nil {
 			return managementPage{}, errors.New("host registry unavailable")
 		}
 		now := time.Now()
 		for _, item := range hosts {
-			if path == "/admin/hosts" {
+			if path == "/admin/agents" && item.Enrollment != "enrolled" {
+				continue
+			}
+			if path != "/admin/limits" {
 				data.Hosts = append(data.Hosts, hostView{
 					HostRecord:         item,
 					Fresh:              item.ReportFresh(now, state.HostTimeout()),

@@ -530,6 +530,42 @@ it('keeps elapsed report times moving without polling and clears timeout dates o
   expect(get('dialog').textContent).not.toContain('Seit')
 })
 
+it('lists agents with live reports and keeps the selected agent details up to date', async () => {
+  const { update } = mockLiveUpdates()
+  const page = { ...base, Title: 'Agents', Parents: null, HasHosts: true }
+  const report = {
+    resources: { os: 'linux', arch: 'amd64', parallel: 2, profiles: ['general', 'android'] },
+    inventory: { agent: { version: 'v1' } },
+  }
+  const last_seen = '2026-03-01T10:00:00Z'
+  const host = { name: 'lab', enrollment: 'enrolled', Fresh: true, last_seen, report }
+  const { fetch } = await open('/admin/agents', { ...page, Hosts: [host, { name: 'new' }] })
+  expect(fetch.mock.calls[0][0]).toBe('/api/admin/agents')
+  expect(get('aside [aria-current=page]').getAttribute('href')).toBe('/admin/agents')
+  expect(get('tbody [data-online=true]').textContent).toBe('Online')
+  expect(get('tbody time').getAttribute('datetime')).toBe(last_seen)
+  expect(get('tbody code').textContent).toBe('v1')
+  expect(get('td[data-label="Agent slots"]').textContent).toBe('2')
+  const profiles = get('td[data-label="Runner profiles"]').querySelectorAll('span')
+  expect(Array.from(profiles, (profile) => profile.textContent)).toEqual(['general', 'android'])
+  expect(get('tbody tr:last-child').textContent).toContain('Awaiting first report')
+  get('button[aria-label="Details (lab)"]').click()
+  await nextTick()
+  expect(get('dialog').textContent).toContain('v1')
+  useUI().preference('lang', 'de')
+  update({ ...page, Hosts: [{ ...host, Fresh: false, report: { resources: report.resources } }] })
+  await nextTick()
+  expect(get('h1').textContent).toBe('Agenten')
+  expect(get('tbody [data-online=false]').textContent).toBe('Offline')
+  expect(get('tbody code').textContent).toBe('unbekannt')
+  expect(get('dialog').textContent).not.toContain('v1')
+  update({ ...page, Hosts: null })
+  await nextTick()
+  expect(get('dialog')).toBeNull()
+  expect(get('tbody').textContent).toContain('Keine Agenten registriert.')
+  expect(get('tbody a').getAttribute('href')).toBe('/admin/hosts')
+})
+
 it('marks every runner offline when the host goes offline while the report stays open', async () => {
   const { update } = mockLiveUpdates()
   const host = {

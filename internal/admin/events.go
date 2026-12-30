@@ -31,7 +31,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 // and recheck the session before each update, including after logout in another tab.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("view")
-	if _, ok := dashboards[path]; !ok && path != "/admin/hosts" {
+	if _, ok := dashboards[path]; !ok && path != "/admin/hosts" && path != "/admin/agents" {
 		http.NotFound(w, r)
 		return
 	}
