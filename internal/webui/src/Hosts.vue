@@ -97,6 +97,15 @@ function openApproval(name: string) {
               </small>
               <small v-if="host.Draining">{{ t('Draining') }}</small>
               <small v-if="host.AgentUpdate">{{ t(host.AgentUpdate) }}</small>
+              <small v-else-if="host.CanUpgradeAgent">
+                {{
+                  t(
+                    host.Draining
+                      ? 'Run the one-time upgrade command to enable remote updates.'
+                      : 'Drain the host to generate an upgrade command.',
+                  )
+                }}
+              </small>
               <small v-else-if="host.Draining && host.Fresh && !host.report?.inventory?.update">
                 {{ t('Remote agent updates unavailable') }}
               </small>
@@ -192,6 +201,23 @@ function openApproval(name: string) {
                   <Icon name="download" />
                 </ActionButton>
                 <ActionButton
+                  v-else-if="host.CanUpgradeAgent"
+                  name="action"
+                  value="upgrade agent"
+                  :disabled="!host.Draining"
+                  aria-haspopup="dialog"
+                  :aria-label="t('Generate upgrade command')"
+                  :title="
+                    t(
+                      host.Draining
+                        ? 'Generate upgrade command'
+                        : 'Drain the host before updating the agent.',
+                    )
+                  "
+                >
+                  <Icon name="terminal" />
+                </ActionButton>
+                <ActionButton
                   v-if="
                     host.enrollment !== 'revoked' &&
                     (host.Draining || ['invited', 'pending approval'].includes(host.enrollment))
@@ -214,7 +240,27 @@ function openApproval(name: string) {
       </table>
     </div>
     <SettingsDialog
-      v-if="ui.invitation"
+      v-if="ui.installer"
+      :title="t('Upgrade agent') + ' (' + ui.installer.HostName + ')'"
+      @close="ui.installer = undefined"
+    >
+      <p>
+        {{
+          t(
+            'Run this command on the drained host. It installs the agent, enables remote updates and restarts the service. Enrollment and runner settings stay in place.',
+          )
+        }}
+      </p>
+      <p>{{ t('One-time command') }} ({{ ui.installer.Release }})</p>
+      <CopyableCode :value="ui.installer.InstallCommand" label="Copy command" copied="Command copied." />
+      <p>
+        {{ t('Keep this command secret. It expires in 15 minutes and can only download the script once.') }}
+      </p>
+      <p>{{ t('Wait for a fresh report and the Update agent action before accepting new jobs.') }}</p>
+      <Button @click="ui.installer = undefined">{{ t('Close') }}</Button>
+    </SettingsDialog>
+    <SettingsDialog
+      v-else-if="ui.invitation"
       :title="t('Enrollment code') + ' (' + ui.invitation.host + ')'"
       @close="closeInvitation"
     >

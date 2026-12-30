@@ -168,6 +168,7 @@ func runObserver(ctx context.Context, adminAddr, adminOrigin, webhookAddr, data,
 type runtime struct {
 	admin, webhooks    http.Handler
 	hasActive          func(context.Context) (bool, error)
+	hostActive         func(context.Context, string, int64) (bool, error)
 	start, stop, close func()
 }
 
@@ -229,6 +230,7 @@ func openRuntime(ctx context.Context, data string, settings github.Settings, con
 		planner.SetOperator(operator)
 		options.Scheduler, options.Pilot = planner, conf
 		active.hasActive = planner.HasReservations
+		active.hostActive = planner.Active
 		relay.SetStartGate(func(ctx context.Context, revision int64) bool {
 			policy, err := operator.Read(ctx)
 			return err == nil && !policy.StartsPaused && policy.Revision == revision

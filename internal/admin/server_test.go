@@ -306,7 +306,32 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 		}
 	}
 	change("drain", 200)
-	change("update agent", 400) // legacy agent
+	change("update agent", 400)  // legacy agent
+	change("upgrade agent", 400) // file-based controller
+	server.Managed = true
+	server.AgentUpgrade = func(w http.ResponseWriter, r *http.Request) error {
+		if r.PostForm.Get("target") != "linux-02" {
+			t.Fatal("wrong upgrade target")
+		}
+		_, err := io.WriteString(w, `{"InstallCommand":"upgrade"}`)
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE hosts SET csr=?,last_seen=unixepoch(),report=? WHERE name='linux-02'`,
+		[]byte("key"), `{"version":2,"resources":{"os":"linux","arch":"amd64"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(request("GET", "/api/admin/hosts", "", nil, cookie).Body.String(), `"CanUpgradeAgent":true`) {
+		t.Fatal("missing upgrade action for a managed legacy host")
+	}
+	data := url.Values{"action": {"upgrade agent"}, "target": {"linux-02"}}
+	if got := request("POST", "/api/admin", origin, data, cookie); got.Code != 403 {
+		t.Fatal("upgrade command did not require a CSRF token")
+	}
+	data.Set("csrf", settingsPage.CSRF)
+	if got := request("POST", "/api/admin", origin, data, cookie); got.Body.String() != `{"InstallCommand":"upgrade"}` {
+		t.Fatalf("unexpected upgrade command response: %s", got.Body)
+	}
+	server.Managed = false
 	report := func(age int, statuses string) {
 		t.Helper()
 		if _, err := db.ExecContext(ctx, `UPDATE hosts SET last_seen=unixepoch()-?,report=? WHERE name='linux-02'`,

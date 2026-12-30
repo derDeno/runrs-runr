@@ -62,7 +62,17 @@ New managed Linux and Apple silicon installations enable `-self-update`. This le
 
 The request expires after one minute without delivery. Once delivered, allow up to five minutes for confirmation. Pending requests and their status are held in controller memory. After a controller restart, check the reported build and agent log before retrying. A download can temporarily make a drained host appear offline.
 
-**Existing installations** need one local upgrade if they lack update support. Drain the host, verify and extract the [agent archive](#native-downloads) from a release with this feature, then run `./runrs-runr-agent -self-update -version` to check support. Keep the existing configuration and state directory. Do not rerun enrollment.
+#### Enable remote updates on an existing agent
+
+For an older Linux or Apple silicon agent using the standard service paths, run one command on the host. Future updates only require the controller.
+
+1. In **Operations → Hosts** on the managed controller, select **Drain host**. Keep the agent online and wait for its assignments to clear.
+2. Select **Generate upgrade command** (terminal icon) in that host's row. Copy the command and run it on that host with `sudo` access. Keep it private. The download works once and expires in 15 minutes. Generate a new command if the controller restarts or its configuration changes.
+3. Keep the host drained until a fresh report shows **Update agent** (download icon). Then select **Accept new jobs**.
+
+The script checks the platform, controller CA and enrolled host key with OpenSSL. It downloads the agent from the controller's release, checks its SHA-256 digest, adds `-self-update` to the existing service and restarts it. If the restart check fails, it restores the previous binary and service file. The command leaves enrollment, configuration, runner images, SDKs and caches in place.
+
+**Manual fallback for custom services** — Drain the host, verify and extract the [agent archive](#native-downloads) from a release with this feature, then run `./runrs-runr-agent -self-update -version` to check support. Adapt the following paths to your service. Keep the existing configuration and state directory.
 
 - **Linux** — Install with `sudo install -o root -g root -m 0755 ./runrs-runr-agent /usr/local/bin/runrs-runr-agent`. Add `-self-update` after the executable in `ExecStart` in `/etc/systemd/system/runrs-runr-agent.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart runrs-runr-agent.service`. Use the unprivileged agent account.
 - **macOS** — Stop the daemon with `sudo launchctl bootout system/com.runrs-runr.agent`. Install with `sudo install -o root -g wheel -m 0755 ./runrs-runr-agent /opt/runrs-runr/agent`. Add `<string>-self-update</string>` after the executable in the `ProgramArguments` array of `/Library/LaunchDaemons/com.runrs-runr.agent.plist`. Run `sudo launchctl bootstrap system /Library/LaunchDaemons/com.runrs-runr.agent.plist`.
@@ -100,7 +110,9 @@ For direct HTTPS outside Docker, use `-managed -public-https-listen=:443` with p
 
 ## Identify deployed versions
 
-Published binaries and OCI labels record the version and source revision. Both branches read the version from [VERSION](VERSION). A `dev` build displays a version such as `0.1.0-dev+g123456789abc` and publishes `:0.1.0-dev-g123456789abc` alongside `:dev`. The equivalent stable release uses `0.1.0` as its version and keeps the commit separately in build metadata. On `dev` each image tag advances independently with its component. Use the desired tag for each image or a digest to pin it. The controller automatically selects a compatible Linux runner digest for newly generated host bundles.
+Published binaries and OCI labels use full versions such as `0.2.1` on both branches. The controller (including hostctl and statectl), host agent, Linux runner base, General and Android each have their own version. The Git revision is recorded separately. The GitHub Actions runner inside the images and native archives keeps its upstream version.
+
+For version `0.2.1`, GHCR exposes `:dev-0.2.1` alongside `:dev` and `:0.2.1` alongside `:latest` on stable. A new agent can be packaged with the same controller version. To pin an exact build, use a digest or the revision tag, for example `:dev-0.2.1-g123456789abc` or `:0.2.1-g123456789abc`. The controller automatically selects a compatible Linux runner digest for new host bundles.
 
 In **Settings → Controller → Offline timeouts**, set the host and runner timeouts independently from 5 to 3600 seconds. Both default to 15 seconds. Changes take effect without restarting the controller.
 
@@ -121,11 +133,13 @@ runrs-runr-agent --version
 
 ## Publish a stable release
 
-Set the upcoming version in [VERSION](VERSION) on `dev`. For example, from `0.1.0` choose `0.1.1` for a patch, `0.2.0` for a minor release, or `1.0.0` for a major release. Push to `dev` to build the prerelease with that version and its commit identifier.
+Push to `dev` and verify the build. CI starts each component at the [initial version](VERSION) and records the assigned versions in an annotated Git tag for each distribution. To inspect the newest distribution in your checkout, run `git fetch --tags` and `git tag --merged HEAD --list 'builds/v*' --sort=-version:refname --format='%(refname:short) %(contents:subject)' | head -1`. The distribution number identifies the set of components and can differ from any individual version.
 
-Merge the tested version into `main`. Open [Build and publish](https://github.com/derDeno/runrs-runr/actions/workflows/publish.yml), choose **Run workflow**, and select `main`. The workflow publishes the version already set on `dev`. For example, the development image tag `0.1.0-dev-g123456789abc` becomes `:0.1.0` on GHCR, the release uses `v0.1.0`, and `:latest` points at the stable image once the release is available.
+Merge the tested `dev` history into `main` with a merge commit or fast-forward so the build tag remains reachable. Open [Build and publish](https://github.com/derDeno/runrs-runr/actions/workflows/publish.yml), choose **Run workflow**, and select `main`. Stable builds reuse the component versions from `dev`. The GitHub release uses the distribution number, for example `v0.2.1`, and `:latest` advances after publication.
 
 ## Development builds and runner compatibility
+
+Each changed component receives one bump per push, using the highest severity of the commits that changed its files. Use `fix:` for patches, `feat:` for minor versions, and `!` before the colon or a `BREAKING CHANGE:` footer for major versions. Unmarked code changes default to patch. For example, a `feat(controller):` commit touching only the web UI advances the controller from `0.1.2` to `0.2.0` and leaves the agent and runner versions alone. A shared host protocol change affects both controller and agent. Documentation and test changes alone leave all component versions unchanged.
 
 A push to `dev` checks changes against each image's last published source revision and the last usable native prerelease. The Controller, Linux base, General and Android builds publish their own `dev` and immutable tags independently. Changes to the Linux runner base rebuild all three Linux runner profiles. Native controller programs, host agents and upstream runner archives are built independently. The native release is assembled when all selected archives are ready. Manual builds on `dev` and stable releases on `main` build the full set.
 

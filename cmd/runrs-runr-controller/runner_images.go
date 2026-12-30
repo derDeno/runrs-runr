@@ -26,11 +26,15 @@ type runnerRegistryClient struct {
 	client *http.Client
 }
 
-func compatibleRunnerImage(ctx context.Context, profile, arch string) (string, error) {
-	channel := "dev"
-	if stableVersion.MatchString(buildinfo.Current().Version) {
-		channel = "stable"
+func runnerChannel(build buildinfo.Info) string {
+	if strings.HasPrefix(build.ReleaseTag, "v") || (build.ReleaseTag == "" && stableVersion.MatchString(build.Version)) {
+		return "stable"
 	}
+	return "dev"
+}
+
+func compatibleRunnerImage(ctx context.Context, profile, arch string) (string, error) {
+	channel := runnerChannel(buildinfo.Current())
 	registry := runnerRegistryClient{runnerRegistry, &http.Client{
 		Timeout:       8 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

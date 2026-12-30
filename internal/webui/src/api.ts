@@ -104,6 +104,7 @@ export interface Host {
   RunnerOfflineSince?: string
   Draining: boolean
   AgentUpdate?: string
+  CanUpgradeAgent?: boolean
 }
 interface Repo {
   id: number

@@ -626,6 +626,46 @@ it('asks for confirmation before revoking host access via the trash icon', async
   })
 })
 
+it('generates a one-time upgrade command for a drained legacy agent', async () => {
+  const { update } = mockLiveUpdates()
+  const host = {
+    name: 'lab',
+    enrollment: 'enrolled',
+    Fresh: true,
+    CanUpgradeAgent: true,
+    report: { resources: { os: 'darwin', arch: 'arm64' } },
+  }
+  const page = { ...base, Title: 'Hosts', HasHosts: true, Hosts: [host] }
+  const { fetch } = await open('/admin/hosts', page)
+  const selector = 'button[value="upgrade agent"]'
+  expect(get(selector).hasAttribute('disabled')).toBe(true)
+  useUI().preference('lang', 'de')
+  update({ ...page, Hosts: [{ ...host, Draining: true }] })
+  await nextTick()
+  expect(get(selector).title).toBe('Upgrade-Befehl erzeugen')
+  fetch.mockResolvedValueOnce(
+    json({ InstallCommand: 'one-time-secret', HostName: 'lab', Release: 'v1.2.3' }),
+  )
+  get(selector).click()
+  await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe('one-time-secret'))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({
+    action: 'upgrade agent',
+    target: 'lab',
+    csrf: 'token',
+  })
+  expect(get('[role=dialog]').textContent).toContain('Einmalbefehl (v1.2.3)')
+  expect(get('[role=dialog]').textContent).not.toContain('Flutter')
+  expect(get('[role=dialog] button[aria-label="Befehl kopieren"]')).toBeTruthy()
+  update({ ...page, Hosts: [{ ...host, CanUpgradeAgent: false }] })
+  await nextTick()
+  expect(get(selector)).toBeNull()
+  expect(get('[role=dialog] code').textContent).toBe('one-time-secret')
+  get('[role=dialog] button.plain').click()
+  await nextTick()
+  expect(useUI().installer).toBeUndefined()
+  expect(root.textContent).not.toContain('one-time-secret')
+})
+
 it('updates only a drained, online, opted-in agent and shows live progress', async () => {
   const { update } = mockLiveUpdates()
   const host = {

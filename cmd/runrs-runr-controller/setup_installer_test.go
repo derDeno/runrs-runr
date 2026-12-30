@@ -76,6 +76,29 @@ func TestHostRelease(t *testing.T) {
 	}
 }
 
+func TestComponentVersionUsesDistribution(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	const revision = "123456abcdef123456abcdef123456abcdef1234"
+	for tag, channel := range map[string]string{"runrs-runr-2.0.0-dev-g123456abcdef": "dev", "v2.0.0": "stable"} {
+		build := buildinfo.Info{Version: "1.2.3", ReleaseTag: tag, Revision: revision}
+		if got := runnerChannel(build); got != channel {
+			t.Fatalf("channel for %s = %s, want %s", tag, got, channel)
+		}
+		http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path != "/repos/derDeno/runrs-runr/releases/tags/"+tag {
+				t.Fatalf("wrong distribution URL %s", req.URL)
+			}
+			asset := releaseAsset{host.AgentArchive(tag, "linux-amd64"), "sha256:" + strings.Repeat("a", 64)}
+			body, _ := json.Marshal(map[string]any{"tag_name": tag, "target_commitish": revision, "assets": []releaseAsset{asset}})
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+		})
+		if got, err := resolveHostRelease(t.Context(), build, "linux-amd64"); err != nil || got.tag != tag {
+			t.Fatalf("release for %s = %q, %v", tag, got.tag, err)
+		}
+	}
+}
+
 func TestMacInstaller(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	release := hostRelease{

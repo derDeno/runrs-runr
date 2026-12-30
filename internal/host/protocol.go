@@ -119,11 +119,16 @@ func (p Poll) Idle() bool {
 }
 
 func (p Poll) UpdatePlatform() string {
-	if p.Inventory != nil && p.Inventory.Update != nil {
-		switch platform := p.Resources.OS + "-" + p.Resources.Arch; platform {
-		case "linux-amd64", "linux-arm64", "darwin-arm64":
-			return platform
-		}
+	if p.Inventory == nil || p.Inventory.Update == nil {
+		return ""
+	}
+	return p.AgentPlatform()
+}
+
+func (p Poll) AgentPlatform() string {
+	switch platform := p.Resources.OS + "-" + p.Resources.Arch; platform {
+	case "linux-amd64", "linux-arm64", "darwin-arm64":
+		return platform
 	}
 	return ""
 }

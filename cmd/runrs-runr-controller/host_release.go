@@ -32,8 +32,12 @@ type hostRelease struct {
 }
 
 func resolveHostRelease(ctx context.Context, build buildinfo.Info, platform string) (hostRelease, error) {
-	var tag string
+	tag := build.ReleaseTag
 	switch {
+	case tag != "":
+		if host.AgentArchive(tag, platform) == "" {
+			return hostRelease{}, errNoRelease
+		}
 	case stableVersion.MatchString(build.Version):
 		tag = "v" + build.Version
 	case devVersion.MatchString(build.Version):

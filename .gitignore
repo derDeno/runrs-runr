@@ -3,6 +3,7 @@
 /config/
 /runrs-runr-controller.exe
 /agent.exe
+/.github/scripts/__pycache__/
 
 /internal/webui/node_modules/
 /internal/webui/dist/

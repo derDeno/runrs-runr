@@ -15,6 +15,7 @@ import (
 type pendingInstaller struct {
 	script, invitation string
 	updateHost         string
+	upgradePlatform    string
 	generation         int64
 	revision           int
 }
@@ -37,13 +38,19 @@ func (m *managedServer) issueInstaller(w http.ResponseWriter, name, tag string, 
   sudo sh "$dir/install.sh"
 )`, shellQuote(string(m.config.CACert)), token, shellQuote(m.config.AgentOrigin+"/install.sh"))
 	webui.JSON(w, http.StatusOK, map[string]any{
-		"InstallCommand": command, "HostName": name, "Release": tag, "ProfileUpdate": installer.updateHost != "",
+		"InstallCommand": command, "HostName": name, "Release": tag,
+		"ProfileUpdate": installer.updateHost != "" && installer.upgradePlatform == "",
 	})
 }
 
 func (m *managedServer) installerValid(r *http.Request, installer pendingInstaller) bool {
 	if installer.updateHost == "" {
 		return m.registry.InvitationActive(r.Context(), installer.invitation)
+	}
+	if installer.upgradePlatform != "" {
+		item, platform, err := m.upgradeTarget(r.Context(), installer.updateHost)
+		return err == nil && installer.revision == m.revision && installer.generation == item.Generation &&
+			platform == installer.upgradePlatform
 	}
 	_, generation, err := m.registry.EnrolledKey(r.Context(), installer.updateHost)
 	return err == nil && generation > 0 && generation == installer.generation &&
@@ -87,20 +94,26 @@ case "$flutter" in /*) ;; *) echo "An absolute path is required."; exit 1;; esac
 [ -x "$flutter/bin/flutter" ] || { echo "Flutter SDK not found."; exit 1; }
 `)
 	}
+	script.WriteString(r.download(check, r.agent, r.runner))
+	fmt.Fprintf(&script, `set -- "$work/%s"`, r.agent.Name)
+	if r.runner.Name != "" {
+		fmt.Fprintf(&script, ` "$work/%s" "$flutter"`, r.runner.Name)
+	}
+	return script.String()
+}
+
+func (r hostRelease) download(check string, assets ...releaseAsset) string {
+	var script strings.Builder
 	fmt.Fprintf(&script, `download() {
   echo "Downloading $1 from %s"
   curl -qfsSL --proto '=https' --retry 2 -o "$work/$1" "https://github.com/derDeno/runrs-runr/releases/download/%s/$1"
   (cd "$work" && printf '%%s  %%s\n' "$2" "$1" | %s -c -)
 }
 `, r.tag, r.tag, check)
-	for _, asset := range []releaseAsset{r.agent, r.runner} {
+	for _, asset := range assets {
 		if asset.Name != "" {
 			fmt.Fprintf(&script, "download %s %s\n", shellQuote(asset.Name), shellQuote(strings.TrimPrefix(asset.Digest, "sha256:")))
 		}
-	}
-	fmt.Fprintf(&script, `set -- "$work/%s"`, r.agent.Name)
-	if r.runner.Name != "" {
-		fmt.Fprintf(&script, ` "$work/%s" "$flutter"`, r.runner.Name)
 	}
 	return script.String()
 }

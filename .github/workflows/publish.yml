@@ -21,9 +21,12 @@ jobs:
     if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    concurrency:
+      group: version-${{ github.ref }}
+    permissions:
+      contents: write
     outputs:
-      build: ${{ steps.version.outputs.build }}
-      image-tag: ${{ steps.version.outputs.image-tag }}
+      versions: ${{ steps.version.outputs.versions }}
       release-tag: ${{ steps.version.outputs.release-tag }}
       controller: ${{ steps.plan.outputs.controller }}
       linux-runner-base: ${{ steps.plan.outputs.linux-runner-base }}
@@ -36,11 +39,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: false
+          persist-credentials: ${{ github.ref_name == 'dev' && github.event_name == 'push' }}
+      - name: Test versioning and build selection
+        run: python3 -m unittest discover -s .github/scripts
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/release_version.py >> "$GITHUB_OUTPUT"
+        run: python3 .github/scripts/release_version.py --record | tee -a "$GITHUB_OUTPUT"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,7 +84,8 @@ jobs:
     env:
       CGO_ENABLED: '0'
       BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
-      BUILD_VERSION: ${{ needs.version.outputs.build }}
+      BUILD_VERSION: ${{ fromJSON(needs.version.outputs.versions)[matrix.component] }}
+      RELEASE_TAG: ${{ needs.version.outputs.release-tag }}
       COMPONENT: ${{ matrix.component }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,6 +103,10 @@ jobs:
         run: |
           pkg=github.com/derDeno/runrs-runr/internal/buildinfo
           linker_flags="-X $pkg.Version=$BUILD_VERSION -X $pkg.Revision=$GITHUB_SHA"
+          verify_version() {
+            local binary=$1
+            "$binary" -version | grep -Fx "${binary##*/} $BUILD_VERSION (commit $GITHUB_SHA)"
+          }
           mkdir -p dist
           case "$COMPONENT" in
             agent)
@@ -104,13 +114,18 @@ jobs:
                 os=${platform%/*}
                 arch=${platform#*/}
                 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$linker_flags" -o dist/runrs-runr-agent ./cmd/agent
+                if [[ "$platform" == linux/amd64 ]]; then verify_version dist/runrs-runr-agent; fi
                 tar -C dist -czf "dist/runrs-runr-agent-$os-$arch-$BUILD_TAG.tar.gz" runrs-runr-agent
               done
               ;;
             controller)
+              linker_flags+=" -X $pkg.ReleaseTag=$RELEASE_TAG"
               mkdir -p dist/controller
               for arch in amd64 arm64; do
                 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$linker_flags" -o dist/controller/ ./cmd/runrs-runr-controller ./cmd/hostctl ./cmd/statectl
+                if [[ "$arch" == amd64 ]]; then
+                  for binary in dist/controller/*; do verify_version "$binary"; done
+                fi
                 tar -C dist/controller -czf "dist/runrs-runr-controller-linux-$arch-$BUILD_TAG.tar.gz" runrs-runr-controller hostctl statectl
               done
               ;;
@@ -132,9 +147,10 @@ jobs:
           overwrite: true
 
   controller_image:
-    needs: [version, go_test]
+    needs: [version, go_test, dev_release]
     if: >-
       !cancelled() && needs.version.result == 'success'
+      && (github.ref_name == 'main' || needs.dev_release.result == 'success')
       && (needs.go_test.result == 'success' || needs.go_test.result == 'skipped')
       && needs.version.outputs.controller == 'true'
     concurrency:
@@ -145,8 +161,8 @@ jobs:
       packages: write
     with:
       target: controller
-      build-version: ${{ needs.version.outputs.build }}
-      version-tag: ${{ needs.version.outputs.image-tag }}
+      release-tag: ${{ needs.version.outputs.release-tag }}
+      versions: ${{ needs.version.outputs.versions }}
 
   linux_image:
     needs: version
@@ -159,8 +175,7 @@ jobs:
       packages: write
     with:
       target: linux-runner-base
-      build-version: ${{ needs.version.outputs.build }}
-      version-tag: ${{ needs.version.outputs.image-tag }}
+      versions: ${{ needs.version.outputs.versions }}
 
   general_image:
     needs: version
@@ -173,8 +188,7 @@ jobs:
       packages: write
     with:
       target: general
-      build-version: ${{ needs.version.outputs.build }}
-      version-tag: ${{ needs.version.outputs.image-tag }}
+      versions: ${{ needs.version.outputs.versions }}
 
   android_image:
     needs: version
@@ -187,8 +201,7 @@ jobs:
       packages: write
     with:
       target: android
-      build-version: ${{ needs.version.outputs.build }}
-      version-tag: ${{ needs.version.outputs.image-tag }}
+      versions: ${{ needs.version.outputs.versions }}
 
   dev_release:
     needs: [version, native, go_test]
@@ -202,8 +215,7 @@ jobs:
     permissions:
       contents: write
     with:
-      build-version: ${{ needs.version.outputs.build }}
-      version-tag: ${{ needs.version.outputs.image-tag }}
+      versions: ${{ needs.version.outputs.versions }}
       release-tag: ${{ needs.version.outputs.release-tag }}
       previous-native: ${{ needs.version.outputs.previous-native }}
 
@@ -214,8 +226,7 @@ jobs:
     permissions:
       contents: write
     with:
-      build-version: ${{ needs.version.outputs.build }}
-      version-tag: ${{ needs.version.outputs.image-tag }}
+      versions: ${{ needs.version.outputs.versions }}
       release-tag: ${{ needs.version.outputs.release-tag }}
       previous-native: ''
 
@@ -246,11 +257,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           IMAGE_TAG: latest
           RELEASE_TAG: ${{ needs.version.outputs.release-tag }}
-          VERSION_TAG: ${{ needs.version.outputs.image-tag }}
+          VERSIONS: ${{ needs.version.outputs.versions }}
           PUBLISHED_NOW: ${{ needs.stable_release.outputs.published-now }}
         run: |
           for target in linux-runner-base general android controller; do
-            bash .github/scripts/publish_image.sh "$target"
+            version=$(jq -er --arg target "$target" '.[$target]' <<<"$VERSIONS")
+            BUILD_VERSION="$version" bash .github/scripts/publish_image.sh "$target"
           done
 
   cleanup:

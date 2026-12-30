@@ -13,10 +13,16 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=webui /ui/dist ./internal/webui/dist
 ARG RUNRS_RUNR_VERSION=devel
+ARG RUNRS_RUNR_AGENT_VERSION=devel
+ARG RUNRS_RUNR_RELEASE_TAG
 ARG RUNRS_RUNR_REVISION
-RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags "-X github.com/derDeno/runrs-runr/internal/buildinfo.Version=$RUNRS_RUNR_VERSION -X github.com/derDeno/runrs-runr/internal/buildinfo.Revision=$RUNRS_RUNR_REVISION" \
-    -o /out/ ./cmd/runrs-runr-controller ./cmd/agent ./cmd/hostctl ./cmd/statectl
+RUN pkg=github.com/derDeno/runrs-runr/internal/buildinfo && \
+    CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X $pkg.Version=$RUNRS_RUNR_VERSION -X $pkg.Revision=$RUNRS_RUNR_REVISION -X $pkg.ReleaseTag=$RUNRS_RUNR_RELEASE_TAG" \
+    -o /out/ ./cmd/runrs-runr-controller ./cmd/hostctl ./cmd/statectl && \
+    CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X $pkg.Version=$RUNRS_RUNR_AGENT_VERSION -X $pkg.Revision=$RUNRS_RUNR_REVISION" \
+    -o /out/agent ./cmd/agent
 
 FROM alpine:3.23
 ARG RUNRS_RUNR_VERSION=devel

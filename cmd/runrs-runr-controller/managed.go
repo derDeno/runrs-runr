@@ -257,6 +257,7 @@ func (m *managedServer) open(cfg managedConfig) (*managedRuntime, error) {
 	active, err := openRuntime(m.ctx, m.data, settings, pilot, m.registry, relay, admin.Options{
 		Origin: cfg.adminOrigin(), Logger: m.log, Managed: true, Access: m.access,
 		Authenticate: cfg.authenticate, Configure: http.HandlerFunc(m.configure),
+		AgentUpgrade: m.issueAgentUpgrade,
 	})
 	if err != nil {
 		return nil, err

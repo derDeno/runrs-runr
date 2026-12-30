@@ -8,6 +8,28 @@ Use `apply_patch` or Python with explicit UTF-8 reads and writes for all file
 edits. Do not edit project files with PowerShell `Get-Content`, `Set-Content`,
 `-replace`, or ad hoc byte conversions. Preserve umlauts and other Unicode text.
 
+## Component versions and commits
+
+- On every push to `dev`, CI assigns independent `MAJOR.MINOR.PATCH` versions
+  to the controller (including hostctl and statectl), host agent, Linux runner
+  base, General and Android. Keep the upstream GitHub Actions runner version
+  and runner compatibility contract separate.
+- Use Conventional Commits. Mark breaking changes with `feat!:`, `fix(scope)!:`
+  or a `BREAKING CHANGE:` footer. Use `feat:` for backward-compatible features
+  and `fix:` for bug fixes. Other changes to shipped code default to patch.
+  Split unrelated changes into separate commits when their severity differs.
+- Paths determine which components change. Each takes its highest applicable
+  bump once per push. Shared protocol changes affect controller and agent.
+  Linux base changes affect all three runner images. Documentation and tests
+  alone leave versions unchanged. Keep ownership in
+  `.github/scripts/plan_build.py` current when adding or moving code.
+- CI records versions in annotated `builds/vX.Y.Z` tags. Leave the initial
+  `VERSION` seed and existing tags alone. Merge tagged dev history into main
+  so stable builds and retries reuse the assigned versions. Use the component
+  version for binaries and OCI labels, and the distribution tag for downloads.
+  Repackaging an unchanged component must preserve its version.
+- Run `python3 -m unittest discover -s .github/scripts` after changing these rules.
+
 ## Web UI
 
 - Replace standalone back arrows on subpages with the shared breadcrumb

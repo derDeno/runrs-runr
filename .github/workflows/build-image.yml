@@ -6,11 +6,11 @@ on:
       target:
         required: true
         type: string
-      build-version:
+      versions:
         required: true
         type: string
-      version-tag:
-        required: true
+      release-tag:
+        required: false
         type: string
 
 defaults:
@@ -45,13 +45,17 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
           ARCH: ${{ matrix.arch }}
-          BUILD_VERSION: ${{ inputs.build-version }}
+          BUILD_VERSION: ${{ fromJSON(inputs.versions)[inputs.target] }}
+          AGENT_VERSION: ${{ fromJSON(inputs.versions).agent }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
         run: |
           build_args=()
           case "$TARGET" in
             controller)
               suffix=-controller
               build_args+=(--set "controller.args.RUNRS_RUNR_VERSION=$BUILD_VERSION"
+                           --set "controller.args.RUNRS_RUNR_AGENT_VERSION=$AGENT_VERSION"
+                           --set "controller.args.RUNRS_RUNR_RELEASE_TAG=$RELEASE_TAG"
                            --set "controller.args.RUNRS_RUNR_REVISION=$GITHUB_SHA")
               ;;
             linux-runner-base|general|android)
@@ -110,5 +114,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ inputs.target }}
           IMAGE_TAG: dev
-          VERSION_TAG: ${{ inputs.version-tag }}
+          BUILD_VERSION: ${{ fromJSON(inputs.versions)[inputs.target] }}
         run: bash .github/scripts/publish_image.sh "$TARGET"

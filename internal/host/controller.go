@@ -129,6 +129,14 @@ func (h HostRecord) hasReport() bool {
 		h.Poll.Version == Version && !h.SeenAt.IsZero()
 }
 
+// UpgradePlatform identifies legacy agents that need the one-time command.
+func (h HostRecord) UpgradePlatform(now time.Time, timeout time.Duration) string {
+	if !h.ReportFresh(now, timeout) || h.Fingerprint == "" || h.Poll.UpdatePlatform() != "" {
+		return ""
+	}
+	return h.Poll.AgentPlatform()
+}
+
 // ReportFresh uses the controller's receipt time, independent of the agent's clock.
 func (h HostRecord) ReportFresh(now time.Time, timeout time.Duration) bool {
 	return h.hasReport() && now.Sub(h.SeenAt) <= timeout

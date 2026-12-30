@@ -33,6 +33,7 @@ type Options struct {
 	Hosts        *host.Registry
 	Relay        *host.Controller
 	AgentRelease func(context.Context, string) (host.AgentUpdate, error)
+	AgentUpgrade func(http.ResponseWriter, *http.Request) error
 	Scheduler    *scheduler.Scheduler
 	Pilot        scheduler.Config
 	Logger       *slog.Logger

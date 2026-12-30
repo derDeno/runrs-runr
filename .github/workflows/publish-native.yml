@@ -3,10 +3,7 @@ name: Publish native release
 on:
   workflow_call:
     inputs:
-      build-version:
-        required: true
-        type: string
-      version-tag:
+      versions:
         required: true
         type: string
       release-tag:
@@ -40,7 +37,8 @@ jobs:
         if: github.ref_name == 'main'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/release_version.py
+          DISTRIBUTION: ${{ fromJSON(inputs.versions).release }}
+        run: python3 .github/scripts/release_version.py --check-stable "$DISTRIBUTION"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: native-*
@@ -52,8 +50,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BUILD_TAG: ${{ github.ref_name == 'main' && 'latest' || 'dev' }}
-          BUILD_VERSION: ${{ inputs.build-version }}
-          VERSION_TAG: ${{ inputs.version-tag }}
+          BUILD_VERSION: ${{ fromJSON(inputs.versions).release }}
+          CONTROLLER_VERSION: ${{ fromJSON(inputs.versions).controller }}
+          AGENT_VERSION: ${{ fromJSON(inputs.versions).agent }}
           RELEASE_TAG: ${{ inputs.release-tag }}
           PREVIOUS: ${{ inputs.previous-native }}
         run: |
@@ -94,15 +93,15 @@ jobs:
           if [[ "$BUILD_TAG" == latest ]]; then
             prerelease=false
             latest=true
-            image_note="Use GHCR tag $VERSION_TAG for the corresponding images."
+            image_note="Use GHCR tag $CONTROLLER_VERSION for the stable controller image."
           else
             image_note="Dev images have independent build versions. Use the dev tags for the latest builds or the digest selected by the controller when enrolling a host."
           fi
           if ! release=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish 2>/dev/null); then
-            notes="Native runrs-runr distribution for [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA), plus the original [GitHub Actions runner archives](https://github.com/actions/runner/releases) and their license. Binaries retain their own build versions. $image_note [Installation]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/README.md#native-downloads) · [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
+            notes="Native runrs-runr distribution for [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA), plus the original [GitHub Actions runner archives](https://github.com/actions/runner/releases) and their license. Controller $CONTROLLER_VERSION, host agent $AGENT_VERSION, GitHub Actions runner $runner. $image_note [Installation]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/README.md#native-downloads) | [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
             notes+=$'\n\n'"<!-- runrs-runr-release-run:$GITHUB_RUN_ID -->"
             gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" \
-              --title "runrs-runr ($BUILD_TAG) · $BUILD_VERSION" \
+              --title "runrs-runr ($BUILD_TAG) | $BUILD_VERSION" \
               --notes "$notes"
             release=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish)
           fi

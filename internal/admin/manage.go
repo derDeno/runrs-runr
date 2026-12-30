@@ -35,6 +35,7 @@ type hostView struct {
 	Fresh, RunnerReportFresh, Draining bool
 	OfflineSince, RunnerOfflineSince   string
 	AgentUpdate                        string `json:",omitempty"`
+	CanUpgradeAgent                    bool   `json:",omitempty"`
 }
 
 type limitView struct {
@@ -98,6 +99,7 @@ func (s *Server) management(r *http.Request, path string) (managementPage, error
 				data.Hosts = append(data.Hosts, hostView{
 					HostRecord:         item,
 					AgentUpdate:        update,
+					CanUpgradeAgent:    s.Managed && s.AgentUpgrade != nil && item.UpgradePlatform(now, state.HostTimeout()) != "",
 					Fresh:              item.ReportFresh(now, state.HostTimeout()),
 					RunnerReportFresh:  item.ReportFresh(now, state.EffectiveRunnerTimeout()),
 					OfflineSince:       item.OfflineSince(now, state.HostTimeout()),
@@ -178,6 +180,12 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 			if err = s.Store.Record(ctx, audit); err == nil {
 				err = result
 			}
+		}
+	case "upgrade agent":
+		if !s.Managed || s.AgentUpgrade == nil {
+			err = errors.New("agent upgrade commands require a managed controller")
+		} else if err = s.AgentUpgrade(w, r); err == nil {
+			return
 		}
 	case "invite", "approve", "revoke", "drain", "accept jobs", "update agent":
 		path = "/admin/hosts"

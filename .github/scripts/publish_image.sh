@@ -10,8 +10,15 @@ case "$target" in
   *) printf 'Unknown image target: %s\n' "$target" >&2; exit 1 ;;
 esac
 image="ghcr.io/${GITHUB_REPOSITORY,,}$suffix"
+[[ "$BUILD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+version_alias="$BUILD_VERSION"
+if [[ "$IMAGE_TAG" == dev ]]; then version_alias="dev-$BUILD_VERSION"; fi
+# A controller image can be repackaged with a new agent at the same
+# controller version. Keep an immutable pin alongside the component alias.
+VERSION_TAG="$version_alias-g${GITHUB_SHA:0:12}"
 tags=(--tag "$image:$VERSION_TAG")
-annotations=(--annotation "index:org.opencontainers.image.revision=$GITHUB_SHA")
+annotations=(--annotation "index:org.opencontainers.image.revision=$GITHUB_SHA"
+             --annotation "index:org.opencontainers.image.version=$BUILD_VERSION")
 contract=""
 if [[ "$target" != controller ]]; then
   contract=$(cat internal/host/runner_contract)
@@ -39,9 +46,10 @@ case "$IMAGE_TAG" in
 esac
 
 verify_index() {
-  jq -e --arg platforms "${platforms[*]}" --arg contract "$contract" --arg revision "$GITHUB_SHA" \
+  jq -e --arg platforms "${platforms[*]}" --arg contract "$contract" --arg revision "$GITHUB_SHA" --arg version "$BUILD_VERSION" \
     '([.manifests[].platform | select(.os == "linux") | .architecture] | unique) == ($platforms | split(" ") | sort)
       and .annotations["org.opencontainers.image.revision"] == $revision
+      and .annotations["org.opencontainers.image.version"] == $version
       and ($contract == "" or .annotations["io.runrs-runr.runner.contract"] == $contract)' >/dev/null
 }
 
@@ -50,7 +58,7 @@ if [[ "$promote_alias" == true ]]; then
   if [[ -n "$contract" ]]; then
     aliases+=(--tag "$image:$contract_channel-runner-v$contract")
   fi
-  aliases+=(--tag "$image:$IMAGE_TAG")
+  aliases+=(--tag "$image:$version_alias" --tag "$image:$IMAGE_TAG")
 fi
 
 if existing=$(docker buildx imagetools inspect --raw "$image:$VERSION_TAG" 2>&1); then

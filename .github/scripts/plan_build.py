@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from functools import cache
 
 
 IMAGES = {
@@ -22,11 +23,31 @@ SHA = re.compile(r"[a-f0-9]{40}")
 CONTROLLER_ONLY = (
     "cmd/runrs-runr-controller/", "cmd/hostctl/", "cmd/statectl/",
     "internal/webui/", "internal/admin/", "internal/control/", "internal/github/", "internal/scheduler/", "internal/state/",
+    "internal/host/controller.go", "internal/host/hosts.sql", "internal/host/managed_pki.go",
+    "internal/simulation/controller.go",
+)
+AGENT_ONLY = (
+    "cmd/agent/", "internal/simulation/agent.go", "internal/host/agent_",
+    "internal/host/budget_linux.go", "internal/host/cache.go", "internal/host/docker_linux.go",
+    "internal/host/native_unix.go", "internal/host/update_unix.go",
+    "internal/host/tasks.sql", "internal/host/002_profile_cache.sql",
 )
 
 
 def command(*args, timeout=30):
     return subprocess.check_output(args, encoding="utf-8", stderr=subprocess.PIPE, timeout=timeout).strip()
+
+
+@cache
+def snapshot(revision):
+    tags = command("git", "tag", "--merged", revision, "--list", "builds/v*", "--sort=-version:refname")
+    if not tags:
+        return None, {}
+    tag = tags.splitlines()[0]
+    versions = json.loads(command("git", "tag", "--list", tag, "--format=%(contents)"))
+    if set(versions) != {*IMAGES, "agent", "release"} or tag != "builds/v" + versions["release"]:
+        raise ValueError(f"Invalid component snapshot in {tag}")
+    return command("git", "rev-parse", f"{tag}^{{commit}}"), versions
 
 
 def published_image(image):
@@ -37,14 +58,19 @@ def published_image(image):
         return None
 
 
-def published_native(repo, revision):
+def published_releases(repo):
     endpoint = f"repos/{repo}/releases?per_page=100"
+    pages = json.loads(command("gh", "api", "--paginate", "--slurp", endpoint))
+    return (release for page in pages for release in page)
+
+
+def published_native(repo, revision):
     try:
-        pages = json.loads(command("gh", "api", "--paginate", "--slurp", endpoint))
+        releases = published_releases(repo)
     except (subprocess.SubprocessError, ValueError):
         return None, None
     candidates = {}
-    for release in (release for page in pages for release in page):
+    for release in releases:
         tag = release["tag_name"]
         if release["draft"] or not release["prerelease"] or not tag.startswith("runrs-runr-"):
             continue
@@ -78,39 +104,65 @@ def changes(base, revision):
     return set(filter(None, result.split("\0")))
 
 
+def components(path):
+    """Version owners, independent of which packages need rebuilding."""
+    if path.endswith(("_test.go", ".test.ts", ".spec.ts", ".md")) or "/testdata/" in path:
+        return set()
+    if path in ("Dockerfile", ".dockerignore") or path.startswith(CONTROLLER_ONLY):
+        return {"controller"}
+    if path.startswith(AGENT_ONLY):
+        return {"agent"}
+    if path == "images/linux/general.Dockerfile":
+        return {"general"}
+    if path == "images/linux/android.Dockerfile":
+        return {"android"}
+    if path.startswith("images/linux/"):
+        return set(IMAGES) - {"controller"}
+    if path in ("internal/host/runner_contract", "VERSION"):
+        return set(IMAGES) | {"agent"}
+    if path == "docker-bake.hcl":
+        return set(IMAGES)
+    if path.startswith(("cmd/", "internal/")) or path in ("go.mod", "go.sum"):
+        return {"controller", "agent"}
+    return set()
+
+
 def affected(paths):
     if paths is None:
         return set(IMAGES), set(NATIVE), True
     images, native, go_tests = set(), set(), False
     for path in paths:
+        if path.startswith(".github/scripts/test_"):
+            continue
         if path == "VERSION" or path.startswith((".github/workflows/", ".github/scripts/")):
             return set(IMAGES), set(NATIVE), True
-        if path in ("docker-bake.hcl", ".dockerignore"):
-            images.update(IMAGES)
-        if path == "Dockerfile":
+        owners = components(path)
+        images.update(owners.intersection(IMAGES))
+        # The controller image includes the agent. Its release also supplies
+        # the macOS runner and agent downloads for host setup.
+        if "agent" in owners or path == "images/linux/fetch-actions-runner.sh":
             images.add("controller")
-        if path == "images/linux/general.Dockerfile":
-            images.add("general")
-        elif path == "images/linux/android.Dockerfile":
-            images.add("android")
-        elif path.startswith("images/linux/") or path == "internal/host/runner_contract":
-            images.update(("linux-runner-base", "general", "android"))
         if path == "images/linux/fetch-actions-runner.sh":
             native.add("runner")
         if path.startswith(("cmd/", "internal/")) or path in ("go.mod", "go.sum"):
             go_tests = True
-            if path.endswith("_test.go"):
-                continue
-            if path.startswith("internal/host/") and path.endswith("_darwin.go"):
-                native.add("agent")
-                continue
-            images.add("controller")
-            if path.startswith("cmd/agent/"):
-                native.add("agent")
-            elif path.startswith(CONTROLLER_ONLY):
-                native.add("controller")
-            else:
-                native.update(("controller", "agent"))
+            native.update(owners & {"controller", "agent"})
+    return images, native, go_tests
+
+
+def pending(base, revision):
+    paths = changes(base, revision)
+    images, native, go_tests = affected(paths)
+    if paths is not None:
+        # A failed publication followed by a revert can have an empty source
+        # diff but a newer assigned version. Never reuse a stale archive.
+        _, published = snapshot(base)
+        _, current = snapshot(revision)
+        for key in (*IMAGES, "agent"):
+            if published.get(key) != current.get(key):
+                images.add("controller" if key == "agent" else key)
+                if key in ("controller", "agent"):
+                    native.add(key)
     return images, native, go_tests
 
 
@@ -124,18 +176,17 @@ def main():
         previous = ""
     else:
         previous, base = published_native(repo, revision)
-        _, native, go_tests = affected(changes(base, revision))
+        _, native, go_tests = pending(base, revision)
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
             push = json.load(file)
         go_tests |= affected(changes(push.get("before"), revision))[2]
         images = set()
         for target, suffix in IMAGES.items():
             baseline = published_image(f"ghcr.io/{repo.lower()}{suffix}:dev")
-            if target in affected(changes(baseline, revision))[0]:
+            if target in pending(baseline, revision)[0]:
                 images.add(target)
-    # Even an image-only controller rebuild needs a release at its exact tag
-    # for host setup. The release reuses unchanged agent and runner archives.
-    if "controller" in images and not native:
+    # Each controller embeds the exact release that supplies its downloads.
+    if "controller" in images or native:
         native.add("controller")
     # A controller image contains native programs and keeps the Go test gate.
     go_tests |= "controller" in images or bool(native & {"controller", "agent"})
