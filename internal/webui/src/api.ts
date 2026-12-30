@@ -54,7 +54,7 @@ export interface Dashboard extends Page {
   Completed: number
   Jobs: Job[] | null
   Assignments: Assignment[] | null
-  Sync: { Organization: string; Installation: number; LastSuccess: string }[] | null
+  Sync: { Organization: string; App: string; Installation: number; LastSuccess: string }[] | null
   Organization: string
   Repository: string
   Host: string
@@ -87,7 +87,7 @@ export interface Report {
       { image?: string; image_id?: string; image_build?: Build; github_runner?: string }
     >
   }
-  statuses: { id: string; phase: string; reason?: string }[] | null
+  statuses: { id: string; profile?: string; phase: string; reason?: string }[] | null
 }
 export interface Host {
   name: string

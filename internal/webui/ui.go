@@ -84,7 +84,7 @@ type Link struct {
 func (p Page) Settings() []Link {
 	links := []Link{
 		{"Appearance", "/admin/appearance", "sun", "Language and color scheme"},
-		{"GitHub access", "/admin/github", "branch", "Installations and repository access"},
+		{"GitHub access", "/admin/github", "branch", "Connected organizations and repository access"},
 		{"Scheduling", "/admin/scheduling", "clock", "Pause or resume new jobs"},
 		{"Resource limits", "/admin/limits", "sliders", "Reserves, concurrency and cache"},
 	}

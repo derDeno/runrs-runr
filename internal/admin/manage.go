@@ -219,7 +219,7 @@ func (s *Server) connection(value string) (int64, github.Connection, error) {
 			}
 		}
 	}
-	return 0, github.Connection{}, errors.New("unknown or unconfigured installation")
+	return 0, github.Connection{}, errors.New("No GitHub App connection is configured for this organization.")
 }
 
 func (s *Server) changeConnection(r *http.Request, audit control.Audit) error {
@@ -235,7 +235,7 @@ func (s *Server) changeConnection(r *http.Request, audit control.Audit) error {
 			return err
 		}
 		if active {
-			return errors.New("pause the installation and wait for its reservations to clear before disconnecting")
+			return errors.New("Pause GitHub access for this organization and wait for all reservations to clear before disconnecting.")
 		}
 	}
 	audit.Detail = value
@@ -254,7 +254,7 @@ func (s *Server) changeConnection(r *http.Request, audit control.Audit) error {
 		case "repository":
 			repo, err := strconv.ParseInt(r.PostForm.Get("repo"), 10, 64)
 			if err != nil || !slices.ContainsFunc(connection.Repositories, func(item github.Repository) bool { return item.ID == repo }) {
-				return errors.New("repository is outside the configured installation")
+				return errors.New("This repository is not configured for this GitHub App connection.")
 			}
 			selected, err := strconv.ParseBool(value)
 			if err != nil {
@@ -273,7 +273,7 @@ func (s *Server) changeConnection(r *http.Request, audit control.Audit) error {
 				for _, other := range s.Observer.Connections() {
 					if other.ID != id && strings.EqualFold(other.Organization, connection.Organization) &&
 						s.pilotEnabled(control.Snapshot{Settings: *current}, other.ID) {
-						return errors.New("an installation for this organization is already selected for the pilot")
+						return errors.New("Another GitHub App is already selected for this organization in the pilot.")
 					}
 				}
 			}

@@ -3,6 +3,19 @@ import { ref, watchEffect, shallowRef } from 'vue'
 import german from './de.json'
 import type { Page } from './api'
 
+// Agents and saved history can still supply the original messages.
+const displayMessages = new Map([
+  [
+    'native toolchain or installation account unavailable',
+    'The macOS build tools or the organization’s CI account are unavailable',
+  ],
+  [
+    'managed cache requires a GitHub installation',
+    'The managed cache requires a GitHub App installation ID',
+  ],
+  ['installation is disconnected', 'This organization is disconnected from the GitHub App'],
+])
+
 function cookie(name: string) {
   return document.cookie
     .split('; ')
@@ -33,6 +46,7 @@ export const useUI = defineStore('ui', () => {
     notice.value = { message, error }
   }
   function translate(key: string) {
+    key = displayMessages.get(key) ?? key
     if (lang.value !== 'de') return key
     const limit = key.match(/^parallel limit must be between 0 and (\d+)$/)
     if (limit) return german['parallel limit must be between 0 and %d'].replace('%d', limit[1])

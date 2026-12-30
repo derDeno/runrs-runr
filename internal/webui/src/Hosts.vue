@@ -57,6 +57,7 @@ function openApproval(name: string) {
             <th>{{ t('Host name') }}</th>
             <th>Status</th>
             <th>{{ t('Connection') }}</th>
+            <th>{{ t('Agent slots') }}</th>
             <th>{{ t('Last contact') }}</th>
             <th>{{ t('Actions') }}</th>
           </tr>
@@ -96,6 +97,7 @@ function openApproval(name: string) {
               />
               <span v-else>—</span>
             </td>
+            <td :data-label="t('Agent slots')">{{ host.report?.resources.parallel ?? '—' }}</td>
             <td :data-label="t('Last contact')">
               <span v-if="host.last_seen">
                 <ReportAge :at="host.last_seen" />
@@ -160,7 +162,7 @@ function openApproval(name: string) {
             </td>
           </tr>
           <tr v-if="!page.Hosts?.length">
-            <td colspan="5">{{ t('No hosts registered.') }}</td>
+            <td colspan="6">{{ t('No hosts registered.') }}</td>
           </tr>
         </tbody>
       </table>

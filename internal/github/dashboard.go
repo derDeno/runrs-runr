@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
@@ -38,6 +39,7 @@ type dashboardJob struct {
 
 type dashboardSync struct {
 	Organization string
+	App          string
 	Installation int64
 	LastSuccess  string
 }
@@ -172,7 +174,10 @@ func (o *Observer) dashboard(ctx context.Context) (dashboard, error) {
 			if last != 0 {
 				lastSuccess = time.Unix(last, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 			}
-			page.Sync = append(page.Sync, dashboardSync{installation.Organization, installation.ID, lastSuccess})
+			page.Sync = append(page.Sync, dashboardSync{
+				Organization: installation.Organization, App: app.Name,
+				Installation: installation.ID, LastSuccess: lastSuccess,
+			})
 			for _, repo := range installation.Repositories {
 				jobs, err := o.store.dashboardJobs(ctx, installation, repo)
 				if err != nil {
@@ -207,8 +212,12 @@ func (o *Observer) dashboard(ctx context.Context) (dashboard, error) {
 			switch {
 			case policy.StartsPaused:
 				job.Waiting.Reason = "New starts are paused"
+			case policy.Installation(job.InstallationID) == control.Paused:
+				job.Waiting.Reason = "GitHub access for this organization is paused"
+			case policy.Installation(job.InstallationID) == control.Disconnected:
+				job.Waiting.Reason = "This organization is disconnected from the GitHub App"
 			case !policy.Schedules(job.InstallationID, job.RepositoryID):
-				job.Waiting.Reason = "Installation or repository is paused or excluded"
+				job.Waiting.Reason = "This repository is excluded"
 			case job.Waiting.Reason == "":
 				job.Waiting.Reason = "Outside the pilot routing targets"
 			}

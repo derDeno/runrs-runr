@@ -81,7 +81,7 @@ func InspectInstallation(ctx context.Context, credentials Credentials, install A
 		return nil, nil, err
 	}
 	if install.ID <= 0 || !segment.MatchString(install.Organization) {
-		return nil, nil, errors.New("invalid organization installation")
+		return nil, nil, errors.New("The GitHub App connection for this organization is invalid.")
 	}
 	client := newAPI(app, Installation{ID: install.ID, Organization: install.Organization}, true)
 	jwt, err := appJWT(app, time.Now())

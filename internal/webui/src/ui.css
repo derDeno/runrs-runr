@@ -229,6 +229,34 @@ dialog h3 {margin-top: 1rem}
 dialog .repo {display: flex; justify-content: space-between; margin: 0}
 dialog .notification {position: sticky; inset: auto auto 0; margin-top: 1rem; max-width: 100%}
 dialog form > p {margin: 0}
+.host-report {container-type: inline-size; font-variant-numeric: tabular-nums; overflow-wrap: anywhere}
+.host-report dl, .host-report dd {margin: 0}
+.host-report dt, .host-version span {font-size: .88rem; color: var(--muted)}
+.host-resources {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem}
+.host-resources dd {font-size: 1.08rem; font-weight: 600; margin-top: .2rem}
+.host-version {margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--line)}
+.host-report table {margin-top: 1.25rem; overflow-wrap: anywhere}
+.host-report :is(th, td) {padding: .6rem .75rem; vertical-align: middle; text-align: left}
+.host-report tbody th {font-size: inherit; background: none; color: inherit; border-top: 1px solid var(--line); white-space: normal}
+.host-report code {background: none; padding: 0; user-select: all}
+.host-report .missing-image {color: var(--danger)}
+.host-report h3 {margin-top: 1.35rem}
+.host-report ul {margin-top: .6rem}
+.host-pair {justify-content: space-between}
+.host-pair span:last-child {color: var(--muted)}
+.host-report details dl {display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: .55rem 1rem; margin-top: .8rem}
+.host-report details code {font-size: .85rem}
+@container (max-width: 490px) {
+  .host-resources {grid-template-columns: repeat(2, minmax(0, 1fr))}
+  .host-report thead {position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden}
+  .host-report :is(table, tbody) {display: block}
+  .host-report tr {display: grid; gap: .4rem; border-top: 1px solid var(--line); padding-block: .75rem}
+  .host-report :is(tbody th, td) {padding: 0; border: 0; max-width: none}
+  .host-report td {display: flex; justify-content: space-between; gap: .6rem; text-align: right}
+  .host-report td::before {content: attr(data-label); color: var(--muted); flex: none}
+  .host-report details dl {grid-template-columns: minmax(0, 1fr); gap: .25rem}
+  .host-report details dd + dt {margin-top: .5rem}
+}
 .copyable-code {display: flex; align-items: start; gap: .6rem; margin-bottom: 1.2rem}
 .copyable-code :is(code, pre) {flex: 1; min-width: 0; margin: 0; user-select: all}
 .copyable-code code {padding: .65rem .8rem}

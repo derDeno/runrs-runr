@@ -111,7 +111,12 @@ const fields = [
           <td>{{ new Date(row.At).toISOString().slice(0, 19).replace('T', ' ') }} UTC</td>
           <td>{{ row.Actor }}</td>
           <td>{{ t(row.Action) }}</td>
-          <td>{{ row.Target }}</td>
+          <td>
+            <template v-if="['connection', 'test connection', 'repository', 'pilot'].includes(row.Action)">
+              {{ t('GitHub App installation ID') }} {{ row.Target }}
+            </template>
+            <template v-else>{{ row.Target }}</template>
+          </td>
           <td>{{ t(row.Detail) }}</td>
         </tr>
         <tr v-if="!page.History?.length">

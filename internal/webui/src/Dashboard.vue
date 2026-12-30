@@ -70,22 +70,22 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
       </RouterLink>
     </div>
     <div class="table">
-      <table>
+      <table :aria-label="t('GitHub sync')">
         <thead>
           <tr>
             <th>{{ t('Organization') }}</th>
-            <th>Installation</th>
-            <th>{{ t('Last successful reconciliation') }}</th>
+            <th>GitHub App</th>
+            <th>{{ t('Last successful sync') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="sync in page.Sync" :key="sync.Installation">
             <td>{{ sync.Organization }}</td>
-            <td>{{ sync.Installation }}</td>
+            <td>{{ sync.App }}</td>
             <td>{{ t(sync.LastSuccess) }}</td>
           </tr>
           <tr v-if="!page.Sync?.length">
-            <td colspan="3">{{ t('No installations connected.') }}</td>
+            <td colspan="3">{{ t('No GitHub organizations connected.') }}</td>
           </tr>
         </tbody>
       </table>

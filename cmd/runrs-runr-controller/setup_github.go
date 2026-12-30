@@ -179,7 +179,7 @@ func (m *managedServer) connect(r *http.Request) error {
 		}
 	}
 	if len(connection.Repositories) == 0 || len(connection.Repositories) != len(wanted) {
-		return errors.New("select at least one private repository accessible to this installation")
+		return errors.New("Select at least one private repository this GitHub App can access.")
 	}
 
 	var group github.RunnerGroup

@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"crypto"
 	"crypto/hmac"
 	"crypto/rand"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
@@ -186,8 +188,49 @@ func TestReconciliationFindsMissingEventsAndKeepsTerminalState(t *testing.T) {
 	assertStates(t, o, completed)
 	page, err := o.dashboard(ctx)
 	if err != nil || len(page.Jobs) != 1 || page.Jobs[0].Conclusion != "success" ||
-		page.Jobs[0].Attempt != 2 || page.Sync[0].LastSuccess == "Pending" || tokens.Load() != 1 {
+		page.Jobs[0].Attempt != 2 || len(page.Sync) != 1 || page.Sync[0].App != "test-app" ||
+		page.Sync[0].Installation != 10 || page.Sync[0].LastSuccess == "Pending" || tokens.Load() != 1 {
 		t.Fatalf("unexpected dashboard or token count: %+v, %v, %d", page, err, tokens.Load())
+	}
+}
+
+func TestDashboardExplainsGitHubAccessForQueuedJobs(t *testing.T) {
+	ctx := t.Context()
+	path := t.TempDir()
+	o := openTestObserver(t, filepath.Join(path, "jobs.db"), testSettings())
+	operator, err := control.Open(ctx, filepath.Join(path, "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer operator.Close()
+	o.SetOperator(operator)
+	o.SetPlacementView(func(context.Context) (map[JobKey]Placement, error) { return nil, nil })
+	job := observation{InstallationID: 10, RepositoryID: 20, JobID: 30, RunID: 50, Profile: "general", State: queued}
+	if err := o.store.observe(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		access   string
+		excluded bool
+		want     string
+	}{
+		{control.Paused, false, "GitHub access for this organization is paused"},
+		{control.Disconnected, false, "This organization is disconnected from the GitHub App"},
+		{control.Active, true, "This repository is excluded"},
+		{control.Active, false, "Outside the pilot routing targets"},
+	} {
+		err := operator.Change(ctx, control.Audit{Actor: "admin", Action: "connection"}, func(s *control.Settings) error {
+			s.Installations = map[int64]string{10: tc.access}
+			s.ExcludedRepos = map[string]bool{control.RepositoryKey(10, 20): tc.excluded}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := o.dashboard(ctx)
+		if err != nil || len(page.Jobs) != 1 || page.Jobs[0].Waiting.Reason != tc.want {
+			t.Fatalf("want %q, got %+v, %v", tc.want, page.Jobs, err)
+		}
 	}
 }
 

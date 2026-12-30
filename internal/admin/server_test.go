@@ -215,7 +215,7 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 		t.Fatal("saved change did not return a success notification")
 	}
 	invalid := url.Values{"action": {"repository"}, "csrf": {settingsPage.CSRF}, "target": {"10"}, "repo": {"0"}, "value": {"false"}}
-	if result := request("POST", "/api/admin", origin, invalid, cookie); result.Code != 400 || !strings.Contains(result.Body.String(), `"Notice":"repository is outside the configured installation`) {
+	if result := request("POST", "/api/admin", origin, invalid, cookie); result.Code != 400 || !strings.Contains(result.Body.String(), `"Notice":"This repository is not configured for this GitHub App connection."`) {
 		t.Fatal("rejected change did not return an error notification")
 	}
 	invite := url.Values{"action": {"invite"}, "target": {"linux-01"}, "csrf": {settingsPage.CSRF}}

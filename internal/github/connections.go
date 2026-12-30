@@ -30,7 +30,7 @@ func (o *Observer) TestConnection(ctx context.Context, id int64) error {
 		return err
 	}
 	if policy.Installation(id) == control.Disconnected {
-		return errors.New("installation is disconnected")
+		return errors.New("This organization is disconnected from the GitHub App")
 	}
 	for _, app := range o.settings.Apps {
 		for _, installation := range app.Installations {
@@ -60,5 +60,5 @@ func (o *Observer) TestConnection(ctx context.Context, id int64) error {
 			return nil
 		}
 	}
-	return errors.New("unknown installation")
+	return errors.New("No GitHub App connection is configured for this organization.")
 }

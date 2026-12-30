@@ -63,7 +63,7 @@ const managing = ref<string>()
           </tbody>
         </table>
       </div>
-      <p v-else>{{ t('No installations connected.') }}</p>
+      <p v-else>{{ t('No GitHub organizations connected.') }}</p>
       <SettingsDialog
         v-if="managing === app.Name"
         :title="t('Manage app') + ' (' + app.Name + ')'"
@@ -89,7 +89,9 @@ const managing = ref<string>()
           <ActionButton
             name="action"
             value="remove-app"
-            :data-confirm="t('Remove this GitHub App and its installations from the controller?')"
+            :data-confirm="
+              t('Remove this GitHub App and disconnect its organizations from the controller?')
+            "
           >
             <Icon name="trash" />
             {{ t('Remove from controller') }}
@@ -133,7 +135,7 @@ const managing = ref<string>()
             {{ repo.name }}
           </label>
           <p v-if="!page.Repositories?.length">
-            {{ t('Give the App access to a private repository from its installation settings on GitHub.') }}
+            {{ t('In the organization settings on GitHub, give this app access to a private repository.') }}
           </p>
         </fieldset>
         <div class="grid">
@@ -185,7 +187,7 @@ const managing = ref<string>()
       </div>
       <label class="check">
         <input type="checkbox" name="multi_org" value="true" />
-        {{ t('Allow installation in other organizations') }}
+        {{ t('Allow other organizations to install this GitHub App') }}
       </label>
     </SettingsDialog>
     <SettingsDialog

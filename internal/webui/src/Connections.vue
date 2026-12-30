@@ -15,7 +15,12 @@ const editing = shallowRef<Connection>()
     {{ t('Manage GitHub Apps') }}
     <Icon name="arrow" />
   </RouterLink>
-  <p>{{ t("Repository selection must match the runner group's access settings in GitHub.") }}</p>
+  <p>
+    {{
+      t('GitHub assigns a unique installation ID to each connection between an app and an organization.')
+    }}
+    {{ t("Repository selection must match the runner group's access settings in GitHub.") }}
+  </p>
   <div class="table settings-table">
     <table :aria-label="t('GitHub access')">
       <thead>
@@ -35,7 +40,7 @@ const editing = shallowRef<Connection>()
           </td>
           <td>
             {{ item.App }}
-            <small>Installation {{ item.id }}</small>
+            <small>{{ t('GitHub App installation ID') }} {{ item.id }}</small>
           </td>
           <td>{{ t(item.State) }}</td>
           <td v-if="page.Pilot">{{ t(item.Pilot ? 'Pilot enabled' : 'Observe only') }}</td>
@@ -51,7 +56,7 @@ const editing = shallowRef<Connection>()
           </td>
         </tr>
         <tr v-if="!page.Connections?.length">
-          <td :colspan="page.Pilot ? 6 : 5">{{ t('No installations connected.') }}</td>
+          <td :colspan="page.Pilot ? 6 : 5">{{ t('No GitHub organizations connected.') }}</td>
         </tr>
       </tbody>
     </table>

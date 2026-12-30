@@ -622,6 +622,67 @@ it('updates runner connectivity independently of assignment phase', async () => 
   expect(get('tbody a').getAttribute('href')).toBe('/admin/runner?id=rr-1')
 })
 
+function reportValue(label: string) {
+  const term = Array.from(root.querySelectorAll('dialog dt')).find((dt) => dt.textContent === label)
+  return term?.nextElementSibling?.textContent
+}
+
+it('shows reported slots in the host list and groups long identifiers in the live dialog', async () => {
+  const { update } = mockLiveUpdates()
+  const page = { ...base, Title: 'Hosts', HasHosts: true }
+  const revision = 'a'.repeat(40)
+  const image = 'ghcr.io/derdeno/runrs-runr-general@sha256:' + 'b'.repeat(64)
+  const image_id = 'sha256:' + 'c'.repeat(64)
+  const inventory = {
+    agent: { version: 'v1', revision },
+    runners: {
+      general: { image, image_id, image_build: { version: 'v2', revision }, github_runner: '2.339.1' },
+      android: { image: 'android:dev' },
+    },
+  }
+  const host = { name: 'lab', enrollment: 'enrolled', report: { resources: { parallel: 2 }, inventory } }
+  await open('/admin/hosts', { ...page, Hosts: [host, { name: 'new', enrollment: 'invited' }] })
+  expect(get('thead').textContent).toContain('Agent slots')
+  expect(get('td[data-label="Agent slots"]').textContent).toBe('2')
+  expect(get('tr:last-child td[data-label="Agent slots"]').textContent).toBe('—')
+  get('button[aria-label="Details"]').click()
+  await nextTick()
+  expect(get('dialog table').textContent).toContain('Local image unavailable')
+  expect(get('dialog table').textContent).toContain('2.339.1')
+  expect(get('dialog table').textContent).toContain('v2')
+  expect(get('dialog table').textContent).not.toContain(image_id)
+  const details = get('dialog details')
+  expect(details.hasAttribute('open')).toBe(false)
+  for (const value of [image, image_id, revision]) expect(details.textContent).toContain(value)
+  get('dialog summary').click()
+  useUI().preference('lang', 'de')
+  update({ ...page, Hosts: [{ ...host, report: { ...host.report, resources: { parallel: 1 } } }] })
+  await nextTick()
+  expect(get('td[data-label="Agentenplätze"]').textContent).toBe('1')
+  expect(reportValue('Agentenplätze')).toBe('1')
+  expect(get('dialog details[open] summary').textContent).toBe('Technische Details')
+})
+
+it('shows native runner versions without an image column on macOS', async () => {
+  mockLiveUpdates()
+  const report = {
+    resources: { os: 'darwin', arch: 'arm64', profiles: ['macos'], toolchains: { swift: '6.2' } },
+    inventory: { agent: {}, runners: { macos: { github_runner: '2.339.1' } } },
+  }
+  await open('/admin/hosts', {
+    ...base,
+    Title: 'Hosts',
+    HasHosts: true,
+    Hosts: [{ name: 'mac', enrollment: 'enrolled', report }],
+  })
+  get('button[aria-label="Details"]').click()
+  await nextTick()
+  expect(get('dialog table').textContent).not.toContain('Image build')
+  expect(get('dialog table').textContent).toContain('2.339.1')
+  expect(get('dialog').textContent).toContain('swift')
+  expect(get('dialog details')).toBeNull()
+})
+
 it('formats available RAM and free disk space in the host dialog across languages and updates', async () => {
   const { update } = mockLiveUpdates()
   const page = { ...base, Title: 'Hosts', HasHosts: true }
@@ -637,16 +698,17 @@ it('formats available RAM and free disk space in the host dialog across language
   await open('/admin/hosts', { ...page, Hosts: [host] })
   get('button[aria-label="Details"]').click()
   await nextTick()
-  expect(get('dialog').textContent).toContain('8.5 GB available RAM')
+  expect(reportValue('Available RAM')).toBe('8.5 GB')
   expect(get('dialog').textContent).toContain('750 MB free')
   useUI().preference('lang', 'de')
   await nextTick()
-  expect(get('dialog [title="8.543.210.000 B"]').textContent).toContain('8,5 GB RAM verfügbar')
+  expect(get('dialog [title="8.543.210.000 B"]').textContent).toBe('8,5 GB')
+  expect(reportValue('Verfügbarer RAM')).toBe('8,5 GB')
   expect(get('dialog').textContent).toContain('750 MB frei')
   const resources = { free_ram_bytes: 512_000_000, disks: [{ path: '/work', free_bytes: 0 }] }
   update({ ...page, Hosts: [{ ...host, report: { resources } }] })
   await nextTick()
-  expect(get('dialog').textContent).toContain('512 MB RAM verfügbar')
+  expect(reportValue('Verfügbarer RAM')).toBe('512 MB')
   expect(get('dialog').textContent).toContain('0 B frei')
 })
 
@@ -672,10 +734,10 @@ it('keeps the correct live host report and submits approval for the selected hos
   details.click()
   await nextTick()
   expect(get('dialog h2').textContent).toBe('Details (alpha)')
-  expect(get('dialog').textContent).toContain('2 CPUs')
+  expect(reportValue('CPU cores')).toBe('2')
   update({ ...page, Hosts: [pending, { ...host, Draining: true, report: { resources: { cpus: 4 } } }] })
   await nextTick()
-  expect(get('dialog').textContent).toContain('4 CPUs')
+  expect(reportValue('CPU cores')).toBe('4')
   expect(get('tbody tr:last-child button[value=revoke]').dataset.confirm).toBeTruthy()
   get('dialog button.plain').click()
   await nextTick()
@@ -705,6 +767,64 @@ it('keeps the correct live host report and submits approval for the selected hos
     fingerprint: 'abc',
     csrf: 'token',
   })
+})
+
+it('shows the GitHub App name instead of its installation ID in the sync overview', async () => {
+  mockLiveUpdates()
+  await open('/', {
+    ...base,
+    Title: 'Overview',
+    Sync: [{ Organization: 'acme', App: 'acme-ci', Installation: 12345, LastSuccess: 'Pending' }],
+  })
+  const table = get('table[aria-label="GitHub sync"]')
+  expect(Array.from(table.querySelectorAll('td'), (cell) => cell.textContent)).toEqual([
+    'acme',
+    'acme-ci',
+    'Pending',
+  ])
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(table.getAttribute('aria-label')).toBe('GitHub-Abgleich')
+  expect(Array.from(table.querySelectorAll('th'), (cell) => cell.textContent)).toEqual([
+    'Organisation',
+    'GitHub App',
+    'Letzter erfolgreicher Abgleich',
+  ])
+  expect(table.textContent).toContain('Ausstehend')
+})
+
+it('explains agent messages in saved assignment history in both languages', async () => {
+  await open('/admin/runner', {
+    ...base,
+    Title: 'Assignment history',
+    Items: [
+      { Phase: 'closed', Reason: 'native toolchain or installation account unavailable' },
+      { Phase: 'closed', Reason: 'managed cache requires a GitHub installation' },
+    ],
+  })
+  expect(get('tbody').textContent).toContain('organization’s CI account')
+  expect(get('tbody').textContent).toContain('GitHub App installation ID')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('tbody').textContent).toContain('CI-Konto der Organisation')
+  expect(get('tbody').textContent).toContain('GitHub-App-Installations-ID')
+})
+
+it('labels only GitHub App installation targets in the audit log', async () => {
+  const entry = { At: '2026-01-01T00:00:00Z', Actor: 'admin', Target: '12345', Detail: 'active' }
+  await open('/admin/audit', {
+    ...base,
+    Title: 'Audit log',
+    History: ['connection', 'test connection', 'repository', 'pilot', 'drain'].map((Action) => ({
+      ...entry,
+      Action,
+    })),
+  })
+  const targets = () => Array.from(root.querySelectorAll('tbody td:nth-child(4)'), (td) => td.textContent)
+  expect(targets()).toEqual([...Array(4).fill('GitHub App installation ID 12345'), '12345'])
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(targets()).toEqual([...Array(4).fill('GitHub-App-Installations-ID 12345'), '12345'])
 })
 
 it('displays job names as text, preserves filters on live updates and closes the stream on navigation', async () => {
@@ -834,7 +954,7 @@ it('asks for confirmation before removing a GitHub App via its trash icon', asyn
   vi.stubGlobal('confirm', confirm)
   remove.click()
   expect(confirm).toHaveBeenCalledWith(
-    'Diese GitHub App und ihre Installationen aus dem Controller entfernen?',
+    'Diese GitHub App aus dem Controller entfernen und die Verbindungen zu ihren Organisationen trennen?',
   )
   expect(fetch).toHaveBeenCalledTimes(1)
   confirm.mockReturnValue(true)
@@ -939,11 +1059,21 @@ it('posts repository changes for the selected installation from the access dialo
     Title: 'GitHub access',
     Pilot: false,
     Connections: [
-      { id: 8, organization: 'acme', State: 'active', Repos: [{ id: 7, name: 'one', Selected: true }] },
+      {
+        id: 8,
+        organization: 'acme',
+        App: 'ci',
+        State: 'active',
+        Repos: [{ id: 7, name: 'one', Selected: true }],
+      },
     ],
   })
+  expect(get('tbody small').textContent).toBe('GitHub App installation ID 8')
   clickEditButton()
+  useUI().preference('lang', 'de')
   await nextTick()
+  expect(get('tbody small').textContent).toBe('GitHub-App-Installations-ID 8')
+  expect(root.textContent).toContain('eine eigene Installations-ID')
   expect(get('dialog button[value=pilot]')).toBeNull()
   fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
   get('dialog button[value=repository]').click()
