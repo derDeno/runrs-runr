@@ -141,7 +141,7 @@ section, article, .card, .tiles a, .metrics a, .table {
 section, article {max-width: 100%}
 .grid {grid-template-columns: repeat(2, minmax(0, 1fr))}
 section:first-child, .card:first-child {margin-top: 0}
-section details {margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line)}
+section details, .host-report details {margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line)}
 form > details {margin-top: 0}
 summary {font-weight: 600}
 summary::marker {color: var(--brand)}
