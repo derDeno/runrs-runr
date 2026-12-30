@@ -14,9 +14,12 @@ import (
 
 type pendingInstaller struct {
 	script, invitation string
+	updateHost         string
+	generation         int64
+	revision           int
 }
 
-// Called with m.mu held for reading, after the admin has issued an invitation.
+// Called with m.mu held for reading.
 func (m *managedServer) issueInstaller(w http.ResponseWriter, name, tag string, installer pendingInstaller) {
 	token := rand.Text()
 	m.installers.Store(token, installer)
@@ -33,7 +36,18 @@ func (m *managedServer) issueInstaller(w http.ResponseWriter, name, tag string, 
   printf '%%s\n' 'Authorization: Bearer %s' | curl -qfsS --cacert "$dir/ca.crt" -H @- -o "$dir/install.sh" %s
   sudo sh "$dir/install.sh"
 )`, shellQuote(string(m.config.CACert)), token, shellQuote(m.config.AgentOrigin+"/install.sh"))
-	webui.JSON(w, http.StatusOK, map[string]string{"InstallCommand": command, "HostName": name, "Release": tag})
+	webui.JSON(w, http.StatusOK, map[string]any{
+		"InstallCommand": command, "HostName": name, "Release": tag, "ProfileUpdate": installer.updateHost != "",
+	})
+}
+
+func (m *managedServer) installerValid(r *http.Request, installer pendingInstaller) bool {
+	if installer.updateHost == "" {
+		return m.registry.InvitationActive(r.Context(), installer.invitation)
+	}
+	_, generation, err := m.registry.EnrolledKey(r.Context(), installer.updateHost)
+	return err == nil && generation > 0 && generation == installer.generation &&
+		m.revision == installer.revision && m.mayConfigure(r.Context()) == nil
 }
 
 func (m *managedServer) serveInstaller(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +59,7 @@ func (m *managedServer) serveInstaller(w http.ResponseWriter, r *http.Request) {
 	}
 	value, _ := m.installers.LoadAndDelete(token)
 	installer, ok := value.(pendingInstaller)
-	if !ok || !m.registry.InvitationActive(r.Context(), installer.invitation) {
+	if !ok || !m.installerValid(r, installer) {
 		http.NotFound(w, r)
 		return
 	}

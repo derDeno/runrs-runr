@@ -33,7 +33,7 @@ function closeEditor() {
     <p>
       {{
         t(
-          'Generate a command and run it on the host. The installer downloads and verifies the matching GitHub release archives.',
+          'Run the install command on the host. For an enrolled Linux host, the same button generates a command to apply the saved profiles.',
         )
       }}
     </p>
@@ -101,10 +101,25 @@ function closeEditor() {
     <SettingsDialog
       v-if="ui.installer"
       id="install-command"
-      :title="t('Install command') + ' (' + ui.installer.HostName + ')'"
+      :title="
+        t(ui.installer.ProfileUpdate ? 'Update runner profiles' : 'Install command') +
+        ' (' +
+        ui.installer.HostName +
+        ')'
+      "
       @close="ui.installer = undefined"
     >
-      <p>{{ t('One-time command') }} ({{ ui.installer.Release }})</p>
+      <p v-if="ui.installer.ProfileUpdate">
+        {{
+          t(
+            'Keep job starts paused. This command pulls the images, replaces the managed agent configuration and restarts the agent. Check the reported profiles under Hosts before resuming starts.',
+          )
+        }}
+      </p>
+      <p>
+        {{ t('One-time command') }}
+        <template v-if="ui.installer.Release">({{ ui.installer.Release }})</template>
+      </p>
       <CopyableCode :value="ui.installer.InstallCommand" label="Copy command" copied="Command copied." />
       <p>
         {{ t('Keep this command secret. It expires in 15 minutes and can only download the script once.') }}
@@ -119,7 +134,9 @@ function closeEditor() {
       <p>{{ t('Copy the command before closing this dialog.') }}</p>
       <div class="items">
         <button type="button" @click="ui.installer = undefined">{{ t('Close') }}</button>
-        <RouterLink to="/admin/hosts">{{ t('Open Hosts for approval') }}</RouterLink>
+        <RouterLink to="/admin/hosts">
+          {{ t(ui.installer.ProfileUpdate ? 'Check profiles under Hosts' : 'Open Hosts for approval') }}
+        </RouterLink>
       </div>
     </SettingsDialog>
     <details>

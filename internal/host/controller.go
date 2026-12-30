@@ -70,6 +70,22 @@ func (r *Registry) InvitationActive(ctx context.Context, code string) bool {
 	return err == nil && active
 }
 
+// EnrolledKey identifies the current enrollment across certificate renewals.
+// A missing, pending or revoked host has no active key.
+func (r *Registry) EnrolledKey(ctx context.Context, name string) (string, int64, error) {
+	var key []byte
+	var generation int64
+	err := r.db.QueryRowContext(ctx, `SELECT csr, generation FROM hosts
+		WHERE name = ? AND revoked = 0 AND serial != '' AND csr IS NOT NULL`, name).Scan(&key, &generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	return keyFingerprint(key), generation, nil
+}
+
 func randBytes() []byte {
 	value := make([]byte, 32)
 	rand.Read(value)

@@ -33,6 +33,8 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 		"controller": cfg.AgentOrigin, "ca_file": "host-ca.crt", "enrollment_file": "enrollment.code",
 	}
 	script := linuxInstaller
+	var fingerprint string
+	var generation int64
 	files := []bundleFile{}
 	if entry.Platform == "darwin-arm64" {
 		if len(entry.Accounts) == 0 {
@@ -49,6 +51,19 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 		script = macInstaller
 		files = append(files, bundleFile{"com.runrs-runr.agent.plist", macService, 0644})
 	} else {
+		if automatic {
+			var err error
+			fingerprint, generation, err = m.registry.EnrolledKey(r.Context(), name)
+			if err != nil {
+				return err
+			}
+			if fingerprint != "" {
+				if err := m.mayConfigure(r.Context()); err != nil {
+					return err
+				}
+				script = linuxProfileUpdate
+			}
+		}
 		config["docker_socket"], config["parallel"] = "/var/run/docker.sock", cfg.Parallel
 		profiles := make(map[string]host.Profile)
 		var pulls []string
@@ -88,6 +103,16 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 	if err != nil {
 		return err
 	}
+	if fingerprint != "" {
+		script = strings.NewReplacer(
+			"{{KEY}}", fingerprint, "{{CA}}", shellQuote(string(cfg.CACert)),
+			"{{CONFIG}}", shellQuote(string(data)+"\n"),
+		).Replace(script)
+		m.issueInstaller(w, name, "", pendingInstaller{
+			script: script, updateHost: name, generation: generation, revision: m.revision,
+		})
+		return nil
+	}
 	var release hostRelease
 	if automatic {
 		release, err = resolveHostRelease(r.Context(), buildinfo.Current(), entry.Platform)
@@ -104,7 +129,7 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 		bundleFile{"enrollment.code", invitation + "\n", 0600})
 	if automatic {
 		script = strings.Replace(script, "{{PREPARE}}", release.prepare(files), 1)
-		m.issueInstaller(w, name, release.tag, pendingInstaller{script, invitation})
+		m.issueInstaller(w, name, release.tag, pendingInstaller{script: script, invitation: invitation})
 		return nil
 	}
 	script = strings.Replace(script, "{{PREPARE}}", `bundle_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)`, 1)
@@ -141,12 +166,43 @@ func packBundle(files []bundleFile) ([]byte, error) {
 	return buffer.Bytes(), err
 }
 
-const linuxInstaller = `#!/bin/sh
+const linuxPrerequisites = `#!/bin/sh
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
 case "$(uname -s):$(uname -m):{{ARCH}}" in Linux:x86_64:amd64|Linux:aarch64:arm64) ;; *) echo "Wrong host platform."; exit 1;; esac
 command -v systemctl >/dev/null
 docker version >/dev/null
+`
+
+const linuxProfileUpdate = linuxPrerequisites + `config=/etc/runrs-runr/host-agent.json
+state=/var/lib/runrs-runr
+service=runrs-runr-agent.service
+[ -f "$config" ] && [ -s "$state/host.crt" ] && [ -s "$state/host.key" ] || {
+  echo "An enrolled runrs-runr agent is required." >&2; exit 1;
+}
+umask 077
+work=$(mktemp -d /etc/runrs-runr/.update.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+printf '%s' {{CA}} | cmp -s - /etc/runrs-runr/host-ca.crt || { echo "Wrong controller CA." >&2; exit 1; }
+openssl x509 -in "$state/host.crt" -noout -pubkey > "$work/pub.pem"
+openssl pkey -pubin -in "$work/pub.pem" -outform DER -out "$work/pub.der"
+echo "{{KEY}}  $work/pub.der" | sha256sum -c - || { echo "Wrong enrolled host." >&2; exit 1; }
+{{PULLS}}
+printf '%s' {{CONFIG}} > "$work/agent.json"
+install -o root -g runrs-runr -m 0640 "$work/agent.json" "$work/new"
+cp -p "$config" "$work/previous"
+mv -f "$work/previous" "$config.bak"
+mv -f "$work/new" "$config"
+if ! (systemctl restart "$service" && sleep 2 && systemctl is-active --quiet "$service"); then
+  echo "Agent restart failed. Restoring the previous configuration." >&2
+  mv -f "$config.bak" "$config"
+  systemctl restart "$service"
+  exit 1
+fi
+echo "Agent restarted. Check the reported profiles under Operations > Hosts before resuming job starts."
+`
+
+const linuxInstaller = linuxPrerequisites + `
 [ ! -e /etc/runrs-runr/host-agent.json ] || { echo "A host agent is already configured."; exit 1; }
 umask 077
 work=$(mktemp -d)

@@ -23,7 +23,12 @@ export const useUI = defineStore('ui', () => {
   const dialog = shallowRef<HTMLDialogElement>()
   const notice = ref<{ message: string; error: boolean }>()
   const invitation = ref<{ host: string; Invitation: string; Command: string }>()
-  const installer = ref<{ HostName: string; InstallCommand: string; Release: string }>()
+  const installer = ref<{
+    HostName: string
+    InstallCommand: string
+    Release: string
+    ProfileUpdate: boolean
+  }>()
   function notify(message: string, error = false) {
     notice.value = { message, error }
   }

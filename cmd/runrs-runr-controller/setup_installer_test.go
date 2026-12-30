@@ -3,7 +3,10 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"database/sql"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -188,7 +191,7 @@ func TestOneTimeInstaller(t *testing.T) {
 	defer server.Close()
 	m.config.AgentOrigin = server.URL
 	res := httptest.NewRecorder()
-	m.issueInstaller(res, "test", "v1.0.0", pendingInstaller{"secret", invitation})
+	m.issueInstaller(res, "test", "v1.0.0", pendingInstaller{script: "secret", invitation: invitation})
 	var response struct{ InstallCommand string }
 	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil || strings.Contains(response.InstallCommand, "secret") {
 		t.Fatalf("invalid response: %v", err)
@@ -205,7 +208,7 @@ func TestOneTimeInstaller(t *testing.T) {
 	if _, err := run(); err == nil {
 		t.Fatal("replayed download succeeded")
 	}
-	m.installers.Store("revoked", pendingInstaller{"secret", invitation})
+	m.installers.Store("revoked", pendingInstaller{script: "secret", invitation: invitation})
 	if err := registry.Revoke(t.Context(), "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +220,148 @@ func TestOneTimeInstaller(t *testing.T) {
 		if w.Code != 404 || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("unexpected installer response: %d", w.Code)
 		}
+	}
+}
+
+func TestEnrolledLinuxProfileUpdate(t *testing.T) {
+	cert, key, err := host.CreateAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(cert)
+	parsed, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "hosts.db")
+	registry, err := host.OpenRegistry(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO hosts(name, deadline, serial, csr) VALUES ('lab', 0, '123', ?)`, parsed.RawSubjectPublicKeyInfo); err != nil {
+		t.Fatal(err)
+	}
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "ghcr.io" {
+			t.Fatalf("profile update requested agent release: %s", req.URL)
+		}
+		body := `{"token":"test"}`
+		if req.URL.Path != "/token" {
+			body = fmt.Sprintf(`{"annotations":{%q:%q},"manifests":[{"digest":%q,"platform":{"os":"linux","architecture":"amd64"}}]}`,
+				host.RunnerContractLabel, host.RunnerContract, "sha256:"+strings.Repeat("a", 64))
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	m := &managedServer{registry: registry, config: defaultConfig()}
+	m.config.AgentOrigin, m.config.CACert = "https://controller.test", cert
+	m.config.Hosts["lab"] = managedHost{Platform: "linux-amd64", Profiles: []string{"general", "android"}}
+	issue := func() string {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
+		r.PostForm = map[string][]string{"name": {"lab"}, "revision": {"0"}}
+		w := httptest.NewRecorder()
+		if err := m.hostSetup(w, r, true); err != nil {
+			t.Fatal(err)
+		}
+		var reply struct {
+			ProfileUpdate  bool
+			InstallCommand string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || !reply.ProfileUpdate {
+			t.Fatalf("expected profile update: %v", err)
+		}
+		_, rest, _ := strings.Cut(reply.InstallCommand, "Authorization: Bearer ")
+		token, _, _ := strings.Cut(rest, "'")
+		return token
+	}
+	download := func(token string, want int) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/install.sh", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		m.serveInstaller(w, r)
+		if w.Code != want {
+			t.Fatalf("download status %d, want %d", w.Code, want)
+		}
+		return w.Body.String()
+	}
+	token := issue()
+	script := download(token, 200)
+	download(token, 404)
+	stale, revoked := issue(), issue()
+	m.revision++
+	download(stale, 404)
+	m.revision--
+	if err := registry.Revoke(t.Context(), "lab"); err != nil {
+		t.Fatal(err)
+	}
+	download(revoked, 404)
+
+	// Run the generated script against temporary paths and stub privileged commands.
+	for _, mode := range []string{"success", "wrong-host", "pull-failed", "restart-failed"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			local := cert
+			if mode == "wrong-host" {
+				local, _, err = host.CreateAuthority()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, data := range map[string][]byte{
+				"host-ca.crt": cert, "host.crt": local, "host.key": key, "host-agent.json": []byte("old"),
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const mocks = `id() { echo 0; }
+uname() { if [ "$1" = -m ]; then echo x86_64; else echo Linux; fi; }
+docker() { echo "$*"; [ "$1" != pull ] || [ "$mode" != pull-failed ]; }
+install() { cp "$7" "$8"; }
+sleep() { :; }
+systemctl() { echo "$*"; [ "$1" != is-active ] || [ "$mode" != restart-failed ]; }
+mode=$1
+`
+			testScript := strings.NewReplacer("/etc/runrs-runr", ".", "/var/lib/runrs-runr", ".").Replace(script)
+			cmd := exec.Command("sh", "-c", mocks+testScript, "update", mode)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != (mode == "success") {
+				t.Fatalf("update: %v, %s", err, out)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "host-agent.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "success" {
+				if string(data) != "old" || (mode != "restart-failed" && strings.Contains(string(out), "restart ")) {
+					t.Fatalf("failed update left changes: %s, %s", data, out)
+				}
+				return
+			}
+			var cfg struct{ Profiles map[string]host.Profile }
+			if err := json.Unmarshal(data, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"general", "android"} {
+				image := cfg.Profiles[name].Image
+				if !strings.Contains(image, "-"+name+"@sha256:") || !strings.Contains(string(out), "pull "+image) {
+					t.Errorf("missing image for %s: %s", name, out)
+				}
+			}
+			if !strings.Contains(string(out), "restart runrs-runr-agent.service") {
+				t.Errorf("missing restart: %s", out)
+			}
+		})
 	}
 }
 

@@ -52,6 +52,14 @@ If an installed host shows **Expired**, select **Invite again** in its row. Repl
 | Linux | `/etc/runrs-runr/enrollment.code` | `sudo systemctl restart runrs-runr-agent.service` | `sudo journalctl -u runrs-runr-agent -n 50` |
 | macOS | `/private/etc/runrs-runr/enrollment.code` | `sudo launchctl kickstart -k system/com.runrs-runr.agent` | `sudo tail -n 50 /private/var/lib/runrs-runr-macos/state/launchd.out.log` |
 
+### Update profiles on an enrolled Linux host
+
+1. Pause starts under **Scheduling** and wait for active jobs to finish cleanup.
+2. Under **Settings → Host setup**, edit the host, select all profiles it should offer and save. Choose **Generate install command** in the same row.
+3. Run the one-time **Update runner profiles** command on that host within 15 minutes. Keep starts paused until you see the new profiles in a fresh report under **Operations → Hosts**. Then resume starts.
+
+The script uses OpenSSL to check the enrolled host key, verifies the controller CA and pulls the images for all selected profiles. It replaces `/etc/runrs-runr/host-agent.json` with the managed configuration, including the saved resource limits, and restarts the existing systemd service. Local edits are preserved only in `host-agent.json.bak`. If the restart check fails, the script restores the previous configuration. The agent binary, enrollment, keys and caches stay in place. No new approval is needed.
+
 ### Publish the controller
 
 Create the admin account on the private HTTP address before publishing it. Use a strong, unique admin password. The controller prompts visitors to sign in and verifies GitHub deliveries with the configured webhook secret. Set up the tunnel or direct HTTPS listener before saving the public address in **Network**. GitHub then sends events to `https://ci.example.net/webhooks/github/<app-name>`.

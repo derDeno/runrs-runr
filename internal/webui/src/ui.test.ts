@@ -235,6 +235,24 @@ it('shows and copies the selected host’s full install command in a dialog and 
   await vi.waitFor(() => expect(useUI().installer).toBeUndefined())
 })
 
+it('explains how to apply saved profiles without another host approval', async () => {
+  const { fetch } = await open('/admin/configuration?section=hosts', {
+    ...base,
+    Title: 'Host setup',
+    Hosts: { lab: { Platform: 'linux-amd64', Profiles: ['general', 'android'] } },
+  })
+  useUI().preference('lang', 'de')
+  fetch.mockResolvedValueOnce(
+    json({ InstallCommand: 'update-lab', HostName: 'lab', Release: '', ProfileUpdate: true }),
+  )
+  get('button[value=installer]').click()
+  await vi.waitFor(() => expect(get('dialog[open] code')?.textContent).toBe('update-lab'))
+  expect(get('dialog h2').textContent).toBe('Runner-Profile aktualisieren (lab)')
+  expect(get('dialog').textContent).toContain('startet den Agenten neu')
+  expect(get('dialog').textContent).not.toContain('Einmalbefehl ()')
+  expect(get('dialog a').textContent).toBe('Profile unter „Hosts“ prüfen')
+})
+
 function mockLiveUpdates() {
   const close = vi.fn()
   let source: { onmessage: (e: { data: string }) => void }
