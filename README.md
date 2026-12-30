@@ -112,7 +112,7 @@ For direct HTTPS outside Docker, use `-managed -public-https-listen=:443` with p
 
 Published binaries and OCI labels use full versions such as `0.2.1` on both branches. The controller (including hostctl and statectl), host agent, Linux runner base, General and Android each have their own version. The Git revision is recorded separately. The GitHub Actions runner inside the images and native archives keeps its upstream version.
 
-For version `0.2.1`, GHCR exposes `:dev-0.2.1` alongside `:dev` and `:0.2.1` alongside `:latest` on stable. A new agent can be packaged with the same controller version. To pin an exact build, use a digest or the revision tag, for example `:dev-0.2.1-g123456789abc` or `:0.2.1-g123456789abc`. The controller automatically selects a compatible Linux runner digest for new host bundles.
+For version `0.2.0`, a dev build publishes `:0.2.0` and `:dev`. A stable release publishes `:0.2.0` and `:latest`. Once a stable release owns `:0.2.0`, a dev rebuild of that version updates `:dev` and leaves the stable tag in place. To pin an exact build, use a digest or a revision tag such as `:0.2.0-g123456789abc` for dev or `:0.2.0-g123456789abc-stable` for stable. The controller automatically selects a compatible Linux runner digest for new host bundles.
 
 In **Settings → Controller → Offline timeouts**, set the host and runner timeouts independently from 5 to 3600 seconds. Both default to 15 seconds. Changes take effect without restarting the controller.
 

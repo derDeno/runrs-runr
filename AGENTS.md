@@ -28,6 +28,10 @@ edits. Do not edit project files with PowerShell `Get-Content`, `Set-Content`,
   so stable builds and retries reuse the assigned versions. Use the component
   version for binaries and OCI labels, and the distribution tag for downloads.
   Repackaging an unchanged component must preserve its version.
+- Publish plain numeric image tags on both branches, for example `:0.2.0`.
+  Keep `:dev` and `:latest` as separate moving tags. Never prefix a version
+  with `dev-` or replace a stable numeric tag with a dev build. Preserve the
+  channel-specific runner contract aliases used for host setup.
 - Run `python3 -m unittest discover -s .github/scripts` after changing these rules.
 
 ## Web UI
