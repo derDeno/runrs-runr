@@ -34,6 +34,7 @@ type hostView struct {
 	host.HostRecord
 	Fresh, RunnerReportFresh, Draining bool
 	OfflineSince, RunnerOfflineSince   string
+	AgentUpdate                        string `json:",omitempty"`
 }
 
 type limitView struct {
@@ -90,8 +91,13 @@ func (s *Server) management(r *http.Request, path string) (managementPage, error
 		now := time.Now()
 		for _, item := range hosts {
 			if path != "/admin/limits" {
+				var update string
+				if s.Relay != nil {
+					update = s.Relay.UpdateStatus(item)
+				}
 				data.Hosts = append(data.Hosts, hostView{
 					HostRecord:         item,
+					AgentUpdate:        update,
 					Fresh:              item.ReportFresh(now, state.HostTimeout()),
 					RunnerReportFresh:  item.ReportFresh(now, state.EffectiveRunnerTimeout()),
 					OfflineSince:       item.OfflineSince(now, state.HostTimeout()),
@@ -173,7 +179,7 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 				err = result
 			}
 		}
-	case "invite", "approve", "revoke", "drain", "accept jobs":
+	case "invite", "approve", "revoke", "drain", "accept jobs", "update agent":
 		path = "/admin/hosts"
 		invitation, err = s.changeHost(r, audit)
 		if invitation != "" {
@@ -286,25 +292,40 @@ func (s *Server) changeHost(r *http.Request, audit control.Audit) (string, error
 	}
 	ctx := r.Context()
 	name := audit.Target
-	if audit.Action == "drain" || audit.Action == "accept jobs" {
-		if _, err := s.findHost(ctx, name); err != nil {
+	// Serialize resuming and queuing, without holding the lock during the
+	// network request for release metadata.
+	if audit.Action == "accept jobs" {
+		s.hostChanges.Lock()
+		defer s.hostChanges.Unlock()
+	}
+	var item host.HostRecord
+	var err error
+	if audit.Action != "invite" {
+		item, err = s.findHost(ctx, name)
+		if err != nil {
 			return "", err
 		}
+	}
+	if (audit.Action == "accept jobs" || audit.Action == "update agent") && s.Relay != nil && s.Relay.UpdateStatus(item) == host.UpdatePending {
+		return "", errors.New("wait for the agent update to finish")
+	}
+	if audit.Action == "drain" || audit.Action == "accept jobs" {
 		return "", s.Store.Change(ctx, audit, func(state *control.Settings) error {
 			set(&state.DrainingHosts, name, audit.Action == "drain")
 			return nil
 		})
 	}
-	if audit.Action == "revoke" {
-		item, err := s.findHost(ctx, name)
-		if err != nil {
-			return "", err
-		}
+	if audit.Action == "revoke" || audit.Action == "update agent" {
 		state, err := s.Store.Read(ctx)
 		if err != nil {
 			return "", err
 		}
-		if item.Enrollment == "enrolled" && !state.DrainingHosts[name] {
+		if audit.Action == "update agent" {
+			if s.Relay == nil || s.AgentRelease == nil || !item.ReportFresh(time.Now(), state.HostTimeout()) ||
+				item.Poll.UpdatePlatform() == "" || !state.DrainingHosts[name] {
+				return "", errors.New("agent updates require a drained, online host with self-updates enabled")
+			}
+		} else if item.Enrollment == "enrolled" && !state.DrainingHosts[name] {
 			return "", errors.New("drain the host before revoking its access")
 		}
 		if s.Scheduler != nil {
@@ -316,12 +337,28 @@ func (s *Server) changeHost(r *http.Request, audit control.Audit) (string, error
 				return "", errors.New("wait for the host's reservation to clear")
 			}
 		}
-		if item.Poll != nil {
-			for _, status := range item.Poll.Statuses {
-				if status.Phase != host.Cleaned && status.Phase != host.Rejected {
-					return "", errors.New("host has an unfinished local assignment")
-				}
+		if item.Poll != nil && !item.Poll.Idle() {
+			return "", errors.New("host has an unfinished local assignment")
+		}
+		if audit.Action == "update agent" {
+			release, err := s.AgentRelease(ctx, item.Poll.UpdatePlatform())
+			if err != nil {
+				return "", err
 			}
+			s.hostChanges.Lock()
+			defer s.hostChanges.Unlock()
+			current, err := s.Store.Read(ctx)
+			if err != nil {
+				return "", err
+			}
+			if current.Revision != state.Revision {
+				return "", errors.New("host is not ready for an agent update")
+			}
+			audit.Detail = release.Tag
+			if err := s.Store.Record(ctx, audit); err != nil {
+				return "", err
+			}
+			return "", s.Relay.QueueUpdate(item, release)
 		}
 	}
 	audit.Detail = "requested"
@@ -329,7 +366,6 @@ func (s *Server) changeHost(r *http.Request, audit control.Audit) (string, error
 		return "", err
 	}
 	var invite string
-	var err error
 	switch audit.Action {
 	case "invite":
 		invite, err = s.Hosts.Invite(ctx, name)

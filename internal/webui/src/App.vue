@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import Button from 'primevue/button'
+import Breadcrumb from 'primevue/breadcrumb'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useController } from './controller'
 import { useUI, t } from './store'
 import Icon from './Icon.vue'
@@ -9,11 +11,25 @@ import { useRoute } from 'vue-router'
 
 const route = useRoute()
 const ui = useUI()
-const { failed, offline, version, load, submit } = useController()
+const { failed, connection, version, load, submit } = useController()
 const menu = ref(false)
+const connectionLabels = {
+  connecting: 'Connecting…',
+  live: 'Live',
+  reconnecting: 'Reconnecting…',
+  stale: 'Update failed',
+}
+const breadcrumbs = computed(() => {
+  const page = ui.page
+  if (!page?.Parents?.length) return []
+  return [
+    ...page.Parents.map((link) => ({ label: t(link.Title), url: link.URL })),
+    { label: t(page.Title) },
+  ]
+})
 const operations = [
   ['Overview', '/', 'grid'],
-  ['Job queue', '/jobs', 'jobs'],
+  ['Jobs', '/jobs', 'jobs'],
   ['Assignments', '/assignments', 'play'],
   ['Hosts', '/admin/hosts', 'server'],
   ['Runners', '/runners', 'terminal'],
@@ -37,31 +53,51 @@ function active(title: string) {
   )
 }
 watch(version, () => (menu.value = false))
-watch(menu, (v) => document.documentElement.classList.toggle('menu-open', v))
+async function skipToContent() {
+  menu.value = false
+  await nextTick()
+  document.getElementById('content')?.focus()
+}
+function closeMenu() {
+  if (!menu.value) return
+  menu.value = false
+  document.getElementById('menu')?.focus()
+}
 </script>
 <template>
-  <Teleport :to="ui.dialog ?? 'body'" :disabled="!ui.dialog">
-    <Toast />
-  </Teleport>
-  <div @submit="submit" @keydown.esc="menu = false" :aria-busy="ui.busy">
-    <main v-if="failed" class="content" role="alert">
-      <p>{{ t(failed) }}</p>
+  <Toast />
+  <div
+    @submit="submit"
+    @keydown.esc="closeMenu"
+    @keydown.alt.n.exact="ui.notice = undefined"
+    :aria-busy="ui.busy"
+  >
+    <main v-if="failed" class="load-error" role="alert">
+      <Icon name="warning" />
+      <h1>{{ t('Could not load controller data.') }}</h1>
+      <p v-if="failed !== 'Could not load controller data.'">{{ t(failed) }}</p>
       <div class="items">
-        <button @click="load">{{ t('Retry') }}</button>
-        <RouterLink to="/">{{ t('Overview') }}</RouterLink>
+        <Button @click="load">
+          <Icon name="history" />
+          {{ t('Retry') }}
+        </Button>
+        <RouterLink v-if="route.path !== '/'" class="button secondary" to="/">
+          {{ t('Overview') }}
+        </RouterLink>
       </div>
     </main>
     <div
       v-else-if="!ui.page"
       role="status"
-      class="tw:flex tw:min-h-screen tw:items-center tw:justify-center"
+      class="loading tw:flex tw:min-h-screen tw:items-center tw:justify-center"
     >
       {{ t('Loading…') }}
     </div>
     <RouterView v-else-if="!ui.page.CSRF" :key="version" :page="ui.page" />
-    <div v-else class="layout">
+    <div v-else class="layout" :class="{ 'menu-open': menu }">
+      <a class="skip-link" href="#content" @click.prevent="skipToContent">{{ t('Skip to content') }}</a>
       <header class="bar">
-        <button
+        <Button
           class="plain"
           id="menu"
           aria-controls="sidebar"
@@ -69,15 +105,25 @@ watch(menu, (v) => document.documentElement.classList.toggle('menu-open', v))
           :aria-label="t('Menu')"
           @click="menu = !menu"
         >
-          <Icon name="menu" />
-        </button>
+          <Icon :name="menu ? 'close' : 'menu'" />
+        </Button>
         <RouterLink to="/">
           <span class="brand">
             <img src="/assets/mark.svg" alt="" width="34" height="34" />
             runrs-runr
           </span>
         </RouterLink>
-        <Preferences />
+        <div class="toolbar">
+          <span
+            v-if="connection !== 'idle'"
+            class="connection"
+            :data-connection="connection"
+            aria-live="polite"
+          >
+            {{ t(connectionLabels[connection]) }}
+          </span>
+          <Preferences />
+        </div>
       </header>
       <aside id="sidebar">
         <nav :aria-label="t('Menu')">
@@ -116,25 +162,36 @@ watch(menu, (v) => document.documentElement.classList.toggle('menu-open', v))
             admin
             <small>Administrator</small>
           </div>
-          <button class="plain" :title="t('Sign out')" :aria-label="t('Sign out')">
+          <Button type="submit" class="plain" :title="t('Sign out')" :aria-label="t('Sign out')">
             <Icon name="logout" />
-          </button>
+          </Button>
         </form>
       </aside>
-      <main id="content">
+      <main id="content" tabindex="-1">
         <div class="content">
-          <nav v-if="ui.page.Parents?.length" class="breadcrumbs" :aria-label="t('Breadcrumb')">
-            <ol>
-              <li v-for="link in ui.page.Parents" :key="link.URL">
-                <RouterLink custom :to="link.URL" v-slot="{ href, navigate }">
-                  <a :href="href" @click="follow($event, href, navigate)">{{ t(link.Title) }}</a>
-                </RouterLink>
-              </li>
-              <li aria-current="page">{{ t(ui.page.Title) }}</li>
-            </ol>
-          </nav>
-          <h1>{{ t(ui.page.Title) }}</h1>
-          <p v-if="offline" role="status">{{ t('Connection lost. Reconnecting…') }}</p>
+          <Breadcrumb
+            v-if="breadcrumbs.length"
+            class="breadcrumbs"
+            :aria-label="t('Breadcrumb')"
+            :model="breadcrumbs"
+          >
+            <template #item="{ item }">
+              <RouterLink v-if="item.url" custom :to="item.url" v-slot="{ href, navigate }">
+                <a :href="href" @click="follow($event, href, navigate)">{{ item.label }}</a>
+              </RouterLink>
+              <span v-else aria-current="page">{{ item.label }}</span>
+            </template>
+            <template #separator><span class="separator" aria-hidden="true">/</span></template>
+          </Breadcrumb>
+          <h1 v-if="ui.page.Title !== 'Overview'">{{ t(ui.page.Title) }}</h1>
+          <p v-if="connection === 'reconnecting'" class="connection-warning" role="status">
+            <Icon name="warning" />
+            {{ t('Connection lost. Reconnecting…') }}
+          </p>
+          <p v-else-if="connection === 'stale'" class="connection-warning" role="status">
+            <Icon name="warning" />
+            {{ t('Could not update this view. Showing the last available data.') }}
+          </p>
           <RouterView :key="version" :page="ui.page" @refresh="load" />
         </div>
       </main>

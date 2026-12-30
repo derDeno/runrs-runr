@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import Button from 'primevue/button'
+import InputText from 'primevue/inputtext'
+import Tag from 'primevue/tag'
 import { computed, ref, watch } from 'vue'
 import ActionButton from './ActionButton.vue'
 import CopyableCode from './CopyableCode.vue'
@@ -43,10 +46,10 @@ function openApproval(name: string) {
           {{ t('Configure a host') }}
           <Icon name="arrow" />
         </RouterLink>
-        <button v-if="page.HasHosts" type="button" aria-haspopup="dialog" @click="inviting = ''">
+        <Button v-if="page.HasHosts" aria-haspopup="dialog" @click="inviting = ''">
           <Icon name="plus" />
           {{ t('Create invitation') }}
-        </button>
+        </Button>
       </div>
     </div>
     <p v-if="!page.HasHosts">{{ t('The host listener is disabled.') }}</p>
@@ -76,7 +79,7 @@ function openApproval(name: string) {
               </small>
             </td>
             <td>
-              <span class="tag">{{ t(host.enrollment) }}</span>
+              <Tag>{{ t(host.enrollment) }}</Tag>
               <small v-if="host.enrollment === 'invited'">
                 {{ t('Waiting for the agent’s fingerprint. If this persists, check the agent log.') }}
               </small>
@@ -93,6 +96,10 @@ function openApproval(name: string) {
                 </time>
               </small>
               <small v-if="host.Draining">{{ t('Draining') }}</small>
+              <small v-if="host.AgentUpdate">{{ t(host.AgentUpdate) }}</small>
+              <small v-else-if="host.Draining && host.Fresh && !host.report?.inventory?.update">
+                {{ t('Remote agent updates unavailable') }}
+              </small>
             </td>
             <td :data-label="t('Connection')">
               <OnlineBadge
@@ -131,42 +138,58 @@ function openApproval(name: string) {
             <td>
               <form class="inline actions" method="post" action="/admin">
                 <input type="hidden" name="target" :value="host.name" />
-                <button
+                <Button
                   v-if="host.enrollment === 'expired'"
-                  type="button"
                   aria-haspopup="dialog"
                   @click="inviting = host.name"
                 >
                   {{ t('Invite again') }}
-                </button>
-                <button
+                </Button>
+                <Button
                   v-else-if="host.enrollment === 'pending approval'"
-                  type="button"
                   aria-haspopup="dialog"
                   :aria-label="t('Approve host')"
                   :title="t('Approve host')"
                   @click="selectedName = host.name"
                 >
                   <Icon name="check" />
-                </button>
-                <button
+                </Button>
+                <Button
                   v-else-if="host.report"
-                  type="button"
                   aria-haspopup="dialog"
                   :aria-label="t('Details')"
                   :title="t('Details')"
                   @click="selectedName = host.name"
                 >
                   <Icon name="eye" />
-                </button>
+                </Button>
                 <ActionButton
-                  v-if="host.enrollment === 'enrolled'"
+                  v-if="host.enrollment === 'enrolled' && host.AgentUpdate !== 'Updating agent'"
                   name="action"
                   :value="host.Draining ? 'accept jobs' : 'drain'"
                   :aria-label="t(host.Draining ? 'Accept new jobs' : 'Drain host')"
                   :title="t(host.Draining ? 'Accept new jobs' : 'Drain host')"
                 >
                   <Icon :name="host.Draining ? 'play' : 'pause'" />
+                </ActionButton>
+                <ActionButton
+                  v-if="
+                    host.enrollment === 'enrolled' &&
+                    host.Fresh &&
+                    host.report?.inventory?.update &&
+                    host.AgentUpdate !== 'Updating agent'
+                  "
+                  name="action"
+                  value="update agent"
+                  :disabled="!host.Draining"
+                  :aria-label="t('Update agent')"
+                  :title="t(host.Draining ? 'Update agent' : 'Drain the host before updating the agent.')"
+                  :data-confirm="
+                    t('Install the agent from this controller release and restart it?') +
+                    ` (${host.name}, ${page.ControllerBuild.version})`
+                  "
+                >
+                  <Icon name="download" />
                 </ActionButton>
                 <ActionButton
                   v-if="
@@ -233,19 +256,18 @@ function openApproval(name: string) {
         {{ t('Once the agent reports its fingerprint, click the check mark in Hosts to approve it.') }}
       </p>
       <div class="items">
-        <button
+        <Button
           v-if="awaitingApproval"
-          type="button"
           aria-haspopup="dialog"
           :aria-label="t('Approve host')"
           :title="t('Approve host')"
           @click="openApproval(ui.invitation.host)"
         >
           <Icon name="check" />
-        </button>
-        <button type="button" :class="{ secondary: awaitingApproval }" @click="closeInvitation">
+        </Button>
+        <Button :class="{ secondary: awaitingApproval }" @click="closeInvitation">
           {{ t('Close') }}
-        </button>
+        </Button>
       </div>
     </SettingsDialog>
     <SettingsDialog
@@ -265,9 +287,9 @@ function openApproval(name: string) {
       </p>
       <label>
         {{ t('Host name') }}
-        <input
+        <InputText
           name="target"
-          :value="inviting || undefined"
+          :model-value="inviting || undefined"
           :readonly="!!inviting"
           pattern="[a-z0-9][a-z0-9\-]{0,47}"
           required
@@ -298,7 +320,7 @@ function openApproval(name: string) {
       </p>
       <label>
         {{ t('Fingerprint from the host') }}
-        <input name="fingerprint" required autofocus />
+        <InputText name="fingerprint" required autofocus />
       </label>
     </SettingsDialog>
     <HostReportDialog v-else-if="selected?.report" :host="selected" @close="selectedName = ''" />

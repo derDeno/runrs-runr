@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import Button from 'primevue/button'
+import InputText from 'primevue/inputtext'
 import { computed, ref } from 'vue'
 import CopyableCode from './CopyableCode.vue'
 import EditButton from './EditButton.vue'
@@ -85,24 +87,44 @@ jobs:
       <div class="grid">
         <label>
           {{ t('CPU cores') }}
-          <input autofocus name="cpus" type="number" min="1" max="256" :value="profile.cpus" required />
+          <InputText
+            autofocus
+            name="cpus"
+            type="number"
+            min="1"
+            max="256"
+            :model-value="String(profile.cpus)"
+            required
+          />
         </label>
         <label>
           {{ t('RAM (MiB)') }}
-          <input name="ram_mib" type="number" min="128" :value="mib(profile.memory_bytes)" required />
+          <InputText
+            name="ram_mib"
+            type="number"
+            :min="editing === 'general' ? 256 : 128"
+            :model-value="String(mib(profile.memory_bytes))"
+            required
+          />
         </label>
         <label>
           {{ t('Minimum free disk (MiB)') }}
-          <input name="disk_mib" type="number" min="1" :value="mib(profile.min_free_bytes)" required />
+          <InputText
+            name="disk_mib"
+            type="number"
+            min="1"
+            :model-value="String(mib(profile.min_free_bytes))"
+            required
+          />
         </label>
         <label>
           {{ t('Limit across all hosts') }}
-          <input
+          <InputText
             name="profile_parallel"
             type="number"
             min="1"
             max="64"
-            :value="profile.parallel"
+            :model-value="String(profile.parallel)"
             required
           />
         </label>
@@ -160,10 +182,10 @@ jobs:
     </p>
     <form method="post" :action="page.Target" target="_blank" rel="noopener noreferrer">
       <input type="hidden" name="manifest" :value="page.Manifest" />
-      <button :title="t('Opens in a new tab')">
+      <Button type="submit" :title="t('Opens in a new tab')">
         {{ t('Continue to GitHub') }}
         <Icon name="external-link" />
-      </button>
+      </Button>
     </form>
     <p>
       <RouterLink to="/admin/configuration?section=github" @click="$emit('refresh')">

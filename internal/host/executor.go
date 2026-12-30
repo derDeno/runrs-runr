@@ -21,6 +21,11 @@ var tasksSchema string
 //go:embed 002_profile_cache.sql
 var cacheSchema string
 
+const (
+	DefaultDockerImage = "docker:29.10.2-dind"
+	MinGeneralMemory   = 256 << 20
+)
+
 type Profile struct {
 	Parallel       int    `json:"parallel,omitempty"`
 	Image          string `json:"image"`
@@ -31,16 +36,18 @@ type Profile struct {
 	CacheKind      string `json:"cache_kind,omitempty"`
 	CacheVersion   string `json:"cache_version,omitempty"`
 	DockerImage    string `json:"docker_image,omitempty"`
+	// Accepted in existing agent files, cleared when loading a General profile.
 	DockerRAM      uint64 `json:"docker_memory_bytes,omitempty"`
 	DockerMilliCPU int    `json:"docker_millicpus,omitempty"`
 	sandbox        string
 }
 
 type container struct {
-	ID          string
-	State       string
-	ExitCode    int
-	ProfileHash string
+	ID           string
+	State        string
+	ExitCode     int
+	ProfileHash  string
+	cgroupParent string
 }
 
 type engine interface {

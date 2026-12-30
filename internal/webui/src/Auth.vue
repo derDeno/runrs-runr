@@ -1,19 +1,27 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import InputText from 'primevue/inputtext'
+import Password from 'primevue/password'
+import { nextTick, onMounted } from 'vue'
 import Button from 'primevue/button'
-import { useUI, t } from './store'
+import ActionButton from './ActionButton.vue'
+import { t } from './store'
 import Icon from './Icon.vue'
 import Preferences from './Preferences.vue'
 import type { Login } from './api'
 
 const { page } = defineProps<{ page: Login }>()
-const ui = useUI()
 const setup = page.Title !== 'Sign in'
-const visible = ref<Record<string, boolean>>({})
-const password = ref<HTMLInputElement[]>([])
 onMounted(() => {
-  if (!setup) password.value[0]?.focus()
+  if (!setup) document.getElementById('password')?.focus()
 })
+
+async function toggleMask(event: MouseEvent, toggle: () => void) {
+  // PrimeVue swaps the two icon slots, replacing the focused button.
+  const field = (event.currentTarget as HTMLElement).closest('.input')
+  toggle()
+  await nextTick()
+  field?.querySelector<HTMLButtonElement>('[data-reveal]')?.focus()
+}
 </script>
 <template>
   <main class="auth">
@@ -47,39 +55,48 @@ onMounted(() => {
               {{ t('Username') }}
               <span class="input">
                 <Icon name="user" />
-                <input name="username" value="admin" autocomplete="username" required />
+                <InputText name="username" model-value="admin" autocomplete="username" required />
               </span>
             </label>
             <template v-for="name in setup ? ['password', 'confirmation'] : ['password']" :key="name">
               <label :for="name">{{ t(name === 'password' ? 'Password' : 'Repeat password') }}</label>
-              <span class="input">
+              <div class="input">
                 <Icon name="lock" />
-                <input
-                  ref="password"
-                  :id="name"
+                <Password
+                  class="password"
+                  :input-id="name"
                   :name="name"
-                  :type="visible[name] ? 'text' : 'password'"
-                  :minlength="page.MinPassword"
-                  :maxlength="setup ? 1024 : undefined"
-                  :autocomplete="setup ? 'new-password' : 'current-password'"
+                  :feedback="false"
+                  :pt="{ hiddenAccesible: { 'aria-hidden': true } }"
+                  toggle-mask
+                  :input-props="{
+                    minlength: page.MinPassword,
+                    maxlength: setup ? 1024 : undefined,
+                    autocomplete: setup ? 'new-password' : 'current-password',
+                  }"
                   required
-                />
-                <button
-                  type="button"
-                  class="plain"
-                  data-reveal
-                  :aria-pressed="!!visible[name]"
-                  :aria-label="t('Show password')"
-                  @click="visible[name] = !visible[name]"
                 >
-                  <Icon name="eye" />
-                </button>
-              </span>
+                  <template
+                    v-for="slot in ['maskicon', 'unmaskicon'] as const"
+                    #[slot]="{ toggleCallback }"
+                  >
+                    <Button
+                      class="plain"
+                      data-reveal
+                      :aria-pressed="slot === 'maskicon'"
+                      :aria-label="t('Show password')"
+                      @click="toggleMask($event, toggleCallback)"
+                    >
+                      <Icon name="eye" />
+                    </Button>
+                  </template>
+                </Password>
+              </div>
             </template>
-            <Button type="submit" :disabled="ui.busy">
+            <ActionButton>
               {{ t(setup ? 'Create account' : 'Sign in') }}
               <Icon name="arrow" />
-            </Button>
+            </ActionButton>
           </form>
           <p v-if="setup" class="timer">
             <Icon name="clock" />

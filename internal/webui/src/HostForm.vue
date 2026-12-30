@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import Checkbox from 'primevue/checkbox'
+import InputText from 'primevue/inputtext'
 import { computed, ref } from 'vue'
 import { t } from './store'
 import type { Config } from './api'
@@ -9,10 +11,12 @@ const platform = ref(host?.Platform || 'linux-amd64')
 const mac = computed(() => platform.value === 'darwin-arm64')
 const profiles = ['linux', 'general', 'android']
 const selected = ref([...(host?.Profiles ?? (name ? [] : ['general']))])
-const slots = ref<number | ''>(host?.Parallel || '')
-const total = computed(() => slots.value || page.Parallel || 1)
-const limits = ref<Record<string, number>>(
-  Object.fromEntries(profiles.map((key) => [key, Math.min(total.value, host?.ProfileSlots?.[key] || 1)])),
+const slots = ref(String(host?.Parallel || ''))
+const total = computed(() => Number(slots.value) || page.Parallel || 1)
+const limits = ref<Record<string, string>>(
+  Object.fromEntries(
+    profiles.map((key) => [key, String(Math.min(total.value, host?.ProfileSlots?.[key] || 1))]),
+  ),
 )
 const supported = (key: string) => !mac.value && (key !== 'android' || platform.value === 'linux-amd64')
 
@@ -28,12 +32,12 @@ function validateName(event: Event) {
   <div class="grid">
     <label>
       {{ t('Host name') }}
-      <input
+      <InputText
         name="name"
         required
         pattern="[a-z0-9][a-z0-9\-]{0,47}"
         placeholder="linux-01"
-        :value="name"
+        :model-value="name"
         :readonly="!!name"
         :autofocus="!name"
         @input="validateName"
@@ -50,7 +54,7 @@ function validateName(event: Event) {
   </div>
   <label v-if="!mac">
     {{ t('Runner slots') }}
-    <input
+    <InputText
       name="host_parallel"
       type="number"
       min="1"
@@ -65,13 +69,7 @@ function validateName(event: Event) {
     <template v-for="profile in profiles" :key="profile">
       <div class="profile-limit">
         <label class="check">
-          <input
-            type="checkbox"
-            name="profiles"
-            :value="profile"
-            v-model="selected"
-            :disabled="!supported(profile)"
-          />
+          <Checkbox name="profiles" :value="profile" v-model="selected" :disabled="!supported(profile)" />
           {{
             profile === 'linux'
               ? t('Linux base')
@@ -82,7 +80,7 @@ function validateName(event: Event) {
         </label>
         <label v-if="supported(profile) && selected.includes(profile)">
           {{ t('Max. runners') }}
-          <input
+          <InputText
             :name="'slots_' + profile"
             type="number"
             min="1"
@@ -97,29 +95,26 @@ function validateName(event: Event) {
         v-if="
           supported(profile) &&
           selected.includes(profile) &&
-          limits[profile] > page.Profiles?.[profile]?.parallel
+          Number(limits[profile]) > page.Profiles?.[profile]?.parallel
         "
         class="check"
       >
-        <input type="checkbox" :name="'raise_' + profile" value="true" />
+        <Checkbox binary :name="'raise_' + profile" value="true" />
         {{ t('Raise the shared limit for this profile across all hosts') }}
         ({{ page.Profiles[profile].parallel }} → {{ limits[profile] }})
       </label>
     </template>
     <label class="check">
-      <input type="checkbox" name="profiles" value="macos" :checked="mac" :disabled="!mac" />
+      <Checkbox binary name="profiles" value="macos" :model-value="mac" :disabled="!mac" />
       macOS (Apple silicon)
     </label>
-    <label class="check">
-      <input
-        type="checkbox"
-        name="docker"
-        value="true"
-        :checked="host?.TrustedDocker"
-        :disabled="mac || !selected.includes('general')"
-      />
-      {{ t('Give trusted General jobs a private Docker daemon') }}
-    </label>
+    <small v-if="!mac && selected.includes('general')">
+      {{
+        t(
+          'General includes passwordless sudo and a private Docker daemon. Use it only for trusted workflows.',
+        )
+      }}
+    </small>
   </fieldset>
   <details v-if="mac" open>
     <summary>{{ t('macOS CI accounts') }}</summary>
@@ -127,7 +122,11 @@ function validateName(event: Event) {
     <template v-for="app in page.Apps" :key="app.Name">
       <label v-for="item in app.Installations" :key="item.id">
         {{ item.organization }}
-        <input :name="'account_' + item.id" placeholder="rr-ci" :value="host?.Accounts?.[item.id]" />
+        <InputText
+          :name="'account_' + item.id"
+          placeholder="rr-ci"
+          :model-value="host?.Accounts?.[item.id]"
+        />
       </label>
     </template>
   </details>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import Button from 'primevue/button'
+import Tag from 'primevue/tag'
 import ActionButton from './ActionButton.vue'
 import CopyableCode from './CopyableCode.vue'
 import EditButton from './EditButton.vue'
@@ -25,10 +27,10 @@ function closeEditor() {
   <section id="hosts">
     <div class="row">
       <h2>{{ t('Runner hosts') }}</h2>
-      <button type="button" aria-haspopup="dialog" :disabled="ui.busy" @click="editing = ''">
+      <Button aria-haspopup="dialog" :disabled="ui.busy" @click="editing = ''">
         <Icon name="plus" />
         {{ t('Add host') }}
-      </button>
+      </Button>
     </div>
     <p>
       {{
@@ -56,10 +58,10 @@ function closeEditor() {
             <td>{{ host.Platform }}</td>
             <td>
               <div class="items">
-                <span v-for="profile in host.Profiles" :key="profile" class="tag">
+                <Tag v-for="profile in host.Profiles" :key="profile">
                   {{ profile }} ×
                   {{ Math.min(host.ProfileSlots?.[profile] || 1, host.Parallel || page.Parallel || 1) }}
-                </span>
+                </Tag>
               </div>
             </td>
             <td :data-label="t('Runner slots')">
@@ -119,7 +121,7 @@ function closeEditor() {
       <p v-if="ui.installer.ProfileUpdate">
         {{
           t(
-            'For more than two slots or multiple runners of one profile, update the Linux agent binary first.',
+            'Update the Linux agent first for General, more than two slots or multiple runners of one profile.',
           )
         }}
         {{
@@ -145,7 +147,7 @@ function closeEditor() {
       </p>
       <p>{{ t('Copy the command before closing this dialog.') }}</p>
       <div class="items">
-        <button type="button" @click="ui.installer = undefined">{{ t('Close') }}</button>
+        <Button @click="ui.installer = undefined">{{ t('Close') }}</Button>
         <RouterLink to="/admin/hosts">
           {{ t(ui.installer.ProfileUpdate ? 'Check profiles under Hosts' : 'Open Hosts for approval') }}
         </RouterLink>

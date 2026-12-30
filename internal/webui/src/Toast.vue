@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { watch, onUnmounted } from 'vue'
+import Message from 'primevue/message'
 import { useUI, t } from './store'
 import Icon from './Icon.vue'
 
@@ -16,25 +17,35 @@ watch(() => ui.notice, schedule)
 onUnmounted(pause)
 </script>
 <template>
-  <div
+  <Message
     v-if="ui.notice"
-    id="notification"
-    class="notification"
-    :data-status="ui.notice.error ? 'error' : 'success'"
+    :severity="ui.notice.error ? 'error' : 'success'"
+    closable
+    :close-button-props="{
+      class: 'plain',
+      'aria-label': t('Dismiss notification'),
+      'aria-keyshortcuts': 'Alt+N',
+      title: t('Dismiss notification') + ' (Alt+N)',
+      onMousedown: (event: MouseEvent) => event.preventDefault(),
+    }"
+    :pt="{
+      root: {
+        id: 'notification',
+        role: ui.notice.error ? 'alert' : 'status',
+        'aria-live': ui.notice.error ? 'assertive' : 'polite',
+      },
+      content: 'notification',
+      text: 'notification-text',
+      transition: { css: false },
+    }"
+    @close="ui.notice = undefined"
     @pointerenter="pause"
     @pointerleave="schedule"
     @focusin="pause"
     @focusout="schedule"
   >
-    <span><Icon :name="ui.notice.error ? 'warning' : 'check'" /></span>
-    <span data-message :role="ui.notice.error ? 'alert' : 'status'">{{ t(ui.notice.message) }}</span>
-    <button
-      type="button"
-      class="plain"
-      :aria-label="t('Dismiss notification')"
-      @click="ui.notice = undefined"
-    >
-      <Icon name="close" />
-    </button>
-  </div>
+    <template #icon><Icon :name="ui.notice.error ? 'warning' : 'check'" /></template>
+    <template #default>{{ t(ui.notice.message) }}</template>
+    <template #closeicon><Icon name="close" /></template>
+  </Message>
 </template>

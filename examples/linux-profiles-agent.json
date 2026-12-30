@@ -4,7 +4,6 @@
   "enrollment_file": "enrollment.code",
   "docker_socket": "/var/run/docker.sock",
   "parallel": 2,
-  "trusted_docker": true,
   "cache_helper_image": "docker:29.10.2-dind",
   "profiles": {
     "general": {
@@ -14,9 +13,7 @@
       "min_free_bytes": 8589934592,
       "cache_kind": "general",
       "cache_version": "node24-py312-docker29",
-      "docker_image": "docker:29.10.2-dind",
-      "docker_memory_bytes": 1610612736,
-      "docker_millicpus": 1000
+      "docker_image": "docker:29.10.2-dind"
     },
     "android": {
       "image": "ghcr.io/derdeno/runrs-runr-android:dev",

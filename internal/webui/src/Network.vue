@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InputText from 'primevue/inputtext'
 import ActionButton from './ActionButton.vue'
 import { t } from './store'
 import type { Config } from './api'
@@ -13,21 +14,21 @@ const access = ref(page.AdminAccess)
       <div class="grid">
         <label>
           {{ t('Controller HTTPS address') }}
-          <input
+          <InputText
             name="controller_origin"
             type="url"
             placeholder="https://ci.example.net"
-            :value="page.WebhookOrigin"
+            :model-value="page.WebhookOrigin"
           />
           <small>{{ t('Used for GitHub webhooks and, by default, the admin interface.') }}</small>
         </label>
         <label>
           {{ t('Agent HTTPS address') }}
-          <input
+          <InputText
             name="agent_origin"
             type="url"
             placeholder="https://192.168.1.20:8082"
-            :value="page.AgentOrigin"
+            :model-value="page.AgentOrigin"
           />
           <small>
             {{
@@ -37,7 +38,14 @@ const access = ref(page.AdminAccess)
         </label>
         <label>
           {{ t('Default runner slots per Linux host') }}
-          <input name="parallel" type="number" min="1" max="64" required :value="page.Parallel" />
+          <InputText
+            name="parallel"
+            type="number"
+            min="1"
+            max="64"
+            required
+            :model-value="String(page.Parallel)"
+          />
         </label>
       </div>
       <details :open="page.AdminAccess !== 'shared' || page.NoticeError">
@@ -53,12 +61,12 @@ const access = ref(page.AdminAccess)
           </label>
           <label class="admin-origin">
             {{ t('Separate admin HTTPS address') }}
-            <input
+            <InputText
               name="admin_origin"
               :disabled="access !== 'separate'"
               type="url"
               placeholder="https://ci-admin.example.net"
-              :value="page.AdminOrigin"
+              :model-value="page.AdminOrigin"
             />
           </label>
         </div>

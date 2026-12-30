@@ -396,6 +396,9 @@ func updateProfile(r *http.Request, next *managedConfig) error {
 	if cpu < 1 || cpu > 256 || ram < 128 || disk == 0 || parallel < 1 || parallel > 64 {
 		return errors.New("set CPU, memory, free disk and a positive parallel job limit")
 	}
+	if name == "general" && ram<<20 < host.MinGeneralMemory {
+		return errors.New("General with Docker needs at least 256 MiB for runner and daemon combined")
+	}
 	next.Profiles[name] = scheduler.Profile{CPUs: cpu, MemoryBytes: ram << 20, MinFreeBytes: disk << 20, Parallel: parallel}
 	return nil
 }
@@ -417,7 +420,7 @@ func updateHost(r *http.Request, next *managedConfig) error {
 	if next.AgentOrigin == "" {
 		return errors.New("save the agent HTTPS address first")
 	}
-	h := managedHost{Platform: platform, Profiles: profiles, TrustedDocker: value(r, "docker") == "true"}
+	h := managedHost{Platform: platform, Profiles: profiles}
 	if slots := value(r, "host_parallel"); slots != "" {
 		n, err := strconv.Atoi(slots)
 		if platform == "darwin-arm64" || err != nil || n < 1 || n > host.MaxRunnerSlots {

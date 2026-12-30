@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Tag from 'primevue/tag'
 import { computed } from 'vue'
 import type { Dashboard } from './api'
 import { t } from './store'
@@ -14,8 +15,8 @@ const online = computed(() => runners.value.filter((runner) => runner.RunnerOnli
   <div class="row">
     <h2>{{ t('Runner status') }}</h2>
     <div class="items">
-      <span class="tag" data-online="true">{{ t('Online') }} ({{ online }})</span>
-      <span class="tag" data-online="false">{{ t('Offline') }} ({{ runners.length - online }})</span>
+      <Tag data-online="true">{{ t('Online') }} ({{ online }})</Tag>
+      <Tag data-online="false">{{ t('Offline') }} ({{ runners.length - online }})</Tag>
       <RouterLink to="/assignments">{{ t('Assignments') }}</RouterLink>
     </div>
   </div>

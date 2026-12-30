@@ -83,13 +83,13 @@ func TestWebhookPersistsAcrossRestartAndIsIdempotent(t *testing.T) {
 	assertStates(t, o, completed)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/jobs", nil)
-	page, err := o.Queue(req, webui.New(req, "Job queue", "", false))
+	page, err := o.Queue(req, webui.New(req, "Jobs", "", false))
 	raw, encodeErr := json.Marshal(page)
 	if err != nil || encodeErr != nil || !strings.Contains(string(raw), `Build \u003cdemo\u003e`) || !strings.Contains(string(raw), "/actions/runs/50/job/30") || !strings.Contains(string(raw), `"State":"Completed"`) {
 		t.Fatalf("unexpected dashboard response: %s, %v", raw, err)
 	}
 	req = httptest.NewRequest("GET", "/api/jobs?status=Queued", nil)
-	page, err = o.Queue(req, webui.New(req, "Job queue", "", false))
+	page, err = o.Queue(req, webui.New(req, "Jobs", "", false))
 	if err != nil || len(page.Jobs) != 0 {
 		t.Error("job status filter missing")
 	}

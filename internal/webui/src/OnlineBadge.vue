@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Tag from 'primevue/tag'
 import { t, useUI } from './store'
 import ReportAge from './ReportAge.vue'
 
@@ -7,7 +8,7 @@ const ui = useUI()
 </script>
 <template>
   <span>
-    <span class="tag" :data-online="online">{{ t(online ? 'Online' : 'Offline') }}</span>
+    <Tag :data-online="online">{{ t(online ? 'Online' : 'Offline') }}</Tag>
     <small v-if="!online && offlineSince">
       {{ t('Since') }}
       <time :datetime="offlineSince" :title="offlineSince">

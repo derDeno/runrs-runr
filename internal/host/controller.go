@@ -208,6 +208,7 @@ type Controller struct {
 	authority    *Authority
 	mu           sync.Mutex
 	commands     map[string][]pendingAssignment
+	updates      map[string]*pendingUpdate
 	now          func() time.Time
 	startAllowed func(context.Context, int64) bool
 	cacheRules   func(context.Context, string) (CacheRules, error)
@@ -227,7 +228,8 @@ type pendingAssignment struct {
 }
 
 func NewController(registry *Registry, authority *Authority) *Controller {
-	return &Controller{registry: registry, authority: authority, commands: make(map[string][]pendingAssignment), now: time.Now}
+	return &Controller{registry: registry, authority: authority, commands: make(map[string][]pendingAssignment),
+		updates: make(map[string]*pendingUpdate), now: time.Now}
 }
 
 func (c *Controller) Handler() http.Handler {
@@ -494,6 +496,7 @@ func (c *Controller) poll(w http.ResponseWriter, r *http.Request) {
 	})
 	if len(queue) == 0 {
 		delete(c.commands, name)
+		reply.Update = c.pollUpdate(name, generation, report)
 	} else {
 		// v2 delivers one command per poll. Alternate retries so a delayed
 		// acknowledgement cannot hold up the other runner.

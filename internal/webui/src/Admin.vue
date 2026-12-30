@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import Checkbox from 'primevue/checkbox'
+import InputText from 'primevue/inputtext'
+import Tag from 'primevue/tag'
 import ActionButton from './ActionButton.vue'
 import EditButton from './EditButton.vue'
 import { t } from './store'
 import { shallowRef } from 'vue'
 import SettingsDialog from './SettingsDialog.vue'
-import { build, type Admin, type Limit } from './api'
+import type { Admin, Limit } from './api'
 import Preferences from './Preferences.vue'
 import Icon from './Icon.vue'
 import Connections from './Connections.vue'
@@ -35,58 +38,84 @@ const fields = [
         </div>
       </RouterLink>
     </div>
-    <section>
+    <section class="controller-settings">
       <h2>Controller</h2>
-      <p>
-        {{ t('Controller build') }}
-        <code>{{ build(page.ControllerBuild) }}</code>
-      </p>
-      <p>
-        {{
-          t(
-            page.Managed
-              ? 'Managed through this interface'
-              : 'Network, apps and runner profiles are configured in files.',
-          )
-        }}
-      </p>
-      <RouterLink v-if="page.Connections?.length" to="/admin/github" class="items">
-        <span class="tag" v-for="item in page.Connections" :key="item.id">{{ item.organization }}</span>
-      </RouterLink>
-      <h3>{{ t('Offline timeouts') }}</h3>
-      <p>
-        {{
-          t(
-            'Both timeouts start with the last agent report. When a host goes offline, all its runners appear offline and the host receives no new jobs.',
-          )
-        }}
-      </p>
-      <form class="fields" method="post" action="/admin">
-        <label>
-          {{ t('Host timeout (seconds)') }}
-          <input
-            type="number"
-            name="host_timeout_seconds"
-            min="5"
-            max="3600"
-            :value="page.HostTimeoutSeconds"
-            required
-          />
-        </label>
-        <label>
-          {{ t('Runner timeout (seconds)') }}
-          <input
-            type="number"
-            name="runner_timeout_seconds"
-            min="5"
-            max="3600"
-            :value="page.RunnerTimeoutSeconds"
-            required
-          />
-        </label>
-        <ActionButton name="action" value="timeouts">{{ t('Save timeouts') }}</ActionButton>
+      <dl class="items">
+        <div>
+          <dt>Version</dt>
+          <dd>
+            <details v-if="page.ControllerBuild?.revision">
+              <summary :title="t('Show commit')">
+                <code>{{ page.ControllerBuild.version || t('unknown') }}</code>
+              </summary>
+              <small>
+                Commit
+                <code>{{ page.ControllerBuild.revision }}</code>
+              </small>
+            </details>
+            <code v-else>{{ page.ControllerBuild?.version || t('unknown') }}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>{{ t('Management') }}</dt>
+          <dd>
+            {{ t(page.Managed ? 'Web interface' : 'Configuration files') }}
+            <small v-if="!page.Managed">{{ t('For network, apps and runner profiles') }}</small>
+          </dd>
+        </div>
+        <div v-if="page.Connections?.length">
+          <dt>{{ t('GitHub organizations') }}</dt>
+          <dd>
+            <RouterLink to="/admin/github" class="items">
+              <Tag v-for="item in page.Connections" :key="item.id">
+                {{ item.organization }}
+              </Tag>
+            </RouterLink>
+          </dd>
+        </div>
+      </dl>
+      <form method="post" action="/admin" aria-labelledby="offline-timeouts">
+        <div>
+          <h3 id="offline-timeouts">{{ t('Offline timeouts') }}</h3>
+          <p>
+            {{
+              t(
+                'Both timeouts start at the last agent report. An offline host receives no new jobs and all its runners appear offline.',
+              )
+            }}
+          </p>
+        </div>
+        <div class="timeout-fields">
+          <div class="fields">
+            <label>
+              {{ t('Host (seconds)') }}
+              <InputText
+                type="number"
+                name="host_timeout_seconds"
+                min="5"
+                max="3600"
+                :model-value="String(page.HostTimeoutSeconds)"
+                aria-describedby="timeout-range"
+                required
+              />
+            </label>
+            <label>
+              {{ t('Runner (seconds)') }}
+              <InputText
+                type="number"
+                name="runner_timeout_seconds"
+                min="5"
+                max="3600"
+                :model-value="String(page.RunnerTimeoutSeconds)"
+                aria-describedby="timeout-range"
+                required
+              />
+            </label>
+          </div>
+          <small id="timeout-range">{{ t('5–3600 seconds per field (default 15 seconds)') }}</small>
+          <ActionButton name="action" value="timeouts">{{ t('Save timeouts') }}</ActionButton>
+        </div>
       </form>
-      <small>{{ t('5 to 3600 seconds each, default 15 seconds.') }}</small>
     </section>
   </template>
   <section v-else-if="page.Title === 'Appearance'">
@@ -95,8 +124,8 @@ const fields = [
     <Preferences expanded />
   </section>
   <Connections v-else-if="page.Title === 'GitHub access'" :page="page" />
-  <div v-else-if="page.Title === 'Audit log'" class="table">
-    <table>
+  <div v-else-if="page.Title === 'Audit log'" class="table settings-table">
+    <table :aria-label="t(page.Title)">
       <thead>
         <tr>
           <th>{{ t('Time') }}</th>
@@ -109,15 +138,15 @@ const fields = [
       <tbody>
         <tr v-for="(row, i) in page.History" :key="i">
           <td>{{ new Date(row.At).toISOString().slice(0, 19).replace('T', ' ') }} UTC</td>
-          <td>{{ row.Actor }}</td>
-          <td>{{ t(row.Action) }}</td>
-          <td>
+          <td data-label="Administrator">{{ row.Actor }}</td>
+          <td :data-label="t('Action')">{{ t(row.Action) }}</td>
+          <td :data-label="t('Target')">
             <template v-if="['connection', 'test connection', 'repository', 'pilot'].includes(row.Action)">
               {{ t('GitHub App installation ID') }} {{ row.Target }}
             </template>
             <template v-else>{{ row.Target }}</template>
           </td>
-          <td>{{ t(row.Detail) }}</td>
+          <td :data-label="t('Detail')">{{ t(row.Detail) }}</td>
         </tr>
         <tr v-if="!page.History?.length">
           <td colspan="5">{{ t('No audit entries.') }}</td>
@@ -210,18 +239,18 @@ const fields = [
       <div class="grid">
         <label v-for="[name, key, title] in fields" :key="key">
           {{ t(title) }}
-          <input
+          <InputText
             type="number"
             min="0"
             :autofocus="name === 'parallel'"
             :name="name"
-            :value="editing.Limits[key] ?? (key === 'parallel' ? '' : 0)"
+            :model-value="String(editing.Limits[key] ?? (key === 'parallel' ? '' : 0))"
           />
         </label>
       </div>
       <label v-if="editing.Scope === 'host-profile'">
         {{ t('Clear host override') }}
-        <input type="checkbox" name="remove" value="true" />
+        <Checkbox binary name="remove" value="true" />
       </label>
     </SettingsDialog>
   </template>

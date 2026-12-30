@@ -30,7 +30,7 @@ type macConfig struct {
 	Profile      Profile          `json:"profile"`
 }
 
-func RunAgent(ctx context.Context, configPath, data string) error {
+func RunAgent(ctx context.Context, configPath, data string, selfUpdate bool) error {
 	if os.Geteuid() != 0 {
 		return errors.New("macOS agent needs root to start jobs as dedicated CI accounts")
 	}
@@ -46,6 +46,10 @@ func RunAgent(ctx context.Context, configPath, data string) error {
 	if err != nil || data == "/" || state.Mode().Perm() != 0700 {
 		return errors.New("macOS agent needs a root-owned state directory with mode 0700")
 	}
+	updater, err := openUpdater(data, selfUpdate)
+	if err != nil {
+		return err
+	}
 	config, accounts, err := loadMacConfig(configPath, data)
 	if err != nil {
 		return err
@@ -59,7 +63,7 @@ func RunAgent(ctx context.Context, configPath, data string) error {
 		return err
 	}
 	profiles := map[string]Profile{"macos": config.Profile}
-	return runAgent(ctx, config.agentConnection, data, profiles, 1, func(_ string, data string) agentEngine {
+	return runAgent(ctx, config.agentConnection, data, profiles, 1, updater, func(_ string, data string) agentEngine {
 		return &nativeEngine{
 			data: data, work: config.WorkRoot, program: []string{program}, accounts: accounts,
 			template: nativeJob{Runner: config.Runner, Flutter: config.Flutter, DeveloperDir: config.DeveloperDir, ExtraPath: config.ExtraPath},

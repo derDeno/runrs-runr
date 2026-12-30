@@ -12,38 +12,88 @@ import (
 	"time"
 )
 
-func TestManagedGeneralDockerLifecycle(t *testing.T) {
+func TestRunnerSecurityArgs(t *testing.T) {
+	for _, kind := range []string{"", "android", "general"} {
+		for _, sudo := range []bool{false, true} {
+			args := runnerSecurityArgs(Profile{CacheKind: kind}, RunnerBuild{sudo: sudo})
+			if kind == "general" && sudo {
+				if !slices.Contains(args, "SETUID") || !slices.Contains(args, "SETGID") ||
+					slices.Contains(args, "no-new-privileges") || slices.Contains(args, "--privileged") {
+					t.Fatalf("unexpected General sudo settings: %v", args)
+				}
+			} else if !slices.Equal(args, []string{"--cap-drop", "ALL", "--security-opt", "no-new-privileges"}) {
+				t.Fatalf("unexpected permissions for cache kind %q, sudo=%v: %v", kind, sudo, args)
+			}
+		}
+	}
+}
+
+func generalFixture(t *testing.T) (context.Context, docker, Profile) {
+	t.Helper()
 	image, data := os.Getenv("RUNRS_RUNR_TEST_GENERAL"), os.Getenv("RUNRS_RUNR_TEST_DATA")
 	if image == "" || data == "" {
 		t.Skip("set RUNRS_RUNR_TEST_GENERAL and RUNRS_RUNR_TEST_DATA on a Linux Docker host")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 	d := docker{socket: "/var/run/docker.sock", host: fmt.Sprintf("test-%x", randBytes()[:6]), data: data}
-	profile := Profile{Image: image, CPUs: 2, MemoryBytes: 3 << 30, MinFreeBytes: 512 << 20,
-		CacheKind: "general", CacheVersion: "offline-smoke", DockerImage: "docker:29.10.2-dind", DockerRAM: 2 << 30, DockerMilliCPU: 1200}
-	makeRunner := func(id string, install int64) (container, Profile) {
-		t.Helper()
-		p := profile
-		p.sandbox = cacheKey(Assignment{ID: id, InstallationID: install, Profile: "general"}, p)
-		t.Cleanup(func() {
-			recovery, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if item, err := d.Inspect(recovery, id); err == nil && item.State == "running" {
-				_ = d.Stop(recovery, item)
-			}
-			_ = d.Clean(recovery, id)
-			_ = d.evictCache(recovery, p.sandbox)
-		})
-		item, err := d.Create(ctx, id, p)
-		if err != nil {
-			t.Fatal(err)
+	return ctx, d, Profile{Image: image, CPUs: 1, MemoryBytes: 1 << 30, MinFreeBytes: 512 << 20,
+		CacheKind: "general", CacheVersion: "offline-smoke", DockerImage: DefaultDockerImage}
+}
+
+func startGeneralRunner(t *testing.T, ctx context.Context, d docker, p Profile, id string, install int64) (container, Profile) {
+	t.Helper()
+	p.sandbox = cacheKey(Assignment{ID: id, InstallationID: install, Profile: "general"}, p)
+	t.Cleanup(func() {
+		recovery, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if item, err := d.Inspect(recovery, id); err == nil && item.State == "running" {
+			_ = d.Stop(recovery, item)
 		}
-		if data, err := d.command(ctx, "container", "start", item.ID).CombinedOutput(); err != nil {
-			t.Fatalf("start managed fixture: %v: %s", err, data)
-		}
-		return item, p
+		_ = d.Clean(recovery, id)
+		_ = d.evictCache(recovery, p.sandbox)
+	})
+	item, err := d.Create(ctx, id, p)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if out, err := d.command(ctx, "container", "start", item.ID).CombinedOutput(); err != nil {
+		t.Fatalf("start managed fixture: %v: %s", err, out)
+	}
+	return item, p
+}
+
+func TestManagedGeneralAPT(t *testing.T) {
+	ctx, d, profile := generalFixture(t)
+	const id = "apt-test"
+	item, _ := startGeneralRunner(t, ctx, d, profile, id, 10)
+	if out, err := d.command(ctx, "container", "exec", item.ID, "sh", "-ec", `
+		umask 077
+		test "$(id -u)" = 10001
+		test "$(sudo -n id -u)" = 0
+		test -S /var/run/docker.sock
+		sudo -n apt-get update
+		sudo -n apt-get install -y --no-install-recommends hello
+		hello
+		sudo -n mkdir -m 700 /runner/_work/root-owned
+		sudo -n touch /runner/_work/root-owned/file
+	`).CombinedOutput(); err != nil {
+		t.Fatalf("run package commands: %v: %s", err, out)
+	}
+	if err := d.Stop(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Clean(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(d.data, "workspaces", id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workspace remains after cleanup: %v", err)
+	}
+}
+
+func TestManagedGeneralDockerLifecycle(t *testing.T) {
+	ctx, d, profile := generalFixture(t)
+	profile.CPUs, profile.MemoryBytes = 2, 3<<30
 	run := func(r container, body string) string {
 		t.Helper()
 		data, err := d.command(ctx, "container", "exec", r.ID, "sh", "-ec", body).CombinedOutput()
@@ -52,12 +102,25 @@ func TestManagedGeneralDockerLifecycle(t *testing.T) {
 		}
 		return strings.TrimSpace(string(data))
 	}
-	first, firstProfile := makeRunner("first", 10)
+	first, firstProfile := startGeneralRunner(t, ctx, d, profile, "first", 10)
 	inner, err := d.inspect(ctx, "first", d.name("first")+"-engine")
 	if err != nil {
 		t.Fatal(err)
 	}
 	loadFixtureImages(t, ctx, d, inner)
+	if first.cgroupParent == "" || first.cgroupParent != inner.cgroupParent {
+		t.Fatal("runner and private daemon must share a parent cgroup")
+	}
+	// Match setup-buildx-action's default driver without passing an explicit endpoint.
+	run(first, `
+		test "$DOCKER_HOST" = unix:///rr-engine/docker.sock
+		test -S /rr-engine/docker.sock
+		test /var/run/docker.sock -ef /rr-engine/docker.sock
+		test "$RUNRS_RUNR_CPUS" = 2
+		unset DOCKER_HOST
+		docker buildx create --name fixture --driver docker-container --use
+		docker buildx rm fixture
+	`)
 	t.Log(run(first, `
 		cd /runner/_work
 		printf 'checkout\n' > checkout-marker
@@ -108,7 +171,7 @@ YAML
 	if err := d.command(ctx, "image", "inspect", "postgres:16-alpine", "registry:3").Run(); err != nil {
 		t.Fatal("private cleanup affected an image on the host daemon")
 	}
-	second, secondProfile := makeRunner("second", 10)
+	second, secondProfile := startGeneralRunner(t, ctx, d, profile, "second", 10)
 	if firstProfile.sandbox != secondProfile.sandbox {
 		t.Fatal("sequential jobs did not reuse the cache namespace")
 	}
@@ -132,7 +195,7 @@ YAML
 	if err := d.Clean(ctx, "second"); err != nil {
 		t.Fatal(err)
 	}
-	third, _ := makeRunner("third", 20)
+	third, _ := startGeneralRunner(t, ctx, d, profile, "third", 20)
 	run(third, "test ! -e /rr-cache/cache-marker")
 }
 

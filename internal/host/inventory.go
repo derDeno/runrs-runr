@@ -16,11 +16,19 @@ const inventoryInterval = 30 * time.Second
 
 type Inventory struct {
 	Agent   buildinfo.Info         `json:"agent"`
+	Update  *UpdateReport          `json:"update,omitempty"`
 	Runners map[string]RunnerBuild `json:"runners,omitempty"`
+}
+
+// Only agents explicitly started with self-updates enabled advertise this.
+type UpdateReport struct {
+	ID     string `json:"id,omitempty"`
+	Failed bool   `json:"failed,omitempty"`
 }
 
 type RunnerBuild struct {
 	contract     string
+	sudo         bool
 	Image        string         `json:"image,omitempty"`
 	ImageID      string         `json:"image_id,omitempty"`
 	ImageBuild   buildinfo.Info `json:"image_build,omitzero"`

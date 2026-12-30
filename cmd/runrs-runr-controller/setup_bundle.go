@@ -15,7 +15,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
-const dind = "docker:29.10.2-dind"
+const dind = host.DefaultDockerImage
 
 func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automatic bool) error {
 	m.mu.RLock()
@@ -84,9 +84,9 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 					"general": "node24-py312-docker29", "android": "flutter3501-java21-api36-ndk28",
 				}[name]
 			}
-			if name == "general" && entry.TrustedDocker {
-				local.DockerImage, local.DockerRAM, local.DockerMilliCPU = dind, p.MemoryBytes/2, p.CPUs*500
-				if local.DockerRAM < 128<<20 {
+			if name == "general" {
+				local.DockerImage = dind
+				if p.MemoryBytes < host.MinGeneralMemory {
 					return errors.New("General with Docker needs at least 256 MiB for runner and daemon combined")
 				}
 			}
@@ -94,7 +94,7 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 			profiles[name] = local
 		}
 		if slices.Contains(entry.Profiles, "general") || slices.Contains(entry.Profiles, "android") {
-			config["cache_helper_image"], config["trusted_docker"] = dind, entry.TrustedDocker
+			config["cache_helper_image"] = dind
 			pulls = append(pulls, "docker pull "+dind)
 		}
 		config["profiles"] = profiles
@@ -237,7 +237,7 @@ SupplementaryGroups=docker
 StateDirectory=runrs-runr
 StateDirectoryMode=0700
 UMask=0077
-ExecStart=/usr/local/bin/runrs-runr-agent -host-config=/etc/runrs-runr/host-agent.json -data=/var/lib/runrs-runr
+ExecStart=/usr/local/bin/runrs-runr-agent -self-update -host-config=/etc/runrs-runr/host-agent.json -data=/var/lib/runrs-runr
 Restart=on-failure
 RestartSec=5s
 KillMode=mixed
@@ -340,7 +340,7 @@ const macService = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.runrs-runr.agent</string>
-<key>ProgramArguments</key><array><string>/opt/runrs-runr/agent</string><string>-host-config</string><string>/private/etc/runrs-runr/agent.json</string><string>-data</string><string>/private/var/lib/runrs-runr-macos/state</string></array>
+<key>ProgramArguments</key><array><string>/opt/runrs-runr/agent</string><string>-self-update</string><string>-host-config</string><string>/private/etc/runrs-runr/agent.json</string><string>-data</string><string>/private/var/lib/runrs-runr-macos/state</string></array>
 <key>Umask</key><integer>63</integer>
 <key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>10</integer>

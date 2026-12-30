@@ -28,8 +28,7 @@ func (d docker) prepareSandbox(ctx context.Context, id string, profile Profile) 
 		return nil, err
 	}
 	args := appendMount(nil, workspace, imageWork)
-	runnerCPUs := max(1, (profile.CPUs*1000-profile.DockerMilliCPU)/1000)
-	args = append(args, "--env", "RUNRS_RUNR_CPUS="+strconv.Itoa(runnerCPUs))
+	args = append(args, "--env", "RUNRS_RUNR_CPUS="+strconv.Itoa(profile.CPUs))
 	switch profile.CacheKind {
 	case "android":
 		packages := filepath.Join(cache, "packages")
@@ -65,16 +64,19 @@ func (d docker) prepareSandbox(ctx context.Context, id string, profile Profile) 
 		args = append(args, "--env", "npm_config_cache=/rr-cache/npm", "--env", "PIP_CACHE_DIR=/rr-cache/pip",
 			"--env", "npm_config_logs_dir="+imageWork+"/.rr-npm-logs",
 			"--env", "COMPOSE_PROJECT_NAME="+d.name(id))
-	default:
-		return nil, errors.New("unknown managed cache kind")
-	}
-	if profile.DockerImage != "" {
-		engine, err := d.ensureEngine(ctx, id, profile, cache, workspace)
+		budget, err := d.jobBudget(ctx, id, profile)
 		if err != nil {
 			return nil, err
 		}
+		engine, err := d.ensureEngine(ctx, id, profile, budget, cache, workspace)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, budget.args()...)
 		args = appendMount(args, filepath.Join(d.data, "workspaces", id, "socket"), "/rr-engine")
 		args = append(args, "--env", "DOCKER_HOST=unix://"+engineSocket, "--network", "container:"+engine.ID)
+	default:
+		return nil, errors.New("unknown managed cache kind")
 	}
 	return args, nil
 }
@@ -114,7 +116,7 @@ func prepareCacheLink(workspace, packages, workName, cachePath string) error {
 	return err
 }
 
-func (d docker) ensureEngine(ctx context.Context, id string, profile Profile, cache, workspace string) (container, error) {
+func (d docker) ensureEngine(ctx context.Context, id string, profile Profile, budget jobBudget, cache, workspace string) (container, error) {
 	name := d.name(id) + "-engine"
 	inner, err := d.inspect(ctx, id, name)
 	if errors.Is(err, errMissing) {
@@ -128,7 +130,8 @@ func (d docker) ensureEngine(ctx context.Context, id string, profile Profile, ca
 		args := []string{"container", "create", "--pull", "never", "--platform", nativeLinuxPlatform, "--privileged", "--cgroupns", "private",
 			"--log-driver", "none", "--name", name, "--entrypoint", "dockerd"}
 		args = append(args, d.labels(id, profile)...)
-		args = append(args, resourceArgs(profile.DockerMilliCPU, profile.DockerRAM)...)
+		args = append(args, budget.args()...)
+		args = append(args, resourceArgs(profile)...)
 		args = appendMount(args, workspace, imageWork)
 		args = appendMount(args, socketDir, "/rr-engine")
 		args = appendMount(args, engineData, "/var/lib/docker")
@@ -142,10 +145,13 @@ func (d docker) ensureEngine(ctx context.Context, id string, profile Profile, ca
 	if err != nil {
 		return container{}, err
 	}
-	if inner.ProfileHash != profileHash(profile) {
+	if inner.ProfileHash != profileHash(profile) || inner.cgroupParent != budget.parent {
 		return container{}, errors.New("assignment Docker daemon does not match the prepared profile")
 	}
 	if err := d.waitForEngine(ctx, inner); err != nil {
+		return container{}, err
+	}
+	if err := d.limitBudget(ctx, budget, profile); err != nil {
 		return container{}, err
 	}
 	if err := d.inner(ctx, inner, "builder", "prune", "--all", "--force", "--filter", "until=24h").Run(); err != nil {
@@ -201,7 +207,7 @@ func (d docker) Clean(ctx context.Context, id string) error {
 	if err := d.cleanToolHome(id); err != nil {
 		return err
 	}
-	return removeChild(filepath.Join(d.data, "workspaces"), id)
+	return d.removeScope(ctx, filepath.Join(d.data, "workspaces"), id)
 }
 
 func (d docker) cleanToolHome(id string) error {
@@ -287,7 +293,10 @@ func createLocal(path string) error {
 }
 
 func (d docker) cacheSize(ctx context.Context, key string) (uint64, error) {
-	raw, err := d.cacheCommand(ctx, key, "du", "-sk", "/rr-scope")
+	if !cacheName.MatchString(key) {
+		return 0, errors.New("invalid cache namespace")
+	}
+	raw, err := d.scopeCommand(ctx, filepath.Join(d.data, "caches", key), "du", "-sk", "/rr-scope")
 	if err != nil {
 		return 0, err
 	}
@@ -303,27 +312,30 @@ func (d docker) evictCache(ctx context.Context, key string) error {
 	if !cacheName.MatchString(key) {
 		return errors.New("invalid cache namespace")
 	}
-	if err := removeChild(filepath.Join(d.data, "caches"), key); err == nil {
-		return nil
-	}
-	// A stopped private Docker daemon can leave root-owned layers inside this scope.
-	if _, err := d.cacheCommand(ctx, key, "find", "/rr-scope", "-mindepth", "1", "-maxdepth", "1", "-exec", "rm", "-rf", "--", "{}", "+"); err != nil {
-		return err
-	}
-	return removeChild(filepath.Join(d.data, "caches"), key)
+	return d.removeScope(ctx, filepath.Join(d.data, "caches"), key)
 }
 
-func (d docker) cacheCommand(ctx context.Context, key, command string, values ...string) ([]byte, error) {
-	if !cacheName.MatchString(key) || !filepath.IsAbs(d.data) {
-		return nil, errors.New("invalid cache namespace")
+func (d docker) removeScope(ctx context.Context, base, name string) error {
+	if err := removeChild(base, name); !errors.Is(err, os.ErrPermission) {
+		return err
 	}
-	scope := filepath.Join(d.data, "caches", key)
+	// Both package installation and private Docker can leave root-owned files.
+	if _, err := d.scopeCommand(ctx, filepath.Join(base, name), "find", "/rr-scope", "-mindepth", "1", "-maxdepth", "1", "-exec", "rm", "-rf", "--", "{}", "+"); err != nil {
+		return err
+	}
+	return removeChild(base, name)
+}
+
+func (d docker) scopeCommand(ctx context.Context, scope, command string, values ...string) ([]byte, error) {
+	if !filepath.IsAbs(scope) || strings.ContainsAny(scope, ",\r\n") {
+		return nil, errors.New("invalid maintenance location")
+	}
 	if _, err := os.Lstat(scope); errors.Is(err, os.ErrNotExist) && command == "du" {
 		return []byte("0"), nil
 	}
 	resolved, err := filepath.EvalSymlinks(scope)
 	if err != nil || resolved != scope {
-		return nil, errors.New("cache namespace has an unexpected location")
+		return nil, errors.New("maintenance directory has an unexpected location")
 	}
 	args := []string{"run", "--rm", "--pull", "never", "--platform", nativeLinuxPlatform, "--network", "none", "--log-driver", "none",
 		"--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--entrypoint", command}
@@ -333,13 +345,13 @@ func (d docker) cacheCommand(ctx context.Context, key, command string, values ..
 	}
 	image := d.gcImage
 	if image == "" {
-		image = "docker:29.10.2-dind"
+		image = DefaultDockerImage
 	}
 	args = append(args, "--", image)
 	args = append(args, values...)
 	out, err := d.command(ctx, args...).Output()
 	if err != nil {
-		return nil, errors.New("idle cache maintenance helper failed")
+		return nil, errors.New("workspace or cache maintenance helper failed")
 	}
 	return out, nil
 }

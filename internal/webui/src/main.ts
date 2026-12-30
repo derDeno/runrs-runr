@@ -1,14 +1,6 @@
-import { createApp } from 'vue'
-import { createPinia } from 'pinia'
-import { createRouter, createWebHistory } from 'vue-router'
-import { routes } from './routes'
-import PrimeVue from 'primevue/config'
-import App from './App.vue'
+import { createWebHistory } from 'vue-router'
+import { createControllerApp } from './createApp'
 import './ui.css'
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes,
-})
-const app = createApp(App).use(createPinia()).use(router).use(PrimeVue, { unstyled: true })
+const { app, router } = createControllerApp(createWebHistory())
 router.isReady().then(() => app.mount('#app'))

@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import Button from 'primevue/button'
+import InputText from 'primevue/inputtext'
+import Tag from 'primevue/tag'
 import { t } from './store'
 import type { Dashboard } from './api'
 import Jobs from './Jobs.vue'
 import Runners from './Runners.vue'
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import Icon from './Icon.vue'
 import OnlineBadge from './OnlineBadge.vue'
 
@@ -17,31 +20,35 @@ const filters = reactive({
 })
 defineEmits<{ refresh: [] }>()
 const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
+const filtersOpen = ref(false)
+// Count filters applied to the loaded results before the user edits them.
+const activeFilters = Object.values(filters).filter(Boolean).length
 </script>
 <template>
   <template v-if="page.Title === 'Overview'">
-    <div class="row">
-      <span class="tag">{{ t(page.Pilot ? 'Pilot scheduling' : 'Observe only') }}</span>
-      <RouterLink to="/" @click.prevent="$emit('refresh')">
+    <div class="overview-heading">
+      <h1>{{ t(page.Title) }}</h1>
+      <Tag>{{ t(page.Pilot ? 'Pilot scheduling' : 'Observe only') }}</Tag>
+      <Button class="secondary" :aria-label="t('Refresh')" @click="$emit('refresh')">
         <Icon name="history" />
-        {{ t('Refresh') }}
-      </RouterLink>
+        <span>{{ t('Refresh') }}</span>
+      </Button>
     </div>
     <div class="metrics">
       <RouterLink to="/jobs?status=Queued">
-        <Icon name="clock" />
-        {{ t('Queued') }}
+        <span>{{ t('Queued') }}</span>
         <strong>{{ page.Queued }}</strong>
+        <Icon name="clock" />
       </RouterLink>
       <RouterLink to="/jobs?status=In+progress">
-        <Icon name="play" />
-        {{ t('In progress') }}
+        <span>{{ t('In progress') }}</span>
         <strong>{{ page.Running }}</strong>
+        <Icon name="play" />
       </RouterLink>
       <RouterLink to="/jobs?status=Completed">
-        <Icon name="check" />
-        {{ t('Completed') }}
+        <span>{{ t('Completed') }}</span>
         <strong>{{ page.Completed }}</strong>
+        <Icon name="history" />
       </RouterLink>
     </div>
     <section v-if="page.Managed && !page.Sync?.length" class="welcome">
@@ -56,7 +63,7 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
       <img src="/assets/cluster.svg" alt="" />
     </section>
     <div class="row">
-      <h2>{{ t('Job queue') }}</h2>
+      <h2>{{ t('Jobs') }}</h2>
       <RouterLink to="/jobs">
         {{ t('All jobs') }}
         <Icon name="arrow" />
@@ -70,7 +77,7 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
         <Icon name="arrow" />
       </RouterLink>
     </div>
-    <div class="table">
+    <div class="table settings-table">
       <table :aria-label="t('GitHub sync')">
         <thead>
           <tr>
@@ -82,8 +89,8 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
         <tbody>
           <tr v-for="sync in page.Sync" :key="sync.Installation">
             <td>{{ sync.Organization }}</td>
-            <td>{{ sync.App }}</td>
-            <td>{{ t(sync.LastSuccess) }}</td>
+            <td data-label="GitHub App">{{ sync.App }}</td>
+            <td :data-label="t('Last successful sync')">{{ t(sync.LastSuccess) }}</td>
           </tr>
           <tr v-if="!page.Sync?.length">
             <td colspan="3">{{ t('No GitHub organizations connected.') }}</td>
@@ -93,36 +100,51 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
     </div>
   </template>
   <template v-else>
-    <form class="fields card" method="get" :action="$route.path">
-      <label v-for="key in keys" :key="key">
-        {{ t(key) }}
-        <input :name="key.toLowerCase()" v-model="filters[key]" />
-      </label>
-      <label v-if="page.Title === 'Job queue'">
-        Status
-        <select name="status" v-model="filters.Status">
-          <option value="">{{ t('All') }}</option>
-          <option v-for="status in ['Queued', 'In progress', 'Completed']" :key="status" :value="status">
-            {{ t(status) }}
-          </option>
-        </select>
-      </label>
-      <button>{{ t('Filter') }}</button>
-      <RouterLink
-        class="button secondary"
-        :to="$route.path"
-        @click="!Object.keys($route.query).length && $emit('refresh')"
+    <form class="filters card" method="get" :action="$route.path">
+      <Button
+        class="filter-toggle plain"
+        aria-controls="filter-fields"
+        :aria-expanded="filtersOpen"
+        @click="filtersOpen = !filtersOpen"
       >
-        {{ t('Reset') }}
-      </RouterLink>
+        <Icon name="sliders" />
+        {{ t('Filters') }}
+        <Tag v-if="activeFilters">{{ activeFilters }}</Tag>
+        <Icon name="arrow" />
+      </Button>
+      <div id="filter-fields" class="fields" :class="{ expanded: filtersOpen }">
+        <label v-for="key in keys" :key="key">
+          {{ t(key) }}
+          <InputText :name="key.toLowerCase()" v-model="filters[key]" />
+        </label>
+        <label v-if="page.Title === 'Jobs'">
+          {{ t('Phase') }}
+          <select name="status" v-model="filters.Status">
+            <option value="">{{ t('All') }}</option>
+            <option v-for="status in ['Queued', 'In progress', 'Completed']" :key="status" :value="status">
+              {{ t(status) }}
+            </option>
+          </select>
+        </label>
+        <div class="filter-actions">
+          <Button type="submit">{{ t('Filter') }}</Button>
+          <RouterLink
+            class="button secondary"
+            :to="$route.path"
+            @click="!Object.keys($route.query).length && $emit('refresh')"
+          >
+            {{ t('Reset') }}
+          </RouterLink>
+        </div>
+      </div>
     </form>
     <Runners v-if="page.Title === 'Runners'" :page="page" />
-    <template v-else-if="page.Title === 'Job queue'">
-      <p>{{ t('Includes up to 50 completed jobs per repository.') }}</p>
+    <template v-else-if="page.Title === 'Jobs'">
+      <p class="filter-note">{{ t('Includes up to 50 completed jobs per repository.') }}</p>
       <Jobs :page="page" />
     </template>
-    <div v-else-if="page.Pilot" class="table">
-      <table>
+    <div v-else-if="page.Pilot" class="table settings-table">
+      <table :aria-label="t('Assignments')">
         <thead>
           <tr>
             <th>{{ t('Organization') }}</th>
@@ -136,8 +158,8 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
         <tbody>
           <tr v-for="item in page.Assignments" :key="item.ID">
             <td>{{ item.Organization }}</td>
-            <td>{{ item.Host }} / {{ item.Profile }}</td>
-            <td>
+            <td :data-label="'Host / ' + t('Profile')">{{ item.Host }} / {{ item.Profile }}</td>
+            <td :data-label="t('Runner status')">
               <OnlineBadge
                 v-if="item.Phase !== 'closed'"
                 :online="item.RunnerOnline"
@@ -146,14 +168,16 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
               />
               <span v-else>—</span>
             </td>
-            <td>
-              <RouterLink :to="{ path: '/admin/runner', query: { id: item.ID } }">
-                {{ t(item.Phase) }}
-              </RouterLink>
-              <small v-if="item.Reason">{{ t(item.Reason) }}</small>
+            <td :data-label="t('Phase')">
+              <div>
+                <RouterLink :to="{ path: '/admin/runner', query: { id: item.ID } }">
+                  {{ t(item.Phase) }}
+                </RouterLink>
+                <small v-if="item.Reason">{{ t(item.Reason) }}</small>
+              </div>
             </td>
-            <td>{{ item.RunnerID || '—' }} / {{ item.JobID || '—' }}</td>
-            <td>{{ item.Updated }}</td>
+            <td :data-label="t('Runner / job ID')">{{ item.RunnerID || '—' }} / {{ item.JobID || '—' }}</td>
+            <td :data-label="t('State changed')">{{ item.Updated }}</td>
           </tr>
           <tr v-if="!page.Assignments?.length">
             <td colspan="6">{{ t('No matching assignments.') }}</td>

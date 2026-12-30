@@ -20,6 +20,7 @@ func main() {
 	url := flag.String("controller", "http://127.0.0.1:8080", "simulation controller URL")
 	data := flag.String("data", "agent-data", "persistent agent state directory")
 	hostConfig := flag.String("host-config", "", "native Linux or macOS host agent settings file")
+	selfUpdate := flag.Bool("self-update", false, "allow the controller to install agent releases in the private state directory")
 	nativeJob := flag.String("native-job", "", "internal native worker assignment")
 	version := flag.Bool("version", false, "print build version and exit")
 	flag.Parse()
@@ -38,7 +39,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *hostConfig != "" {
-		if err := host.RunAgent(ctx, *hostConfig, *data); err != nil && ctx.Err() == nil {
+		if err := host.RunAgent(ctx, *hostConfig, *data, *selfUpdate); err != nil && ctx.Err() == nil {
 			logger.Error("host agent failed", "error", err)
 			os.Exit(1)
 		}

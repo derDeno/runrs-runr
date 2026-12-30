@@ -370,6 +370,12 @@ mode=$1
 			if cfg.Parallel != 3 || len(cfg.Profiles) != 2 || cfg.Profiles["general"].Parallel != 2 {
 				t.Fatalf("expected three runner slots and two profiles on one agent: %+v", cfg)
 			}
+			general := cfg.Profiles["general"]
+			if general.DockerImage != dind || general.DockerRAM != 0 || general.DockerMilliCPU != 0 ||
+				strings.Contains(string(data), "trusted_docker") ||
+				cfg.Profiles["android"].DockerImage != "" || !strings.Contains(string(out), "pull "+dind) {
+				t.Fatalf("expected a private Docker daemon only for General: %+v", cfg)
+			}
 			for _, name := range []string{"general", "android"} {
 				image := cfg.Profiles[name].Image
 				if !strings.Contains(image, "-"+name+"@sha256:") || !strings.Contains(string(out), "pull "+image) {

@@ -68,9 +68,6 @@ interface Build {
   version?: string
   revision?: string
 }
-export function build(info?: Build) {
-  return (info?.version || 'unknown') + (info?.revision ? ' (commit ' + info.revision + ')' : '')
-}
 export interface Report {
   resources: {
     os: string
@@ -86,6 +83,7 @@ export interface Report {
   }
   inventory?: {
     agent: Build
+    update?: { id?: string; failed?: boolean }
     runners?: Record<
       string,
       { image?: string; image_id?: string; image_build?: Build; github_runner?: string }
@@ -105,6 +103,7 @@ export interface Host {
   RunnerReportFresh: boolean
   RunnerOfflineSince?: string
   Draining: boolean
+  AgentUpdate?: string
 }
 interface Repo {
   id: number
@@ -146,7 +145,6 @@ interface ManagedHost {
   Profiles: string[] | null
   Parallel: number
   ProfileSlots: Record<string, number> | null
-  TrustedDocker: boolean
   Accounts: Record<number, string> | null
 }
 interface Installation {

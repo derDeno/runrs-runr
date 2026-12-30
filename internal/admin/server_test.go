@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -286,6 +287,46 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	if !stream.Flushed || !strings.Contains(stream.Body.String(), `"Host":"linux-02"`) ||
 		!strings.Contains(stream.Body.String(), `"RunnerOnline":true`) || strings.Contains(stream.Body.String(), "rr-2") {
 		t.Fatalf("unexpected runner stream: %s", stream.Body)
+	}
+	server.Relay = host.NewController(hosts, nil)
+	lookups := 0
+	server.AgentRelease = func(_ context.Context, platform string) (host.AgentUpdate, error) {
+		lookups++
+		if platform != "linux-amd64" {
+			t.Fatalf("unexpected platform: %s", platform)
+		}
+		return host.AgentUpdate{Tag: "v1.2.3", Digest: "sha256:" + strings.Repeat("a", 64)}, nil
+	}
+	change := func(action string, want int) {
+		t.Helper()
+		data := url.Values{"action": {action}, "target": {"linux-02"}, "csrf": {settingsPage.CSRF}}
+		res := request("POST", "/api/admin", origin, data, cookie)
+		if res.Code != want {
+			t.Fatalf("%s: %d %s", action, res.Code, res.Body)
+		}
+	}
+	change("drain", 200)
+	change("update agent", 400) // legacy agent
+	report := func(age int, statuses string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `UPDATE hosts SET last_seen=unixepoch()-?,report=? WHERE name='linux-02'`,
+			age, `{"version":2,"resources":{"os":"linux","arch":"amd64","cpus":4},"inventory":{"update":{}},"statuses":`+statuses+`}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(0, `[{"id":"job","phase":"prepared"}]`)
+	change("update agent", 400)
+	report(7200, "[]")
+	change("update agent", 400)
+	report(0, "[]")
+	change("accept jobs", 200)
+	change("update agent", 400)
+	change("drain", 200)
+	change("update agent", 200)
+	change("update agent", 400)
+	change("accept jobs", 400)
+	if lookups != 1 || !strings.Contains(request("GET", "/api/admin/hosts", "", nil, cookie).Body.String(), host.UpdatePending) {
+		t.Fatalf("expected one queued agent update, got %d release lookups", lookups)
 	}
 	if got := request("POST", "/api/logout", origin, form, cookie).Code; got != 200 {
 		t.Fatalf("logout failed: %d", got)

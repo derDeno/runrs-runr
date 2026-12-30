@@ -12,8 +12,8 @@ const first = page.Items[0]
     <span>{{ first.Host }}</span>
     <span>{{ first.Profile }}</span>
   </p>
-  <div class="table">
-    <table>
+  <div class="table settings-table">
+    <table :aria-label="t(page.Title)">
       <thead>
         <tr>
           <th>{{ t('Time') }}</th>
@@ -26,10 +26,10 @@ const first = page.Items[0]
       <tbody>
         <tr v-for="(item, i) in page.Items" :key="i">
           <td>{{ item.Updated }}</td>
-          <td>{{ t(item.Phase) }}</td>
-          <td>{{ t(item.Reason) }}</td>
-          <td>{{ item.RunnerID || '—' }}</td>
-          <td>{{ item.JobID || '—' }}</td>
+          <td :data-label="t('Phase')">{{ t(item.Phase) }}</td>
+          <td :data-label="t('Reason')">{{ t(item.Reason) }}</td>
+          <td :data-label="t('Runner ID')">{{ item.RunnerID || '—' }}</td>
+          <td :data-label="t('Job ID')">{{ item.JobID || '—' }}</td>
         </tr>
       </tbody>
     </table>

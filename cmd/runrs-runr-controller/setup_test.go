@@ -17,6 +17,19 @@ import (
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
+func TestGeneralMemoryBudget(t *testing.T) {
+	cfg := defaultConfig()
+	r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
+	r.PostForm = url.Values{"name": {"general"}, "cpus": {"1"}, "ram_mib": {"255"}, "disk_mib": {"1"}, "profile_parallel": {"1"}}
+	if updateProfile(r, &cfg) == nil {
+		t.Fatal("accepted less than the minimum shared General budget")
+	}
+	r.PostForm.Set("ram_mib", "256")
+	if err := updateProfile(r, &cfg); err != nil || cfg.Profiles["general"].MemoryBytes != host.MinGeneralMemory {
+		t.Fatalf("minimum General budget: %v", err)
+	}
+}
+
 func TestHostRunnerSlots(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.AgentOrigin = "https://controller.test"
@@ -195,7 +208,7 @@ func TestPublicHTTPSRoutesWebTraffic(t *testing.T) {
 func TestSetupSections(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Apps = []managedApp{{ManagedApp: github.ManagedApp{Credentials: github.Credentials{Name: "ci-app"}}, Slug: "ci-app"}}
-	cfg.Hosts["linux-01"] = managedHost{Platform: "linux-arm64", Profiles: []string{"linux"}, TrustedDocker: false}
+	cfg.Hosts["linux-01"] = managedHost{Platform: "linux-arm64", Profiles: []string{"linux"}}
 	server := &managedServer{config: cfg}
 	for section, title := range map[string]string{
 		"network": "Network", "github": "GitHub Apps", "hosts&host=linux-01": "Host setup", "profiles": "Runner profiles", "verify": "Test workflow",

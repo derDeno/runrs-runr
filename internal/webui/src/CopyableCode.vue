@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Button from 'primevue/button'
 import { useTemplateRef } from 'vue'
 import { t, useUI } from './store'
 import Icon from './Icon.vue'
@@ -27,8 +28,8 @@ async function copy() {
   <div class="copyable-code">
     <pre v-if="preformatted" ref="code">{{ value }}</pre>
     <code v-else ref="code">{{ value }}</code>
-    <button type="button" class="secondary" :aria-label="t(label)" :title="t(label)" @click="copy">
+    <Button class="secondary" :aria-label="t(label)" :title="t(label)" @click="copy">
       <Icon name="copy" />
-    </button>
+    </Button>
   </div>
 </template>

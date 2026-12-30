@@ -52,6 +52,23 @@ If an installed host shows **Expired**, select **Invite again** in its row. Repl
 | Linux | `/etc/runrs-runr/enrollment.code` | `sudo systemctl restart runrs-runr-agent.service` | `sudo journalctl -u runrs-runr-agent -n 50` |
 | macOS | `/private/etc/runrs-runr/enrollment.code` | `sudo launchctl kickstart -k system/com.runrs-runr.agent` | `sudo tail -n 50 /private/var/lib/runrs-runr-macos/state/launchd.out.log` |
 
+### Update an enrolled agent from the controller
+
+New managed Linux and Apple silicon installations enable `-self-update`. This lets a controller administrator install the agent shipped with the running controller's GitHub release. The service keeps its existing privileges, including root on macOS. Leave the flag out of the service arguments to manage binaries locally.
+
+1. In **Operations → Hosts**, select **Drain host** and wait for the host's jobs and reservations to clear.
+2. Select **Update agent** (download icon) and confirm the host and controller version. The agent fetches the matching archive from GitHub over HTTPS, verifies the release SHA-256 checksum and restarts. No incoming connection to the host is needed.
+3. Wait for **Agent updated** and a fresh report before selecting **Accept new jobs**. A dev release can reuse an earlier agent build, so the version may stay the same. Enrollment, keys, profiles, runner images and caches stay in place.
+
+The request expires after one minute without delivery. Once delivered, allow up to five minutes for confirmation. Pending requests and their status are held in controller memory. After a controller restart, check the reported build and agent log before retrying. A download can temporarily make a drained host appear offline.
+
+**Existing installations** need one local upgrade if they lack update support. Drain the host, verify and extract the [agent archive](#native-downloads) from a release with this feature, then run `./runrs-runr-agent -self-update -version` to check support. Keep the existing configuration and state directory. Do not rerun enrollment.
+
+- **Linux** — Install with `sudo install -o root -g root -m 0755 ./runrs-runr-agent /usr/local/bin/runrs-runr-agent`. Add `-self-update` after the executable in `ExecStart` in `/etc/systemd/system/runrs-runr-agent.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart runrs-runr-agent.service`. Use the unprivileged agent account.
+- **macOS** — Stop the daemon with `sudo launchctl bootout system/com.runrs-runr.agent`. Install with `sudo install -o root -g wheel -m 0755 ./runrs-runr-agent /opt/runrs-runr/agent`. Add `<string>-self-update</string>` after the executable in the `ProgramArguments` array of `/Library/LaunchDaemons/com.runrs-runr.agent.plist`. Run `sudo launchctl bootstrap system /Library/LaunchDaemons/com.runrs-runr.agent.plist`.
+
+The private state directory must have mode `0700`, belong to the service account and allow execution. The original executable starts the last confirmed binary selected by `agent-current` in that directory. A candidate becomes the default only after its first successful poll. If it exits before then, the service manager starts the previous version. To recover manually, stop the service, remove the flag and restart with a known-good installed binary. The **Agent build** in Hosts shows the running version. Running the original binary with `-version` shows the locally installed version.
+
 ### Update profiles on an enrolled Linux host
 
 Use one agent per machine. **Runner slots** sets the total number of simultaneous runners on a Linux host (1–64). Leave it blank to inherit the default from **Network**. **Max. runners** sets each selected profile's share of that capacity. For example, on Linux x64, set the total to 3, General to 2 and Android to 1. Profile limits can add up to more than the total. The scheduler also checks available CPU, RAM, disk space and any lower limits under **Resource limits**. macOS keeps one slot.
@@ -60,8 +77,8 @@ The shared limit in **Runner profiles** applies across all hosts. If you request
 
 1. Pause starts under **Scheduling** and wait for active jobs to finish cleanup.
 2. If two agents already run on the machine, identify the enrollment used by `runrs-runr-agent.service`. Drain the other enrollment and stop its separate service. The update only changes the managed service.
-3. Before enabling more than two slots or multiple runners of one profile, upgrade the controller and the Linux agent to a release with per-profile limits. On a managed host, use the matching Linux agent archive for the host architecture, verify its checksum, extract it, and install the binary with `sudo install -o root -g root -m 0755 ./runrs-runr-agent /usr/local/bin/runrs-runr-agent`. The profile update restarts the service.
-4. Under **Settings → Host setup**, edit the host you are keeping, select its profiles and runner limits, and save. Choose **Generate install command** in the same row.
+3. Before applying General or enabling multiple slots per profile, upgrade the controller and [update the Linux agent](#update-an-enrolled-agent-from-the-controller) to the same release. Older agents cannot apply the shared Docker budget. Keep starts paused during the profile update.
+4. Under **Settings → Host setup**, edit the host you are keeping and select its profiles and runner limits. General includes passwordless sudo and a privileged private Docker daemon for every job. Select it only for trusted workflows. Save the host and choose **Generate install command** in the same row.
 5. Run the one-time **Update runner profiles** command on that host within 15 minutes. Keep starts paused until a fresh report under **Operations → Hosts** shows the expected profiles and runner slots. Then resume starts.
 
 The script uses OpenSSL to check the enrolled host key, verifies the controller CA and pulls the images for all selected profiles. It replaces `/etc/runrs-runr/host-agent.json` with the managed configuration, including the saved resource limits, and restarts the existing systemd service. Local edits are preserved only in `host-agent.json.bak`. If the restart check fails, the script restores the previous configuration. The agent binary, enrollment, keys and caches stay in place. No new approval is needed.
@@ -161,7 +178,7 @@ docker compose -p runrs-runr-github -f compose.github.yaml up --build -d --wait
 
 The file-based Compose deployment builds the controller locally by default. Keep the existing Compose project name to reuse its state volume.
 
-Open `http://127.0.0.1:8082/` locally and sign in as `admin` with the password file's contents. Use `sync_interval` to configure the reconciliation interval. The default is one minute. **Overview** shows job counts and the last successful reconciliation per installation. **Job queue** lists open jobs and up to 50 completed jobs per repository. Select a count to filter by status.
+Open `http://127.0.0.1:8082/` locally and sign in as `admin` with the password file's contents. Use `sync_interval` to configure the reconciliation interval. The default is one minute. **Overview** shows job counts and the last successful reconciliation per installation. **Jobs** lists open jobs and up to 50 completed jobs per repository. Select a count to filter by phase. The **Status** column shows the result once a job finishes.
 
 Use **GitHub access** to test connections and select configured installations or repositories. **Hosts** handles enrollment and draining. **Scheduling** and **Resource limits** control pilot job starts and resource policies. **Audit log** shows recent administrative actions. Add new GitHub App or installation references in `config/github.json` and restart the controller. Removing a repository from pilot scheduling also requires updating the effective GitHub runner group before another runner can be started for that installation.
 
@@ -233,7 +250,7 @@ docker compose -f compose.clients.yaml --profile general pull
 docker compose -f compose.clients.yaml --profile android pull
 ```
 
-Linux base and General support amd64 and arm64. Use the Android profile on Linux amd64. The General and Android profiles also download the Docker image the agent uses for cache maintenance. Set `profiles.<profile>.image` in the agent settings to the image and tag you pulled. The examples use `dev`. The native agent starts the runner containers when the controller assigns jobs. A macOS host follows the [native agent setup](#connect-a-native-macos-host).
+Linux base and General support amd64 and arm64. Use the Android profile on Linux amd64. General also pulls the private Docker daemon image. General and Android use this image for cache maintenance. Set `profiles.<profile>.image` in the agent settings to the image and tag you pulled. The examples use `dev`. The native agent starts the runner containers when the controller assigns jobs. A macOS host follows the [native agent setup](#connect-a-native-macos-host).
 
 ## General and Android profiles
 
@@ -246,7 +263,13 @@ docker build -f images/linux/android.Dockerfile -t runrs-runr-android:2.339.1-fl
 docker pull docker:29.10.2-dind
 ```
 
-General includes Node.js 24.12.0, npm, Python, FFmpeg, Playwright Chromium 1.62.1, and Docker CLI with Compose and Buildx. Match the repository's Playwright lockfile to the installed browser before running tests in the image. Use the runner's CPU limit for Playwright workers, for example `npm run test:e2e -- --workers="$RUNRS_RUNR_CPUS"`. The agent reports the runner's CPU share after deducting the Docker daemon budget. Android includes Flutter 3.50.1 with Dart, JDK 21, Android APIs 34 through 36, Build Tools 36.0.0, NDK 28.2.13676358, and CMake 3.22.1.
+Use `runs-on: rr-general` for trusted Linux workflows that need package installation, Docker builds, Compose, Buildx or service containers. The runner starts as `runner` with passwordless `sudo` inside the job container. Changes to installed packages last for one job. The runner uses containers on a shared Linux host, so it has a different isolation model and tool inventory from GitHub's `ubuntu-latest` VM.
+
+General includes Node.js 24.12.0, npm, Python, FFmpeg, Playwright Chromium 1.62.1, Docker CLI with Compose and Buildx, GitHub CLI, jq, build-essential, rsync, wget, zip and unzip. Match the repository's Playwright lockfile to the installed browser. The agent reports the full job CPU limit in `RUNRS_RUNR_CPUS`. For example, use `npm run test:e2e -- --workers="$RUNRS_RUNR_CPUS"` and reduce the worker count if other services need CPU at the same time.
+
+Android includes Flutter 3.50.1 with Dart, JDK 21, Android APIs 34 through 36, Build Tools 36.0.0, NDK 28.2.13676358, and CMake 3.22.1.
+
+On an existing host, [upgrade the Linux agent and apply the profile update](#update-profiles-on-an-enrolled-linux-host) to pull the new General image. The new agent starts Docker for every profile with `cache_kind: "general"`, including older configurations with `trusted_docker: false`. Use Linux base for jobs that should have neither Docker nor passwordless sudo.
 
 Use the [agent example for both profiles](examples/linux-profiles-agent.json) and the [matching controller example](examples/linux-profiles-pilot.json). The managed agent and runner use UID and GID 10001 for their shared workspace and cache files. The example allows one General job and one Android job concurrently, with one job per profile on each host. Size CPU, RAM and free-disk thresholds for the actual host. The General budget includes the private Docker daemon.
 
@@ -274,7 +297,17 @@ docker buildx bake --builder runrs-runr-builds --file docker-bake.hcl --load \
   --set '*.platform=linux/arm64' --set 'general.tag=runrs-runr-general:2.339.1-node24.12.0-arm64' general
 ```
 
-General's Docker mode requires `trusted_docker: true`. The agent starts a privileged Docker daemon for each General assignment that uses Docker. Its socket and network namespace belong to the assignment. The job and daemon share `/runner/_work` so checkout mounts and published ports such as `127.0.0.1:5432` work for nested containers. Workflows using this profile need trusted repositories and operators. The agent removes the assignment's containers, networks, volumes and images from that daemon before removing the workspace. Its dedicated builder cache is pruned before the next build for entries unused for 24 hours. [Build cache pruning](https://docs.docker.com/reference/cli/docker/builder/prune/)
+### Docker and Buildx on General
+
+Each General job has one CPU and memory budget. The runner, its Docker daemon and nested containers share a parent Linux cgroup. With the default 2 CPUs and 3 GiB, a build can use idle capacity from the runner and vice versa. Concurrent jobs have independent limits. Docker must support the CPU and memory controllers through the systemd or cgroupfs driver. The agent refuses to start the runner if it cannot apply the shared limits.
+
+For [file-based deployments](examples/linux-profiles-agent.json), set `cache_kind` to `general` and specify a cache version. The agent defaults to `docker:29.10.2-dind` unless `docker_image` specifies another local image. Pull that image before starting the agent. Remove legacy `trusted_docker`, `docker_memory_bytes` and `docker_millicpus` settings. The agent still reads older files and ignores those values.
+
+Run `docker version` in a workflow to check that both the client and server are available. The agent sets `DOCKER_HOST=unix:///rr-engine/docker.sock`. The General image also links `/var/run/docker.sock` to that private socket. The job has no mount of the host Docker socket.
+
+The agent starts a privileged Docker daemon for each General assignment on the host. Its socket and network namespace belong to the assignment. The job and daemon share `/runner/_work` so checkout mounts and published ports such as `127.0.0.1:5432` work for nested containers. Workflows using this profile need trusted repositories and operators. The agent removes the assignment's containers, networks, volumes and images from that daemon before removing the workspace. Its dedicated builder cache is pruned before the next build for entries unused for 24 hours. [Build cache pruning](https://docs.docker.com/reference/cli/docker/builder/prune/)
+
+### Package caches and runner tooling
 
 npm, pip, Pub and Gradle reuse host caches isolated by GitHub installation, profile, architecture and toolchain version. Each job gets a fresh workspace, Pub home and Gradle home. Their download directories are linked to the local cache. Use **Resource limits** to set cache budgets and maximum idle age. When the workspace filesystem runs low, the agent reclaims inactive namespaces in order of last use and measures free space again. A namespace held by a job stays in place. Put build output in the job workspace and keep project images and Compose services in the assignment's Docker daemon.
 
@@ -345,15 +378,16 @@ The tests use temporary SQLite databases, local HTTP and TLS servers, and a simu
 RUNRS_RUNR_TEST_IMAGE=runrs-runr-linux:2.339.1 go test -run TestDockerRunnerLifecycle ./internal/host
 ```
 
-The optional managed General test uses a local PostgreSQL image and registry image, a loopback registry for its push test, and an isolated directory on the same Linux host as Docker. Run it as the agent user with access to the Docker socket. Its fixture image keeps the runner container available for test commands.
+Run the optional managed General tests as the agent user with access to the Docker socket and an isolated directory on the same Linux host as Docker. The shared budget test starts two jobs, checks their cgroup limits and exercises memory above the former half-budget. The APT test installs `hello` from Ubuntu and checks cleanup of root-owned files. The Docker lifecycle test uses local PostgreSQL and registry images and a loopback registry for its push test.
 
 ```sh
+docker pull docker:29.10.2-dind
 docker pull postgres:16-alpine
 docker pull registry:3
 printf '%s\n' 'FROM runrs-runr-general:2.339.1-node24.12.0' \
   'ENTRYPOINT ["/bin/sh", "-ec", "while :; do sleep 1; done"]' | docker build -t runrs-runr-general-test -
 RUNRS_RUNR_TEST_GENERAL=runrs-runr-general-test RUNRS_RUNR_TEST_DATA="$(mktemp -d)" \
-  go test -v -run TestManagedGeneralDockerLifecycle ./internal/host
+  go test -v -run TestManagedGeneral ./internal/host
 ```
 
 The native worker fixture exercises process isolation, restart recovery, cancellation and scoped cache reuse with fake runners in an isolated Linux test container. Run it as root inside that container.

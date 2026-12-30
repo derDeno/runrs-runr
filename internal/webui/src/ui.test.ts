@@ -1,22 +1,9 @@
 // @vitest-environment jsdom
-import { createApp, nextTick, type App as VueApp } from 'vue'
-import { createPinia } from 'pinia'
-import { createRouter, createMemoryHistory } from 'vue-router'
-import PrimeVue from 'primevue/config'
+import { nextTick, type App as VueApp } from 'vue'
+import { createMemoryHistory } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
-import App from './App.vue'
-import { routes } from './routes'
+import { createControllerApp } from './createApp'
 import { useUI } from './store'
-
-// jsdom exposes HTMLDialogElement but doesn't implement modal dialogs.
-Object.assign(HTMLDialogElement.prototype, {
-  showModal(this: HTMLDialogElement) {
-    this.open = true
-  },
-  close(this: HTMLDialogElement) {
-    this.open = false
-  },
-})
 
 let app: VueApp
 let root: HTMLElement
@@ -45,11 +32,12 @@ function expectExternalTarget(selector: string) {
 async function open(path: string, response: object) {
   const fetch = vi.fn().mockResolvedValue(json(response))
   vi.stubGlobal('fetch', fetch)
-  const router = createRouter({ history: createMemoryHistory(), routes })
+  const controller = createControllerApp(createMemoryHistory())
+  const { router } = controller
   await router.push(path)
   root = document.createElement('div')
   document.body.append(root)
-  app = createApp(App).use(createPinia()).use(router).use(PrimeVue, { unstyled: true })
+  app = controller.app
   app.mount(root)
   await vi.waitFor(() => expect(get('h1')).toBeTruthy())
   return { fetch, router }
@@ -71,16 +59,87 @@ it('changes language and theme without losing password input', async () => {
   const password = get('#password') as HTMLInputElement
   expect(password.minLength).toBe(6)
   password.value = 'example'
+  password.dispatchEvent(new Event('input'))
   get('[data-reveal]').click()
   const ui = useUI()
   ui.preference('theme', 'dark')
   ui.preference('lang', 'de')
   await nextTick()
   expect(password.type).toBe('text')
+  expect(document.activeElement).toBe(get('[data-reveal]'))
+  expect(get('[data-reveal]').getAttribute('aria-pressed')).toBe('true')
+  expect(get('[data-reveal]').getAttribute('aria-label')).toBe('Passwort anzeigen')
+  expect((get('#confirmation') as HTMLInputElement).type).toBe('password')
   expect(document.documentElement.dataset.theme).toBe('dark')
   expect(get('h1').textContent).toBe('Administratorkonto erstellen')
   expect(password.value).toBe('example')
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('labels the host dialog, focuses the name and restores focus on Escape', async () => {
+  await open('/admin/configuration?section=hosts', { ...base, Title: 'Host setup', Hosts: {} })
+  const trigger = get('#hosts button[aria-haspopup=dialog]')
+  trigger.focus()
+  trigger.click()
+  await nextTick()
+  const dialog = get('[role=dialog][aria-modal=true]')
+  expect(dialog.getAttribute('aria-labelledby')).toBe(dialog.querySelector('h2')?.id)
+  expect(document.activeElement).toBe(get('#edit input[name=name]'))
+  useUI().notify('Settings saved')
+  await nextTick()
+  expect(get('#notification button').getAttribute('aria-keyshortcuts')).toBe('Alt+N')
+  document.activeElement!.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'n', altKey: true, bubbles: true }),
+  )
+  await nextTick()
+  expect(get('#notification')).toBeNull()
+  expect(document.activeElement).toBe(get('#edit input[name=name]'))
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }))
+  await nextTick()
+  expect(get('[role=dialog]')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
+
+it('pauses notification expiry during keyboard interaction and dismisses the active message', async () => {
+  await open('/login', { Title: 'Sign in' })
+  vi.useFakeTimers()
+  const ui = useUI()
+  ui.notify('Settings saved')
+  await nextTick()
+  const dismiss = get('[role=status] button[aria-label="Dismiss notification"]')
+  dismiss.focus()
+  await vi.advanceTimersByTimeAsync(7000)
+  expect(get('[role=status]')).toBeTruthy()
+  dismiss.blur()
+  await vi.advanceTimersByTimeAsync(6000)
+  expect(get('[role=status]')).toBeNull()
+  ui.notify('Rejected', true)
+  await nextTick()
+  expect(get('[role=alert]').getAttribute('aria-live')).toBe('assertive')
+  get('[role=alert] button').click()
+  await nextTick()
+  expect(get('[role=alert]')).toBeNull()
+  expect(ui.notice).toBeUndefined()
+})
+
+it('submits the current filter values through the router and signs out via POST', async () => {
+  mockLiveUpdates()
+  const page = { ...base, Title: 'Jobs', Status: 'Queued', Jobs: [] }
+  const { fetch, router } = await open('/jobs', page)
+  const organization = get('input[name=organization]') as HTMLInputElement
+  organization.value = 'acme'
+  organization.dispatchEvent(new Event('input'))
+  fetch.mockResolvedValueOnce(json({ ...page, Organization: 'acme' }))
+  get('.fields button[type=submit]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(router.currentRoute.value.query).toMatchObject({ organization: 'acme', status: 'Queued' })
+  fetch.mockResolvedValueOnce(json({ Redirect: '/login' }))
+  fetch.mockResolvedValueOnce(json({ Title: 'Sign in' }))
+  get('.account button[type=submit]').click()
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/login'))
+  expect(fetch.mock.calls[2][0]).toBe('/api/logout')
+  expect(fetch.mock.calls[2][1].method).toBe('POST')
+  expect(fetch.mock.calls[2][1].body.get('csrf')).toBe('token')
 })
 
 it('uses localized breadcrumbs, one active menu item and a final network save action', async () => {
@@ -95,7 +154,7 @@ it('uses localized breadcrumbs, one active menu item and a final network save ac
   await nextTick()
   expect(root.querySelectorAll('aside [aria-current=page]')).toHaveLength(1)
   expect(get('.breadcrumbs a').textContent).toBe('Einstellungen')
-  expect(get('.breadcrumbs li[aria-current=page]').textContent).toBe('Netzwerk')
+  expect(get('.breadcrumbs [aria-current=page]').textContent).toBe('Netzwerk')
   expect(get('#network a')).toBeNull()
   expect(get('#network form').lastElementChild?.getAttribute('value')).toBe('network')
   fetch.mockResolvedValueOnce(json({ Notice: 'Invalid setup form.' }, 400))
@@ -115,18 +174,20 @@ it('keeps only compatible profiles when switching host platforms', async () => {
   await open('/admin/configuration?section=hosts', { ...base, Title: 'Host setup', Hosts: {}, Host: {} })
   expectExternalTarget('a[href$="/releases"]')
   expect(get('#hosts tbody').textContent).toContain('No hosts configured.')
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   get('#hosts button[aria-haspopup=dialog]').click()
   await nextTick()
   const form = get('#edit form') as HTMLFormElement
   expect(new FormData(form).getAll('profiles')).toEqual(['general'])
+  expect(get('[name=docker]')).toBeNull()
+  expect(form.textContent).toContain('private Docker daemon')
   const platform = get('[name=platform]') as HTMLSelectElement
   platform.value = 'darwin-arm64'
   platform.dispatchEvent(new Event('change'))
   await nextTick()
   expect(new FormData(form).getAll('profiles')).toEqual(['macos'])
   expect(new FormData(form).has('host_parallel')).toBe(false)
-  expect(get('[name=docker]').hasAttribute('disabled')).toBe(true)
+  expect(form.textContent).not.toContain('private Docker daemon')
 })
 
 it('saves total and per-profile limits without silently raising shared budgets', async () => {
@@ -165,7 +226,7 @@ it('saves total and per-profile limits without silently raising shared budgets',
   expect(body.get('raise_general')).toBe('true')
 })
 
-it('edits the selected host, resets on cancel and keeps failed submissions in the dialog', async () => {
+it('preserves host input and shows submission errors outside the dialog', async () => {
   const { fetch } = await open('/admin/configuration?section=hosts', {
     ...base,
     Title: 'Host setup',
@@ -175,18 +236,18 @@ it('edits the selected host, resets on cancel and keeps failed submissions in th
   expect(get('#hosts tbody tr').textContent).toContain('lab')
   clickEditButton('Edit host')
   await nextTick()
-  expect(get('dialog[open] [name=name]').hasAttribute('readonly')).toBe(true)
-  expect(Object.fromEntries(new FormData(get('dialog form') as HTMLFormElement))).toMatchObject({
+  expect(get('[role=dialog] [name=name]').hasAttribute('readonly')).toBe(true)
+  expect(Object.fromEntries(new FormData(get('[role=dialog] form') as HTMLFormElement))).toMatchObject({
     name: 'lab',
     platform: 'linux-arm64',
     profiles: 'linux',
   })
-  get('dialog button.secondary').click()
+  get('[role=dialog] button.secondary').click()
   await nextTick()
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   get('#hosts .row button').click()
   await nextTick()
-  const name = get('dialog [name=name]') as HTMLInputElement
+  const name = get('[role=dialog] [name=name]') as HTMLInputElement
   expect(name.value).toBe('')
   name.value = 'lab'
   name.dispatchEvent(new Event('input'))
@@ -195,7 +256,12 @@ it('edits the selected host, resets on cancel and keeps failed submissions in th
   name.dispatchEvent(new Event('input'))
   fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
   get('button[value=host]').click()
-  await vi.waitFor(() => expect(get('dialog [role=alert]')?.textContent).toBe('Rejected'))
+  await vi.waitFor(() => expect(get('#notification[role=alert]')?.textContent).toBe('Rejected'))
+  expect(get('[role=dialog] #notification')).toBeNull()
+  get('#notification button').click()
+  await nextTick()
+  expect(get('#notification')).toBeNull()
+  expect(get('[role=dialog] [name=name]')).toBe(name)
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
     name: 'new-host',
     platform: 'linux-amd64',
@@ -216,7 +282,7 @@ it('edits the selected host, resets on cancel and keeps failed submissions in th
   )
   get('button[value=host]').click()
   await vi.waitFor(() => expect(get('#hosts tbody')?.textContent).toContain('new-host'))
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   expect(get('[role=status]').textContent).toBe('Settings saved')
 })
 
@@ -238,7 +304,7 @@ it('shows and copies the selected host’s full install command in a dialog and 
   expect(button.title).toBe('Installationsbefehl erzeugen')
   expect(button.getAttribute('aria-label')).toBe(button.title)
   button.click()
-  await vi.waitFor(() => expect(get('dialog[open] code')?.textContent).toBe(command))
+  await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe(command))
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
     name: 'mac',
     action: 'installer',
@@ -246,27 +312,30 @@ it('shows and copies the selected host’s full install command in a dialog and 
     revision: '7',
   })
   expect(get('table').textContent).not.toContain(command)
-  expect(get('dialog h2').textContent).toBe('Installationsbefehl (mac)')
-  expect(get('dialog a').getAttribute('href')).toBe('/admin/hosts')
-  expect(get('dialog').textContent).toContain('Einmalbefehl (v1.2.3)')
-  expect(get('dialog').textContent).toContain('Xcode')
-  expect(get('dialog').textContent).toContain('root oder einem Administrator')
+  expect(get('[role=dialog] h2').textContent).toBe('Installationsbefehl (mac)')
+  expect(get('[role=dialog] a').getAttribute('href')).toBe('/admin/hosts')
+  expect(get('[role=dialog]').textContent).toContain('Einmalbefehl (v1.2.3)')
+  expect(get('[role=dialog]').textContent).toContain('Xcode')
+  expect(get('[role=dialog]').textContent).toContain('root oder einem Administrator')
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
-  get('dialog button[aria-label="Befehl kopieren"]').click()
-  await vi.waitFor(() => expect(get('dialog [role=status]')?.textContent).toBe('Befehl kopiert.'))
+  get('[role=dialog] button[aria-label="Befehl kopieren"]').click()
+  await vi.waitFor(() => expect(get('#notification[role=status]')?.textContent).toBe('Befehl kopiert.'))
   expect(writeText).toHaveBeenCalledWith(command)
-  get('dialog button.plain').click()
+  const notice = get('#notification')
+  expect(notice.closest('[role=dialog]')).toBeNull()
+  get('[role=dialog] button.plain').click()
   await nextTick()
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   expect(useUI().installer).toBeUndefined()
+  expect(get('#notification')).toBe(notice)
 
   fetch.mockResolvedValueOnce(
     json({ InstallCommand: 'linux-command', HostName: 'linux', Release: 'v1.2.3' }),
   )
   linux.click()
-  await vi.waitFor(() => expect(get('dialog[open] code')?.textContent).toBe('linux-command'))
-  expect(get('dialog').textContent).not.toContain('Xcode')
+  await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe('linux-command'))
+  expect(get('[role=dialog]').textContent).not.toContain('Xcode')
   fetch.mockResolvedValueOnce(json({ ...base, Title: 'Network' }))
   await router.push('/admin/configuration')
   await vi.waitFor(() => expect(useUI().installer).toBeUndefined())
@@ -283,20 +352,24 @@ it('explains how to apply saved profiles without another host approval', async (
     json({ InstallCommand: 'update-lab', HostName: 'lab', Release: '', ProfileUpdate: true }),
   )
   get('button[value=installer]').click()
-  await vi.waitFor(() => expect(get('dialog[open] code')?.textContent).toBe('update-lab'))
-  expect(get('dialog h2').textContent).toBe('Runner-Profile aktualisieren (lab)')
-  expect(get('dialog').textContent).toContain('startet den Agenten neu')
-  expect(get('dialog').textContent).not.toContain('Einmalbefehl ()')
-  expect(get('dialog a').textContent).toBe('Profile unter „Hosts“ prüfen')
+  await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe('update-lab'))
+  expect(get('[role=dialog] h2').textContent).toBe('Runner-Profile aktualisieren (lab)')
+  expect(get('[role=dialog]').textContent).toContain('startet den Agenten neu')
+  expect(get('[role=dialog]').textContent).not.toContain('Einmalbefehl ()')
+  expect(get('[role=dialog] a').textContent).toBe('Profile unter „Hosts“ prüfen')
 })
 
 function mockLiveUpdates() {
   const close = vi.fn()
-  let source: { onmessage: (e: { data: string }) => void }
+  let source: { onmessage: (e: { data: string }) => void; onopen: () => void; onerror: () => void }
   vi.stubGlobal(
     'EventSource',
     class {
+      static CLOSED = 2
+      readyState = 0
       close = close
+      onopen = () => {}
+      onerror = () => {}
       onmessage = () => {}
       addEventListener() {}
       constructor() {
@@ -304,25 +377,108 @@ function mockLiveUpdates() {
       }
     },
   )
-  return { close, update: (page: object) => source.onmessage({ data: JSON.stringify(page) }) }
+  return {
+    close,
+    connected: () => source.onopen(),
+    disconnect: () => source.onerror(),
+    invalid: () => source.onmessage({ data: '{' }),
+    update: (page: object) => source.onmessage({ data: JSON.stringify(page) }),
+  }
 }
+
+it('shows live status only for an open stream and preserves the last view during interruptions', async () => {
+  const stream = mockLiveUpdates()
+  const page = { ...base, Title: 'Overview', Running: 2 }
+  const { fetch, router } = await open('/', page)
+  expect(get('[data-connection=connecting]')).toBeTruthy()
+  stream.connected()
+  await nextTick()
+  expect(get('[data-connection=live]').textContent).toBe('Live')
+  stream.disconnect()
+  await nextTick()
+  expect(get('[data-connection=live]')).toBeNull()
+  expect(get('main [role=status]').textContent).toContain('Connection lost')
+  stream.invalid()
+  await nextTick()
+  expect(get('[data-connection=stale]')).toBeTruthy()
+  expect(get('.metrics a:nth-child(2) strong').textContent).toBe('2')
+  stream.update({ ...page, Running: 3 })
+  await nextTick()
+  expect(get('[data-connection=live]')).toBeTruthy()
+  expect(get('main [role=status]')).toBeNull()
+  expect(get('.metrics a:nth-child(2) strong').textContent).toBe('3')
+  fetch.mockResolvedValueOnce(json({ ...base, Title: 'Appearance' }))
+  await router.push('/admin/appearance')
+  await vi.waitFor(() => expect(get('h1')?.textContent).toBe('Appearance'))
+  stream.connected()
+  await nextTick()
+  expect(get('[data-connection]')).toBeNull()
+})
+
+it('keeps entered filters through collapse, language changes and live updates', async () => {
+  const { update } = mockLiveUpdates()
+  const page = { ...base, Title: 'Jobs', Status: 'Queued' }
+  const { fetch } = await open('/jobs?status=Queued', page)
+  const toggle = get('button[aria-controls=filter-fields]')
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  toggle.click()
+  await nextTick()
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  const host = get('input[name=host]') as HTMLInputElement
+  host.value = 'linux-02'
+  host.dispatchEvent(new Event('input'))
+  toggle.click()
+  useUI().preference('lang', 'de')
+  update(page)
+  await nextTick()
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(toggle.textContent).toContain('Filter')
+  expect(toggle.querySelector('.tag')?.textContent).toBe('1')
+  expect(host.value).toBe('linux-02')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('returns keyboard focus from the menu and lets users skip to the main content', async () => {
+  await open('/admin/appearance', { ...base, Title: 'Appearance' })
+  const menu = get('#menu')
+  menu.click()
+  await nextTick()
+  expect(menu.getAttribute('aria-expanded')).toBe('true')
+  get('aside a').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await nextTick()
+  expect(document.activeElement).toBe(menu)
+  expect(menu.getAttribute('aria-expanded')).toBe('false')
+  get('.skip-link').click()
+  await nextTick()
+  expect(document.activeElement).toBe(get('main'))
+})
+
+it('recovers from a failed load without reloading the browser', async () => {
+  const { fetch } = await open('/admin/appearance', { Notice: 'Service unavailable' })
+  expect(get('main[role=alert]').textContent).toContain('Service unavailable')
+  fetch.mockResolvedValueOnce(json({ ...base, Title: 'Appearance' }))
+  get('main button').click()
+  await vi.waitFor(() => expect(get('h1')?.textContent).toBe('Appearance'))
+  expect(get('main[role=alert]')).toBeNull()
+})
 
 it('creates an invitation in a dialog and keeps the code available across live updates until closed', async () => {
   const { update } = mockLiveUpdates()
   const page = { ...base, Title: 'Hosts', HasHosts: true, Hosts: null }
   const { fetch } = await open('/admin/hosts', page)
   expect(get('tbody').textContent).toContain('No hosts registered.')
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   get('.row button').click()
   await nextTick()
-  const input = get('dialog[open] [name=target]') as HTMLInputElement
+  const input = get('[role=dialog] [name=target]') as HTMLInputElement
   input.value = 'worker-01'
+  input.dispatchEvent(new Event('input'))
   update(page)
   await nextTick()
-  expect(get('dialog [name=target]')).toBe(input)
+  expect(get('[role=dialog] [name=target]')).toBe(input)
   fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
   get('button[value=invite]').click()
-  await vi.waitFor(() => expect(get('dialog [role=alert]')?.textContent).toBe('Rejected'))
+  await vi.waitFor(() => expect(get('#notification[role=alert]')?.textContent).toBe('Rejected'))
   expect(input.value).toBe('worker-01')
   expect(fetch.mock.calls[1][0]).toBe('/api/admin')
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({
@@ -334,17 +490,17 @@ it('creates an invitation in a dialog and keeps the code available across live u
     json({ Notice: 'Enrollment code created', Invitation: 'test-code', Command: 'run-agent' }),
   )
   get('button[value=invite]').click()
-  await vi.waitFor(() => expect(get('dialog code')?.textContent).toBe('test-code'))
+  await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe('test-code'))
   update({ ...page, Hosts: [{ name: 'worker-01', enrollment: 'invited' }] })
   await nextTick()
   expect(get('tbody').textContent).toContain('worker-01')
-  expect(get('dialog h2').textContent).toContain('worker-01')
-  expect(get('dialog code').textContent).toBe('test-code')
-  expect(get('dialog').textContent).toContain('run-agent')
+  expect(get('[role=dialog] h2').textContent).toContain('worker-01')
+  expect(get('[role=dialog] code').textContent).toBe('test-code')
+  expect(get('[role=dialog]').textContent).toContain('run-agent')
   expect(get('button[value=invite]')).toBeNull()
-  get('dialog').dispatchEvent(new Event('cancel', { cancelable: true }))
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }))
   await nextTick()
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   expect(useUI().invitation).toBeUndefined()
 })
 
@@ -360,39 +516,39 @@ it('reinvites an expired host and offers approval only after a fresh agent reque
   expect(renew.textContent).toBe('Erneut einladen')
   renew.click()
   await nextTick()
-  const target = get('dialog [name=target]') as HTMLInputElement
+  const target = get('[role=dialog] [name=target]') as HTMLInputElement
   expect(target.value).toBe('lab')
   expect(target.readOnly).toBe(true)
   fetch.mockResolvedValueOnce(json({ Invitation: 'new-code', Command: 'run-agent' }))
-  get('dialog button[value=invite]').click()
-  await vi.waitFor(() => expect(get('dialog code')?.textContent).toBe('new-code'))
+  get('[role=dialog] button[value=invite]').click()
+  await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe('new-code'))
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({
     action: 'invite',
     target: 'lab',
     csrf: 'token',
   })
-  expect(get('dialog').textContent).toContain('/etc/runrs-runr/enrollment.code')
-  expect(get('dialog').textContent).toContain('systemctl restart')
-  expect(get('dialog').textContent).toContain('launchctl kickstart')
+  expect(get('[role=dialog]').textContent).toContain('/etc/runrs-runr/enrollment.code')
+  expect(get('[role=dialog]').textContent).toContain('systemctl restart')
+  expect(get('[role=dialog]').textContent).toContain('launchctl kickstart')
   const invited = { name: 'lab', enrollment: 'invited', enrollment_expires: '2026-03-01T10:15:00Z' }
   update({ ...page, Hosts: [invited, { name: 'other', enrollment: 'pending approval' }] })
   await nextTick()
   expect(get('tbody time').getAttribute('datetime')).toBe(invited.enrollment_expires)
   expect(get('tbody').textContent).toContain('Agentenprotokoll')
-  expect(get('dialog button[aria-haspopup=dialog]')).toBeNull()
+  expect(get('[role=dialog] button[aria-haspopup=dialog]')).toBeNull()
   const pending = { ...invited, enrollment: 'pending approval', key_sha256: 'new-key' }
   update({ ...page, Hosts: [pending] })
   await nextTick()
   expect(get('tbody button[aria-label="Host freigeben"]')).toBeTruthy()
-  get('dialog button[aria-haspopup=dialog]').click()
+  get('[role=dialog] button[aria-haspopup=dialog]').click()
   await nextTick()
-  expect(get('dialog code').textContent).toBe('new-key')
-  expect((get('dialog input[name=fingerprint]') as HTMLInputElement).value).toBe('')
+  expect(get('[role=dialog] code').textContent).toBe('new-key')
+  expect((get('[role=dialog] input[name=fingerprint]') as HTMLInputElement).value).toBe('')
   expect(useUI().invitation).toBeUndefined()
   expect(fetch).toHaveBeenCalledTimes(2)
   update({ ...page, Hosts: [expired] })
   await nextTick()
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   expect(get('tbody button[aria-haspopup=dialog]').textContent).toBe('Erneut einladen')
 })
 
@@ -405,8 +561,8 @@ it('copies each invitation value separately and selects it when clipboard access
   await nextTick()
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
-  const copyCode = get('dialog button[aria-label="Registrierungscode kopieren"]')
-  const copyCommand = get('dialog button[aria-label="Befehl kopieren"]')
+  const copyCode = get('[role=dialog] button[aria-label="Registrierungscode kopieren"]')
+  const copyCommand = get('[role=dialog] button[aria-label="Befehl kopieren"]')
   for (const button of [copyCode, copyCommand]) {
     expect(button.querySelector('svg.icon')).toBeTruthy()
     expect(button.textContent?.trim()).toBe('')
@@ -414,16 +570,16 @@ it('copies each invitation value separately and selects it when clipboard access
   }
   copyCode.click()
   await vi.waitFor(() =>
-    expect(get('dialog [role=status]')?.textContent).toBe('Registrierungscode kopiert.'),
+    expect(get('#notification[role=status]')?.textContent).toBe('Registrierungscode kopiert.'),
   )
   copyCommand.click()
-  await vi.waitFor(() => expect(get('dialog [role=status]')?.textContent).toBe('Befehl kopiert.'))
+  await vi.waitFor(() => expect(get('#notification[role=status]')?.textContent).toBe('Befehl kopiert.'))
   expect(writeText.mock.calls).toEqual([['test-code'], ['run-agent -data=/state']])
 
   writeText.mockRejectedValueOnce(new Error('Denied'))
   copyCode.click()
   await vi.waitFor(() =>
-    expect(get('dialog [role=alert]')?.textContent).toBe('Kopiere den markierten Text manuell.'),
+    expect(get('#notification[role=alert]')?.textContent).toBe('Kopiere den markierten Text manuell.'),
   )
   expect(window.getSelection()?.toString()).toBe('test-code')
 })
@@ -470,6 +626,52 @@ it('asks for confirmation before revoking host access via the trash icon', async
   })
 })
 
+it('updates only a drained, online, opted-in agent and shows live progress', async () => {
+  const { update } = mockLiveUpdates()
+  const host = {
+    name: 'alpha',
+    enrollment: 'enrolled',
+    Fresh: true,
+    Draining: true,
+    report: { resources: { os: 'linux', arch: 'amd64' }, inventory: { agent: {}, update: {} } },
+  }
+  const page = {
+    ...base,
+    Title: 'Hosts',
+    HasHosts: true,
+    ControllerBuild: { version: '1.2.3' },
+    Hosts: [
+      host,
+      { ...host, name: 'old', report: { resources: {} } },
+      { ...host, name: 'off', Fresh: false },
+    ],
+  }
+  const { fetch } = await open('/admin/hosts', page)
+  const selector = 'button[value="update agent"]'
+  expect(root.querySelectorAll(selector)).toHaveLength(1)
+  const confirm = vi.fn().mockReturnValue(true)
+  vi.stubGlobal('confirm', confirm)
+  fetch.mockResolvedValueOnce(json({ Notice: 'Settings saved' }))
+  get(selector).click()
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('alpha, 1.2.3'))
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({
+    action: 'update agent',
+    target: 'alpha',
+    csrf: 'token',
+  })
+  useUI().preference('lang', 'de')
+  update({ ...page, Hosts: [{ ...host, AgentUpdate: 'Updating agent' }] })
+  await nextTick()
+  expect(get('tbody').textContent).toContain('Agent wird aktualisiert')
+  expect(get(selector)).toBeNull()
+  expect(get('button[value="accept jobs"]')).toBeNull()
+  update({ ...page, Hosts: [{ ...host, Draining: false, AgentUpdate: 'Agent updated' }] })
+  await nextTick()
+  expect(get('tbody').textContent).toContain('Agent aktualisiert')
+  expect(get(selector).hasAttribute('disabled')).toBe(true)
+})
+
 it.each([
   { draining: false, action: 'drain', label: 'Keine neuen Jobs annehmen' },
   { draining: true, action: 'accept jobs', label: 'Neue Jobs annehmen' },
@@ -492,6 +694,44 @@ it.each([
   button.click()
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({ action, target: 'alpha' })
+})
+
+it('keeps the controller commit collapsed and links the listed GitHub organizations', async () => {
+  const revision = 'a'.repeat(40)
+  await open('/admin', {
+    ...base,
+    Title: 'Settings',
+    Links: [],
+    ControllerBuild: { version: 'v1', revision },
+    Connections: [{ id: 1, organization: 'acme' }],
+  })
+  const details = get('section details') as HTMLDetailsElement
+  expect(details.open).toBe(false)
+  expect(details.querySelector('summary')?.textContent).toBe('v1')
+  expect(get('section a[href="/admin/github"]').textContent).toBe('acme')
+  expect(get('dl').textContent).toContain('Web interface')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('dl').textContent).toContain('GitHub-Organisationen')
+  expect(get('summary').title).toBe('Commit anzeigen')
+  get('summary').click()
+  expect(details.open).toBe(true)
+  expect(details.textContent).toContain(revision)
+})
+
+it('shows file management without empty organization or commit controls', async () => {
+  await open('/admin', {
+    ...base,
+    Title: 'Settings',
+    Links: [],
+    Managed: false,
+    ControllerBuild: { version: 'v1' },
+    Connections: null,
+  })
+  expect(get('dl').textContent).toContain('Configuration files')
+  expect(get('dl code').textContent).toBe('v1')
+  expect(get('dl details')).toBeNull()
+  expect(get('dl a')).toBeNull()
 })
 
 it('saves separate host and runner timeouts in controller settings', async () => {
@@ -555,8 +795,8 @@ it('keeps elapsed report times moving without polling and clears timeout dates o
   vi.advanceTimersByTime(1000)
   await nextTick()
   expect(get(`tbody time[datetime="${host.last_seen}"]`).textContent).toBe('vor 1 Min.')
-  expect(get(`dialog time[datetime="${host.RunnerOfflineSince}"]`)).toBeTruthy()
-  expect(get('dialog').textContent).toContain('Letzte Meldung vor 1 Min.')
+  expect(get(`[role=dialog] time[datetime="${host.RunnerOfflineSince}"]`)).toBeTruthy()
+  expect(get('[role=dialog]').textContent).toContain('Letzte Meldung vor 1 Min.')
   expect(fetch).toHaveBeenCalledTimes(1)
   update({
     ...page,
@@ -564,7 +804,7 @@ it('keeps elapsed report times moving without polling and clears timeout dates o
   })
   await nextTick()
   expect(get('tbody time').textContent).toBe('gerade eben')
-  expect(get('dialog').textContent).not.toContain('Seit')
+  expect(get('[role=dialog]').textContent).not.toContain('Seit')
 })
 
 it('redirects old agent links to hosts and keeps agent details up to date', async () => {
@@ -592,17 +832,17 @@ it('redirects old agent links to hosts and keeps agent details up to date', asyn
   expect(get('tbody tr:last-child').textContent).toContain('Awaiting first report')
   get('button[aria-label="Details"]').click()
   await nextTick()
-  expect(get('dialog').textContent).toContain('v1')
+  expect(get('[role=dialog]').textContent).toContain('v1')
   useUI().preference('lang', 'de')
   update({ ...page, Hosts: [{ ...host, Fresh: false, report: { resources: report.resources } }] })
   await nextTick()
   expect(get('h1').textContent).toBe('Hosts')
   expect(get('tbody [data-online=false]').textContent).toBe('Offline')
   expect(get('tbody code').textContent).toBe('unbekannt')
-  expect(get('dialog').textContent).not.toContain('v1')
+  expect(get('[role=dialog]').textContent).not.toContain('v1')
   update({ ...page, Hosts: null })
   await nextTick()
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   expect(get('tbody').textContent).toContain('Keine Hosts registriert.')
 })
 
@@ -633,8 +873,10 @@ it('shows live runner jobs and a separate queue with eligible hosts', async () =
   expect(get('table[aria-label=Runners] [data-online=true]')).toBeTruthy()
   expect(get('td[data-label="Current job"] a').getAttribute('href')).toBe(job.URL)
   expect(get('table[aria-label=Runners]').textContent).not.toContain('Next')
-  expect(get('table:not([aria-label]) tbody').textContent).toContain('Next')
-  expect(get('table:not([aria-label]) tbody').textContent).toContain('lab')
+  expect(get('table[aria-label=Jobs] [data-state=Queued]').textContent).toBe('Queued')
+  expect(get('main').textContent).toContain('Job queue (1)')
+  expect(get('table[aria-label=Jobs] tbody').textContent).toContain('Next')
+  expect(get('table[aria-label=Jobs] td[data-label=Host]').textContent).toContain('lab')
   useUI().preference('lang', 'de')
   update({ ...page, Assignments: [{ ...runner, RunnerOnline: false }] })
   await nextTick()
@@ -664,21 +906,21 @@ it('marks every runner offline when the host goes offline while the report stays
   expect(get('tbody tr:last-child [data-online]')).toBeNull()
   get('button[aria-label="Details"]').click()
   await nextTick()
-  expect(root.querySelectorAll('dialog [data-online=true]')).toHaveLength(2)
+  expect(root.querySelectorAll('[role=dialog] [data-online=true]')).toHaveLength(2)
   useUI().preference('lang', 'de')
   update({ ...page, Hosts: [{ ...host, Fresh: false }] })
   await nextTick()
   expect(get('thead').textContent).toContain('Verbindung')
   expect(get('tbody [data-online=false]').textContent).toBe('Offline')
-  expect(root.querySelectorAll('dialog [data-online=false]')).toHaveLength(2)
-  expect(get('dialog').textContent).toContain('Zuletzt gemeldete Phase (läuft)')
+  expect(root.querySelectorAll('[role=dialog] [data-online=false]')).toHaveLength(2)
+  expect(get('[role=dialog]').textContent).toContain('Zuletzt gemeldete Phase (läuft)')
   update({ ...page, Hosts: [{ ...host, RunnerReportFresh: false }] })
   await nextTick()
   expect(get('tbody [data-online=true]').textContent).toBe('Online')
-  expect(root.querySelectorAll('dialog [data-online=false]')).toHaveLength(2)
+  expect(root.querySelectorAll('[role=dialog] [data-online=false]')).toHaveLength(2)
   update({ ...page, Hosts: [host] })
   await nextTick()
-  expect(root.querySelectorAll('dialog [data-online=true]')).toHaveLength(2)
+  expect(root.querySelectorAll('[role=dialog] [data-online=true]')).toHaveLength(2)
 })
 
 it('updates runner connectivity independently of assignment phase', async () => {
@@ -699,7 +941,7 @@ it('updates runner connectivity independently of assignment phase', async () => 
 })
 
 function reportValue(label: string) {
-  const term = Array.from(root.querySelectorAll('dialog dt')).find((dt) => dt.textContent === label)
+  const term = Array.from(root.querySelectorAll('[role=dialog] dt')).find((dt) => dt.textContent === label)
   return term?.nextElementSibling?.textContent
 }
 
@@ -723,20 +965,20 @@ it('shows reported slots in the host list and groups long identifiers in the liv
   expect(get('tr:last-child td[data-label="Runner slots"]').textContent).toBe('—')
   get('button[aria-label="Details"]').click()
   await nextTick()
-  expect(get('dialog table').textContent).toContain('Local image unavailable')
-  expect(get('dialog table').textContent).toContain('2.339.1')
-  expect(get('dialog table').textContent).toContain('v2')
-  expect(get('dialog table').textContent).not.toContain(image_id)
-  const details = get('dialog details')
+  expect(get('[role=dialog] table').textContent).toContain('Local image unavailable')
+  expect(get('[role=dialog] table').textContent).toContain('2.339.1')
+  expect(get('[role=dialog] table').textContent).toContain('v2')
+  expect(get('[role=dialog] table').textContent).not.toContain(image_id)
+  const details = get('[role=dialog] details')
   expect(details.hasAttribute('open')).toBe(false)
   for (const value of [image, image_id, revision]) expect(details.textContent).toContain(value)
-  get('dialog summary').click()
+  get('[role=dialog] summary').click()
   useUI().preference('lang', 'de')
   update({ ...page, Hosts: [{ ...host, report: { ...host.report, resources: { parallel: 1 } } }] })
   await nextTick()
   expect(get('td[data-label="Runner-Slots"]').textContent).toBe('1')
   expect(reportValue('Runner-Slots')).toBe('1')
-  expect(get('dialog details[open] summary').textContent).toBe('Technische Details')
+  expect(get('[role=dialog] details[open] summary').textContent).toBe('Technische Details')
 })
 
 it('shows native runner versions without an image column on macOS', async () => {
@@ -753,10 +995,10 @@ it('shows native runner versions without an image column on macOS', async () => 
   })
   get('button[aria-label="Details"]').click()
   await nextTick()
-  expect(get('dialog table').textContent).not.toContain('Image build')
-  expect(get('dialog table').textContent).toContain('2.339.1')
-  expect(get('dialog').textContent).toContain('swift')
-  expect(get('dialog details')).toBeNull()
+  expect(get('[role=dialog] table').textContent).not.toContain('Image build')
+  expect(get('[role=dialog] table').textContent).toContain('2.339.1')
+  expect(get('[role=dialog]').textContent).toContain('swift')
+  expect(get('[role=dialog] details')).toBeNull()
 })
 
 it('formats available RAM and free disk space in the host dialog across languages and updates', async () => {
@@ -775,17 +1017,17 @@ it('formats available RAM and free disk space in the host dialog across language
   get('button[aria-label="Details"]').click()
   await nextTick()
   expect(reportValue('Available RAM')).toBe('8.5 GB')
-  expect(get('dialog').textContent).toContain('750 MB free')
+  expect(get('[role=dialog]').textContent).toContain('750 MB free')
   useUI().preference('lang', 'de')
   await nextTick()
-  expect(get('dialog [title="8.543.210.000 B"]').textContent).toBe('8,5 GB')
+  expect(get('[role=dialog] [title="8.543.210.000 B"]').textContent).toBe('8,5 GB')
   expect(reportValue('Verfügbarer RAM')).toBe('8,5 GB')
-  expect(get('dialog').textContent).toContain('750 MB frei')
+  expect(get('[role=dialog]').textContent).toContain('750 MB frei')
   const resources = { free_ram_bytes: 512_000_000, disks: [{ path: '/work', free_bytes: 0 }] }
   update({ ...page, Hosts: [{ ...host, report: { resources } }] })
   await nextTick()
   expect(reportValue('Verfügbarer RAM')).toBe('512 MB')
-  expect(get('dialog').textContent).toContain('0 B frei')
+  expect(get('[role=dialog]').textContent).toContain('0 B frei')
 })
 
 it('keeps the correct live host report and submits approval for the selected host', async () => {
@@ -809,13 +1051,13 @@ it('keeps the correct live host report and submits approval for the selected hos
   expect(details.querySelector('svg.icon circle')).toBeTruthy()
   details.click()
   await nextTick()
-  expect(get('dialog h2').textContent).toBe('Details (alpha)')
+  expect(get('[role=dialog] h2').textContent).toBe('Details (alpha)')
   expect(reportValue('CPU cores')).toBe('2')
   update({ ...page, Hosts: [pending, { ...host, Draining: true, report: { resources: { cpus: 4 } } }] })
   await nextTick()
   expect(reportValue('CPU cores')).toBe('4')
   expect(get('tbody tr:last-child button[value=revoke]').dataset.confirm).toBeTruthy()
-  get('dialog button.plain').click()
+  get('[role=dialog] button.plain').click()
   await nextTick()
   const approve = get('tbody tr:first-child button[aria-label="Approve host"]')
   expect(approve.title).toBe('Approve host')
@@ -827,11 +1069,12 @@ it('keeps the correct live host report and submits approval for the selected hos
   expect(approve.getAttribute('aria-label')).toBe(approve.title)
   approve.click()
   await nextTick()
-  expect(get('dialog button[value=approve]').textContent).toBe('Host freigeben')
-  expect(get('dialog code').textContent).toBe('abc')
-  const input = get('dialog [name=fingerprint]') as HTMLInputElement
+  expect(get('[role=dialog] button[value=approve]').textContent).toBe('Host freigeben')
+  expect(get('[role=dialog] code').textContent).toBe('abc')
+  const input = get('[role=dialog] [name=fingerprint]') as HTMLInputElement
   expect(input.value).toBe('')
   input.value = 'abc'
+  input.dispatchEvent(new Event('input'))
   update(page)
   await nextTick()
   fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
@@ -903,18 +1146,59 @@ it('labels only GitHub App installation targets in the audit log', async () => {
   expect(targets()).toEqual([...Array(4).fill('GitHub-App-Installations-ID 12345'), '12345'])
 })
 
+it('shows a single localized result for finished jobs and the current phase otherwise', async () => {
+  mockLiveUpdates()
+  const Jobs = ['success', 'failure', 'skipped', 'cancelled', 'timed_out', ''].map((Conclusion, id) => ({
+    URL: 'https://github.com/job/' + id,
+    State: 'Completed',
+    Host: Conclusion === 'skipped' ? '' : 'linux-1',
+    Conclusion,
+    Waiting: {},
+  }))
+  await open('/', { ...base, Title: 'Overview', Jobs })
+  expect(get('.row h2').textContent).toBe('Jobs')
+  expect(get('th:nth-child(5)').textContent).toBe('Host')
+  expect(get('tbody td[data-label=Host]').textContent?.trim()).toBe('linux-1')
+  expect(get('tbody tr:nth-child(3) td[data-label=Host]').textContent?.trim()).toBe('—')
+  const statuses = () => Array.from(root.querySelectorAll('tbody td:nth-child(4)'), (td) => td.textContent)
+  expect(statuses()).toEqual(['Succeeded', 'Failed', 'Skipped', 'Cancelled', 'Timed out', 'Completed'])
+  expect(get('[data-conclusion=failure]').textContent).toBe('Failed')
+  expect(root.querySelectorAll('[data-state=Completed]')).toHaveLength(1)
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(statuses()).toEqual([
+    'Erfolgreich',
+    'Fehlgeschlagen',
+    'Übersprungen',
+    'Abgebrochen',
+    'Zeitüberschreitung',
+    'Abgeschlossen',
+  ])
+})
+
 it('displays job names as text, preserves filters on live updates and closes the stream on navigation', async () => {
   const { close, update } = mockLiveUpdates()
-  const page = { ...base, Title: 'Job queue', Status: 'Queued', Jobs: null }
+  const page = { ...base, Title: 'Jobs', Status: 'Queued', Jobs: null }
   const { router, fetch } = await open('/jobs?status=Queued', page)
+  expect(get('aside [aria-current=page]').textContent?.trim()).toBe('Jobs')
+  expect((get('select[name=status]') as HTMLSelectElement).value).toBe('Queued')
+  expect(get('td[colspan]').getAttribute('colspan')).toBe('7')
   const input = get('input[name=organization]') as HTMLInputElement
   input.value = 'sample'
   input.dispatchEvent(new Event('input'))
-  const job = { Name: 'Build <demo>', URL: 'https://github.com/', State: 'Queued', Waiting: {} }
+  const job = {
+    Name: 'Build <demo>',
+    URL: 'https://github.com/',
+    State: 'Queued',
+    Waiting: {},
+    Organization: 'sample',
+    Repository: 'api-gateway',
+  }
   update({ ...page, Jobs: [job] })
   await nextTick()
   expect(input.value).toBe('sample')
   expect(get('tbody a').textContent).toBe('Build <demo>')
+  expect(get('tbody .job-repo').textContent).toBe('sample/api-gateway')
   expectExternalTarget('tbody a')
   expect(get('demo')).toBeNull()
   fetch.mockResolvedValueOnce(json({ ...base, Title: 'Appearance' }))
@@ -960,30 +1244,30 @@ it('opens management in a dialog for the selected GitHub App and leaves its tabl
     ],
     Groups: { 5: 'alpha-runners' },
   })
-  expect(get('#github dialog')).toBeNull()
+  expect(get('#github [role=dialog]')).toBeNull()
   get('button[aria-label="Manage app (ci)"]').click()
   await nextTick()
-  expect(get('dialog[open] h2').textContent).toBe('Manage app (ci)')
-  expect(get('dialog a[href="/admin/configuration?app=ci"]')).toBeTruthy()
-  expectExternalTarget('dialog a[href="https://github.com/apps/ci/installations/new"]')
+  expect(get('[role=dialog] h2').textContent).toBe('Manage app (ci)')
+  expect(get('[role=dialog] a[href="/admin/configuration?app=ci"]')).toBeTruthy()
+  expectExternalTarget('[role=dialog] a[href="https://github.com/apps/ci/installations/new"]')
   const table = get('#github table[aria-label="Organizations (ci)"]')
-  expect(table.closest('dialog')).toBeNull()
+  expect(table.closest('[role=dialog]')).toBeNull()
   const cells = (selector: string) =>
     Array.from(table.querySelectorAll(selector), (cell) => cell.textContent)
   expect(cells('td')).toEqual(['alpha', 'alpha-runners', '1', 'beta', '—', '0'])
   useUI().preference('lang', 'de')
   await nextTick()
-  expect(get('dialog h2').textContent).toBe('App verwalten (ci)')
+  expect(get('[role=dialog] h2').textContent).toBe('App verwalten (ci)')
   expect(cells('th')).toEqual(['Organisation', 'Runner-Gruppe', 'Ausgewählte Repositories'])
-  get('dialog button[aria-label="Schließen"]').click()
+  get('[role=dialog] button[aria-label="Schließen"]').click()
   await nextTick()
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   get('button[aria-label="App verwalten (new)"]').click()
   await nextTick()
-  expect(get('dialog[open] a[href="/admin/configuration?app=new"]')).toBeTruthy()
-  get('dialog').dispatchEvent(new Event('cancel', { cancelable: true }))
+  expect(get('[role=dialog] a[href="/admin/configuration?app=new"]')).toBeTruthy()
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }))
   await nextTick()
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
 })
 
 it('copies the webhook URL of each GitHub App and skips apps without a URL', async () => {
@@ -1001,12 +1285,14 @@ it('copies the webhook URL of each GitHub App and skips apps without a URL', asy
     get(`button[aria-label="App verwalten (${app.Name})"]`).click()
     await nextTick()
     if (app.HookURL) {
-      get('dialog button[aria-label="Webhook-URL kopieren"]').click()
-      await vi.waitFor(() => expect(get('dialog [role=status]')?.textContent).toBe('Webhook-URL kopiert.'))
+      get('[role=dialog] button[aria-label="Webhook-URL kopieren"]').click()
+      await vi.waitFor(() =>
+        expect(get('#notification[role=status]')?.textContent).toBe('Webhook-URL kopiert.'),
+      )
     } else {
-      expect(get('dialog .copyable-code')).toBeNull()
+      expect(get('[role=dialog] .copyable-code')).toBeNull()
     }
-    get('dialog button[aria-label="Schließen"]').click()
+    get('[role=dialog] button[aria-label="Schließen"]').click()
     await nextTick()
   }
   expect(writeText.mock.calls).toEqual([[apps[0].HookURL], [apps[1].HookURL]])
@@ -1020,7 +1306,7 @@ it('asks for confirmation before removing a GitHub App via its trash icon', asyn
   })
   get('button[aria-label="Manage app (ci)"]').click()
   await nextTick()
-  const remove = get('dialog button[value="remove-app"]')
+  const remove = get('[role=dialog] button[value="remove-app"]')
   expect(remove.textContent?.trim()).toBe('Remove from controller')
   expect(remove.querySelector('svg.icon path')).toBeTruthy()
   useUI().preference('lang', 'de')
@@ -1046,14 +1332,14 @@ it('opens separate GitHub App dialogs and discards credentials on cancel', async
   expect(get('#github form')).toBeNull()
   importApp.click()
   await nextTick()
-  const secret = get('dialog[open] textarea[name=private_key]') as HTMLTextAreaElement
+  const secret = get('[role=dialog] textarea[name=private_key]') as HTMLTextAreaElement
   secret.value = 'private'
-  get('dialog').dispatchEvent(new Event('cancel', { cancelable: true }))
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }))
   await nextTick()
-  expect(get('dialog')).toBeNull()
+  expect(get('[role=dialog]')).toBeNull()
   createApp.click()
   await nextTick()
-  expect(get('dialog button[value=manifest]')).toBeTruthy()
+  expect(get('[role=dialog] button[value=manifest]')).toBeTruthy()
   expect(get('textarea[name=private_key]')).toBeNull()
 })
 
@@ -1097,7 +1383,8 @@ it('edits runner budgets in MiB from the profile table', async () => {
   await nextTick()
   clickEditButton('Bearbeiten')
   await nextTick()
-  expect(Object.fromEntries(new FormData(get('dialog form') as HTMLFormElement))).toEqual({
+  expect(get('[role=dialog] [name=ram_mib]').getAttribute('min')).toBe('256')
+  expect(Object.fromEntries(new FormData(get('[role=dialog] form') as HTMLFormElement))).toEqual({
     name: 'general',
     cpus: '2',
     ram_mib: '1024',
@@ -1116,8 +1403,8 @@ it('preserves inherited limits and the selected host profile', async () => {
   expect(get('tbody').textContent).toContain('Inherited')
   clickEditButton()
   await nextTick()
-  get('dialog [name=remove]').click()
-  const form = get('dialog form') as HTMLFormElement
+  get('[role=dialog] [name=remove]').click()
+  const form = get('[role=dialog] form') as HTMLFormElement
   expect(form.getAttribute('action')).toBe('/admin')
   expect(Object.fromEntries(new FormData(form))).toMatchObject({
     target: 'lab',
@@ -1150,9 +1437,9 @@ it('posts repository changes for the selected installation from the access dialo
   await nextTick()
   expect(get('tbody small').textContent).toBe('GitHub-App-Installations-ID 8')
   expect(root.textContent).toContain('eine eigene Installations-ID')
-  expect(get('dialog button[value=pilot]')).toBeNull()
+  expect(get('[role=dialog] button[value=pilot]')).toBeNull()
   fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
-  get('dialog button[value=repository]').click()
+  get('[role=dialog] button[value=repository]').click()
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
     target: '8',
@@ -1202,6 +1489,7 @@ it('preserves the sign-in form on failure and avoids a page reload on success', 
   const form = get('form')
   const password = get('#password') as HTMLInputElement
   password.value = 'test-password'
+  password.dispatchEvent(new Event('input'))
   fetch.mockResolvedValueOnce(json({ Title: 'Sign in', Notice: 'Login failed' }, 401))
   get('button[type=submit]').click()
   await vi.waitFor(() => expect(get('[role=alert]')?.textContent).toBe('Login failed'))

@@ -31,6 +31,8 @@ type Options struct {
 	Observer     *github.Observer
 	Store        *control.Store
 	Hosts        *host.Registry
+	Relay        *host.Controller
+	AgentRelease func(context.Context, string) (host.AgentUpdate, error)
 	Scheduler    *scheduler.Scheduler
 	Pilot        scheduler.Config
 	Logger       *slog.Logger
@@ -48,6 +50,7 @@ type session struct {
 type Server struct {
 	Options
 	*Access
+	hostChanges sync.Mutex
 }
 
 type Access struct {
@@ -76,7 +79,7 @@ func New(options Options) (*Server, error) {
 }
 
 var dashboards = map[string]string{
-	"/overview": "Overview", "/jobs": "Job queue", "/assignments": "Assignments", "/runners": "Runners",
+	"/overview": "Overview", "/jobs": "Jobs", "/assignments": "Assignments", "/runners": "Runners",
 }
 
 func (s *Server) Handler() http.Handler {

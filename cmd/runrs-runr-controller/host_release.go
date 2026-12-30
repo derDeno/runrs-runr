@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/derDeno/runrs-runr/internal/buildinfo"
+	"github.com/derDeno/runrs-runr/internal/host"
 )
 
 var (
@@ -31,12 +32,12 @@ type hostRelease struct {
 }
 
 func resolveHostRelease(ctx context.Context, build buildinfo.Info, platform string) (hostRelease, error) {
-	var tag, channel string
+	var tag string
 	switch {
 	case stableVersion.MatchString(build.Version):
-		tag, channel = "v"+build.Version, "latest"
+		tag = "v" + build.Version
 	case devVersion.MatchString(build.Version):
-		tag, channel = "runrs-runr-"+strings.Replace(build.Version, "+", "-", 1), "dev"
+		tag = "runrs-runr-" + strings.Replace(build.Version, "+", "-", 1)
 	default:
 		return hostRelease{}, errNoRelease
 	}
@@ -69,7 +70,7 @@ func resolveHostRelease(ctx context.Context, build buildinfo.Info, platform stri
 	// Dev releases can reuse binaries from older builds. Select by asset name
 	// within this release, never by the version reported by the agent binary.
 	result := hostRelease{tag: tag}
-	agent := "runrs-runr-agent-" + platform + "-" + channel + ".tar.gz"
+	agent := host.AgentArchive(tag, platform)
 	for _, asset := range release.Assets {
 		switch {
 		case asset.Name == agent:

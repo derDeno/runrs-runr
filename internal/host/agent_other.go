@@ -7,7 +7,7 @@ import (
 	"errors"
 )
 
-func RunAgent(context.Context, string, string) error {
+func RunAgent(context.Context, string, string, bool) error {
 	return errors.New("native host mode requires Linux or macOS")
 }
 

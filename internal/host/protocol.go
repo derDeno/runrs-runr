@@ -97,9 +97,35 @@ type Poll struct {
 }
 
 type Reply struct {
-	Version    int         `json:"version"`
-	Assignment *Assignment `json:"assignment,omitempty"`
-	Cache      *CacheRules `json:"cache,omitempty"`
+	Version    int          `json:"version"`
+	Assignment *Assignment  `json:"assignment,omitempty"`
+	Update     *AgentUpdate `json:"update,omitempty"`
+	Cache      *CacheRules  `json:"cache,omitempty"`
+}
+
+type AgentUpdate struct {
+	ID     string `json:"id"`
+	Tag    string `json:"tag"`
+	Digest string `json:"digest"`
+}
+
+func (p Poll) Idle() bool {
+	for _, status := range p.Statuses {
+		if status.Phase != Cleaned && status.Phase != Rejected {
+			return false
+		}
+	}
+	return true
+}
+
+func (p Poll) UpdatePlatform() string {
+	if p.Inventory != nil && p.Inventory.Update != nil {
+		switch platform := p.Resources.OS + "-" + p.Resources.Arch; platform {
+		case "linux-amd64", "linux-arm64", "darwin-arm64":
+			return platform
+		}
+	}
+	return ""
 }
 
 type CacheLimit struct {

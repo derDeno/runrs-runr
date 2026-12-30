@@ -57,6 +57,7 @@ func (d docker) runnerBuild(ctx context.Context, image string) RunnerBuild {
 	item := result[0]
 	build.ImageID = item.ID
 	build.contract = item.Config.Labels[RunnerContractLabel]
+	build.sudo = item.Config.Labels["io.runrs-runr.runner.sudo"] == "true"
 	build.ImageBuild.Revision = item.Config.Labels["org.opencontainers.image.revision"]
 	build.GitHubRunner = item.Config.Labels["io.runrs-runr.github-runner.version"]
 	if build.GitHubRunner != "" {
@@ -84,10 +85,11 @@ func (d docker) inspect(ctx context.Context, id, name string) (container, error)
 		return container{}, errors.New("cannot inspect runner container")
 	}
 	var result []struct {
-		ID     string
-		Name   string
-		Config struct{ Labels map[string]string }
-		State  struct {
+		ID         string
+		Name       string
+		Config     struct{ Labels map[string]string }
+		HostConfig struct{ CgroupParent string }
+		State      struct {
 			Status   string
 			ExitCode int
 		}
@@ -101,18 +103,39 @@ func (d docker) inspect(ctx context.Context, id, name string) (container, error)
 		return container{}, errors.New("Docker container identity does not match the assignment")
 	}
 	return container{ID: item.ID, State: item.State.Status, ExitCode: item.State.ExitCode,
-		ProfileHash: item.Config.Labels["io.runrs-runr.profile"]}, nil
+		ProfileHash: item.Config.Labels["io.runrs-runr.profile"], cgroupParent: item.HostConfig.CgroupParent}, nil
+}
+
+func runnerSecurityArgs(profile Profile, build RunnerBuild) []string {
+	args := []string{"--cap-drop", "ALL"}
+	if profile.CacheKind != "general" || !build.sudo {
+		return append(args, "--security-opt", "no-new-privileges")
+	}
+	// sudo and APT switch users, and dpkg restores package file ownership and modes.
+	for _, capability := range []string{"SETUID", "SETGID", "AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"} {
+		args = append(args, "--cap-add", capability)
+	}
+	return args
 }
 
 func (d docker) Create(ctx context.Context, id string, profile Profile) (container, error) {
-	if profile.RunnerContract != "" && d.runnerBuild(ctx, profile.Image).contract != profile.RunnerContract {
+	var build RunnerBuild
+	if profile.RunnerContract != "" || profile.CacheKind == "general" {
+		build = d.runnerBuild(ctx, profile.Image)
+	}
+	if profile.RunnerContract != "" && build.contract != profile.RunnerContract {
 		return container{}, fmt.Errorf("local runner image is missing or does not implement runner contract %s", profile.RunnerContract)
 	}
 	args := []string{"container", "create", "--pull", "never", "--interactive", "--init",
-		"--log-driver", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--name", d.name(id)}
+		"--log-driver", "none", "--name", d.name(id)}
+	args = append(args, runnerSecurityArgs(profile, build)...)
+	image := profile.Image
 	if profile.CacheKind == "general" {
 		args = append(args, "--platform", nativeLinuxPlatform)
+		if build.sudo {
+			// A local tag can change between inspection and creation.
+			image = build.ImageID
+		}
 	}
 	args = append(args, d.labels(id, profile)...)
 	if profile.CacheKind != "" {
@@ -122,8 +145,8 @@ func (d docker) Create(ctx context.Context, id string, profile Profile) (contain
 		}
 		args = append(args, managed...)
 	}
-	args = append(args, resourceArgs(profile.CPUs*1000-profile.DockerMilliCPU, profile.MemoryBytes-profile.DockerRAM)...)
-	err := d.command(ctx, append(args, "--", profile.Image)...).Run()
+	args = append(args, resourceArgs(profile)...)
+	err := d.command(ctx, append(args, "--", image)...).Run()
 	if err != nil {
 		return container{}, errors.New("Docker refused to create the runner")
 	}
@@ -135,8 +158,8 @@ func (d docker) labels(id string, profile Profile) []string {
 		"--label", "io.runrs-runr.profile=" + profileHash(profile)}
 }
 
-func resourceArgs(milliCPU int, ram uint64) []string {
-	return []string{"--cpus", fmt.Sprintf("%d.%03d", milliCPU/1000, milliCPU%1000), "--memory", strconv.FormatUint(ram, 10)}
+func resourceArgs(p Profile) []string {
+	return []string{"--cpus", strconv.Itoa(p.CPUs), "--memory", strconv.FormatUint(p.MemoryBytes, 10)}
 }
 func (d docker) Start(item container, jit string) error {
 	cmd := d.command(context.Background(), "container", "start", "--attach", "--interactive", item.ID)

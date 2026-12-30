@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { ref, useId } from 'vue'
+import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
 import ActionButton from './ActionButton.vue'
 import Icon from './Icon.vue'
-import { t, useUI } from './store'
+import { t } from './store'
 
 defineProps<{
   title: string
@@ -11,33 +13,33 @@ defineProps<{
   endpoint?: string
 }>()
 defineEmits<{ close: [] }>()
-const ui = useUI()
-const dialog = useTemplateRef('dialog')
-
-onMounted(() => {
-  dialog.value!.showModal()
-  ui.dialog = dialog.value!
-})
-onBeforeUnmount(() => {
-  ui.dialog = undefined
-  dialog.value?.close()
-})
+const visible = ref(true)
+const titleId = useId()
 </script>
 <template>
-  <dialog ref="dialog" aria-labelledby="dialog-title" @cancel.prevent="$emit('close')">
-    <div class="row">
-      <h2 id="dialog-title">{{ title }}</h2>
-      <button type="button" class="plain" :aria-label="t('Close')" @click="$emit('close')">
-        <Icon name="close" />
-      </button>
-    </div>
+  <!-- Keep form submissions bubbling to the controller in App.vue. -->
+  <Dialog
+    v-model:visible="visible"
+    modal
+    append-to="self"
+    :auto-z-index="false"
+    :draggable="false"
+    :aria-labelledby="titleId"
+    :close-button-props="{ class: 'plain', 'aria-label': t('Close') }"
+    :pt="{ mask: 'dialog-mask', header: 'row', content: 'dialog-content', transition: { css: false } }"
+    @hide="$emit('close')"
+  >
+    <template #header>
+      <h2 :id="titleId">{{ title }}</h2>
+    </template>
+    <template #closeicon><Icon name="close" /></template>
     <form v-if="action" method="post" :action="endpoint ?? '/admin/configuration'">
       <slot />
       <div class="items">
         <ActionButton name="action" :value="action">{{ submitLabel }}</ActionButton>
-        <button type="button" class="secondary" @click="$emit('close')">{{ t('Cancel') }}</button>
+        <Button class="secondary" @click="visible = false">{{ t('Cancel') }}</Button>
       </div>
     </form>
     <slot v-else />
-  </dialog>
+  </Dialog>
 </template>

@@ -102,6 +102,34 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 	if inventory.Agent != report.Inventory.Agent || inventory.Runners["general"] != report.Inventory.Runners["general"] {
 		t.Fatalf("unexpected stored inventory: %+v", inventory)
 	}
+	update := AgentUpdate{Tag: "v1.2.3", Digest: "sha256:" + strings.Repeat("a", 64)}
+	if controller.QueueUpdate(hosts[0], update) == nil {
+		t.Fatal("queued update for a legacy agent")
+	}
+	report.Inventory.Update = &UpdateReport{}
+	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
+	hosts, err = registry.List(ctx)
+	if err != nil || controller.QueueUpdate(hosts[0], update) != nil {
+		t.Fatal("could not queue agent update")
+	}
+	report.Statuses = []Status{{ID: "busy", Profile: "general", Phase: Prepared}}
+	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
+	if reply.Update != nil || controller.pollUpdate("test-linux", hosts[0].Generation+1, *hosts[0].Poll) != nil {
+		t.Fatal("update delivered to a busy or re-enrolled host")
+	}
+	report.Statuses[0].Phase = Cleaned
+	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
+	if reply.Update == nil || reply.Update.Tag != update.Tag || reply.Update.Digest != update.Digest || reply.Update.ID == "" {
+		t.Fatalf("missing update: %+v", reply)
+	}
+	report.Inventory.Update.ID = reply.Update.ID
+	reply = Reply{}
+	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
+	hosts, err = registry.List(ctx)
+	if err != nil || controller.UpdateStatus(hosts[0]) != "Agent updated" || reply.Update != nil {
+		t.Fatal("expected a single delivery with a confirmed update")
+	}
+	report.Statuses = nil
 	postStatus(t, client, bootstrap, "/v1/enroll", enrollment{code, csr}, &response, 403)
 
 	command := Assignment{ID: "job-1", Profile: "general", JIT: base64.StdEncoding.EncodeToString([]byte("fictional jit input"))}
@@ -175,6 +203,34 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 	}
 	clock.Store(now.Add(16 * time.Minute).Unix())
 	postStatus(t, client, bootstrap, "/v1/enroll", enrollment{expired, csr}, &identity{}, 403)
+}
+
+func TestUpdateExpiresAndReportsFailures(t *testing.T) {
+	now := time.Now()
+	controller := NewController(nil, nil)
+	controller.now = func() time.Time { return now }
+	report := Poll{Version: Version, Resources: Resources{OS: "darwin", Arch: "arm64"}, Inventory: &Inventory{Update: &UpdateReport{}}}
+	item := HostRecord{Name: "mac", Enrollment: "enrolled", Generation: 1, SeenAt: now, Poll: &report}
+	update := AgentUpdate{Tag: "v1.2.3", Digest: "sha256:" + strings.Repeat("a", 64)}
+	if err := controller.QueueUpdate(item, update); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if controller.pollUpdate(item.Name, 1, report) != nil || controller.UpdateStatus(item) == UpdatePending {
+		t.Fatal("expired command still pending or delivered")
+	}
+	if err := controller.QueueUpdate(item, update); err != nil {
+		t.Fatal(err)
+	}
+	request := controller.pollUpdate(item.Name, 1, report)
+	if request == nil || controller.pollUpdate(item.Name, 1, report) != nil {
+		t.Fatal("expected exactly one delivery")
+	}
+	report.Inventory.Update = &UpdateReport{ID: request.ID, Failed: true}
+	controller.pollUpdate(item.Name, 1, report)
+	if !strings.Contains(controller.UpdateStatus(item), "failed") {
+		t.Fatal("failure not reported")
+	}
 }
 
 func TestLinuxAgentReportsProfileLimits(t *testing.T) {

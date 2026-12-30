@@ -16,7 +16,7 @@ export function useController() {
   const route = useRoute()
   const router = useRouter()
   const failed = ref('')
-  const offline = ref(false)
+  const connection = ref<'idle' | 'connecting' | 'live' | 'reconnecting' | 'stale'>('idle')
   const version = ref(0)
   let stream: EventSource | undefined
   let clock: number | undefined
@@ -28,7 +28,7 @@ export function useController() {
     request?.abort()
     stream?.close()
     stream = undefined
-    offline.value = false
+    connection.value = 'idle'
   }
   onUnmounted(stop)
 
@@ -37,17 +37,31 @@ export function useController() {
     query.set('view', view)
     const source = new EventSource('/api/events?' + query)
     stream = source
+    connection.value = 'connecting'
+    source.onopen = () => {
+      if (source === stream) connection.value = 'live'
+    }
     source.onmessage = (e) => {
       if (source !== stream) return
-      offline.value = false
-      ui.page = JSON.parse(e.data)
+      try {
+        const snapshot = JSON.parse(e.data)
+        if (!snapshot?.Title || snapshot.Title !== ui.page?.Title) {
+          connection.value = 'stale'
+          return
+        }
+        ui.page = snapshot
+        connection.value = 'live'
+      } catch {
+        // Keep the last good view and any open forms until a valid snapshot arrives.
+        connection.value = 'stale'
+      }
     }
     source.addEventListener('expired', () => {
       if (source === stream) void router.replace('/login')
     })
     source.onerror = () => {
       if (source !== stream) return
-      offline.value = true
+      connection.value = 'reconnecting'
       // A rejected reconnect (e.g. expired session) needs a normal status check.
       if (source.readyState === EventSource.CLOSED) void load()
     }
@@ -177,5 +191,5 @@ export function useController() {
       if (!current.signal.aborted) ui.busy = false
     }
   }
-  return { failed, offline, version, load, submit }
+  return { failed, connection, version, load, submit }
 }

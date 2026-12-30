@@ -56,7 +56,7 @@ type agentEngine interface {
 	report(context.Context, map[string]Profile) (Resources, error)
 }
 
-func runAgent(ctx context.Context, config agentConnection, data string, profiles map[string]Profile, parallel int,
+func runAgent(ctx context.Context, config agentConnection, data string, profiles map[string]Profile, parallel int, updater *agentUpdater,
 	makeEngine func(host, data string) agentEngine) error {
 	if err := os.MkdirAll(data, 0700); err != nil {
 		return err
@@ -76,6 +76,11 @@ func runAgent(ctx context.Context, config agentConnection, data string, profiles
 	defer lock.Close()
 	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return errors.New("agent state is already in use")
+	}
+	if updater != nil {
+		if err := updater.recoverTrial(); err != nil {
+			return err
+		}
 	}
 	log, daily, err := diagnostics.Open(data, "agent")
 	if err != nil {
@@ -149,8 +154,20 @@ func runAgent(ctx context.Context, config agentConnection, data string, profiles
 		handled := false
 		if err == nil {
 			cycle, cancel := context.WithTimeout(ctx, 20*time.Second)
-			handled, err = runCycle(cycle, client, transport, backend, exec, &lastMaintenance, &rules, log)
+			handled, err = runCycle(cycle, client, transport, backend, exec, &lastMaintenance, &rules, log, updater)
 			cancel()
+		}
+		if updater != nil && updater.trial != "" && err != nil {
+			// Let systemd or launchd restart the previously confirmed agent.
+			return fmt.Errorf("updated agent could not confirm startup: %w", err)
+		}
+		if updater != nil && updater.next != nil {
+			update := updater.next
+			updater.next = nil
+			log.Info("installing agent release", "tag", update.Tag)
+			installErr := updater.install(ctx, *update)
+			updater.report = UpdateReport{ID: update.ID, Failed: true}
+			log.Error("agent update failed", "error", installErr)
 		}
 		if err != nil && ctx.Err() == nil {
 			log.Warn("host agent will retry", "error", err)
@@ -169,7 +186,7 @@ func runAgent(ctx context.Context, config agentConnection, data string, profiles
 }
 
 func runCycle(ctx context.Context, client hostClient, transport *http.Client, backend agentEngine, exec *executor,
-	lastMaintenance *time.Time, rules **CacheRules, log *slog.Logger) (bool, error) {
+	lastMaintenance *time.Time, rules **CacheRules, log *slog.Logger, updater *agentUpdater) (bool, error) {
 	snapshot, err := backend.report(ctx, exec.profiles)
 	if err != nil {
 		return false, err
@@ -222,13 +239,29 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 		return false, err
 	}
 	var response Reply
-	_, pollErr := client.post(ctx, transport, "/v2/poll", Poll{Version: Version, Resources: snapshot, Statuses: statuses,
-		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds}}, &response)
+	report := Poll{Version: Version, Resources: snapshot, Statuses: statuses,
+		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds}}
+	if updater != nil {
+		report.Inventory.Update = &updater.report
+	}
+	_, pollErr := client.post(ctx, transport, "/v2/poll", report, &response)
 	if err := errors.Join(pollErr, exec.cleanup(ctx, statuses)); err != nil {
 		return false, err
 	}
 	if response.Version != Version {
 		return false, errors.New("unsupported controller protocol version")
+	}
+	if updater != nil && updater.trial != "" {
+		if err := updater.confirm(); err != nil {
+			return false, err
+		}
+	}
+	if response.Update != nil {
+		if updater == nil || response.Assignment != nil || !report.Idle() {
+			return false, errors.New("agent update not allowed")
+		}
+		updater.next = response.Update
+		return true, nil
 	}
 	if response.Cache != nil && (*rules == nil || response.Cache.Host != (*rules).Host ||
 		!maps.Equal(response.Cache.Profiles, (*rules).Profiles)) {

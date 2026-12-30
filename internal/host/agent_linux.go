@@ -17,18 +17,25 @@ import (
 
 type agentConfig struct {
 	agentConnection
-	DockerSocket     string             `json:"docker_socket"`
-	Profiles         map[string]Profile `json:"profiles"`
-	Parallel         int                `json:"parallel"`
-	TrustedDocker    bool               `json:"trusted_docker"`
-	CacheHelperImage string             `json:"cache_helper_image"`
+	DockerSocket        string             `json:"docker_socket"`
+	Profiles            map[string]Profile `json:"profiles"`
+	Parallel            int                `json:"parallel"`
+	LegacyTrustedDocker bool               `json:"trusted_docker,omitempty"`
+	CacheHelperImage    string             `json:"cache_helper_image"`
 }
 
 var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$`)
 
 var pinnedRunnerImage = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
-func RunAgent(ctx context.Context, configPath, data string) error {
+func RunAgent(ctx context.Context, configPath, data string, selfUpdate bool) error {
+	if selfUpdate && os.Geteuid() == 0 {
+		return errors.New("Linux agent self-updates require an unprivileged service account")
+	}
+	updater, err := openUpdater(data, selfUpdate)
+	if err != nil {
+		return err
+	}
 	config, err := loadAgent(configPath)
 	if err != nil {
 		return err
@@ -38,7 +45,7 @@ func RunAgent(ctx context.Context, configPath, data string) error {
 			return errors.New("managed profiles require agent UID and GID 10001")
 		}
 	}
-	return runAgent(ctx, config.agentConnection, data, config.Profiles, config.Parallel, func(host, data string) agentEngine {
+	return runAgent(ctx, config.agentConnection, data, config.Profiles, config.Parallel, updater, func(host, data string) agentEngine {
 		return &docker{socket: config.DockerSocket, host: host, data: data, gcImage: config.CacheHelperImage}
 	})
 }
@@ -107,14 +114,17 @@ func loadAgent(path string) (agentConfig, error) {
 		default:
 			return config, fmt.Errorf("profile %q has an unknown local cache kind", name)
 		}
-		if profile.DockerImage != "" {
-			if !config.TrustedDocker || profile.CacheKind != "general" || !imageName.MatchString(profile.DockerImage) ||
-				profile.DockerRAM < 128<<20 || profile.MemoryBytes <= profile.DockerRAM || profile.MemoryBytes-profile.DockerRAM < 128<<20 ||
-				profile.DockerMilliCPU <= 0 || profile.DockerMilliCPU >= profile.CPUs*1000 {
-				return config, fmt.Errorf("profile %q requires trusted Docker and separate daemon resources inside its local budget", name)
+		if profile.CacheKind == "general" {
+			if profile.DockerImage == "" {
+				profile.DockerImage = DefaultDockerImage
 			}
-		} else if profile.DockerRAM != 0 || profile.DockerMilliCPU != 0 {
-			return config, fmt.Errorf("profile %q has Docker limits without a daemon image", name)
+			if !imageName.MatchString(profile.DockerImage) || profile.MemoryBytes < MinGeneralMemory {
+				return config, fmt.Errorf("profile %q requires a valid Docker image and at least 256 MiB of shared memory", name)
+			}
+			profile.DockerRAM, profile.DockerMilliCPU = 0, 0
+			config.Profiles[name] = profile
+		} else if profile.DockerImage != "" || profile.DockerRAM != 0 || profile.DockerMilliCPU != 0 {
+			return config, fmt.Errorf("profile %q cannot run a private Docker daemon", name)
 		}
 	}
 	return config, nil

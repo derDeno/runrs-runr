@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import Button from 'primevue/button'
+import Checkbox from 'primevue/checkbox'
+import InputText from 'primevue/inputtext'
+import Textarea from 'primevue/textarea'
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import SettingsDialog from './SettingsDialog.vue'
@@ -19,21 +23,20 @@ const managing = ref<string>()
     <div class="row">
       <h2>{{ t('GitHub Apps and organizations') }}</h2>
       <div class="items">
-        <button type="button" class="secondary" aria-haspopup="dialog" @click="dialog = 'import'">
+        <Button class="secondary" aria-haspopup="dialog" @click="dialog = 'import'">
           {{ t('Import an existing GitHub App') }}
-        </button>
-        <button type="button" aria-haspopup="dialog" @click="dialog = 'create'">
+        </Button>
+        <Button aria-haspopup="dialog" @click="dialog = 'create'">
           <Icon name="plus" />
           {{ t('Create a GitHub App') }}
-        </button>
+        </Button>
       </div>
     </div>
     <p v-if="!page.Apps?.length">{{ t('No GitHub Apps configured.') }}</p>
     <div v-for="app in page.Apps" :key="app.Name" class="github-app">
       <div class="row">
         <h3>{{ app.Name }}</h3>
-        <button
-          type="button"
+        <Button
           class="secondary"
           aria-haspopup="dialog"
           :aria-label="t('Manage app') + ' (' + app.Name + ')'"
@@ -41,7 +44,7 @@ const managing = ref<string>()
         >
           <Icon name="sliders" />
           {{ t('Manage app') }}
-        </button>
+        </Button>
       </div>
       <div v-if="app.Installations?.length" class="settings-table">
         <table :aria-label="t('Organizations') + ' (' + app.Name + ')'">
@@ -120,7 +123,7 @@ const managing = ref<string>()
             </option>
           </select>
         </label>
-        <button>{{ t('Load repositories and runner groups') }}</button>
+        <Button type="submit">{{ t('Load repositories and runner groups') }}</Button>
       </form>
       <p v-else>
         {{ t('Install this App in the GitHub organization, then choose the organization again.') }}
@@ -131,7 +134,7 @@ const managing = ref<string>()
         <fieldset>
           <legend>{{ t('Private repositories for') }} {{ page.SelectedInstallation.Organization }}</legend>
           <label v-for="repo in page.Repositories" :key="repo.id" class="check">
-            <input type="checkbox" name="repositories" :value="repo.id" />
+            <Checkbox binary name="repositories" :value="repo.id" />
             {{ repo.name }}
           </label>
           <p v-if="!page.Repositories?.length">
@@ -150,7 +153,7 @@ const managing = ref<string>()
           </label>
           <label>
             {{ t('New group name') }}
-            <input name="group_name" value="runrs-runr" pattern="[a-z0-9][a-z0-9\-]{0,47}" />
+            <InputText name="group_name" model-value="runrs-runr" pattern="[a-z0-9][a-z0-9\-]{0,47}" />
           </label>
         </div>
         <ActionButton name="action" value="connect">
@@ -168,7 +171,7 @@ const managing = ref<string>()
       <div class="grid">
         <label>
           {{ t('App name') }}
-          <input
+          <InputText
             name="name"
             autofocus
             required
@@ -178,7 +181,7 @@ const managing = ref<string>()
         </label>
         <label>
           {{ t('Owning organization, optional') }}
-          <input
+          <InputText
             name="owner"
             pattern="[a-z0-9][a-z0-9\-]{0,47}"
             :placeholder="t('Leave empty for your GitHub account')"
@@ -186,7 +189,7 @@ const managing = ref<string>()
         </label>
       </div>
       <label class="check">
-        <input type="checkbox" name="multi_org" value="true" />
+        <Checkbox binary name="multi_org" value="true" />
         {{ t('Allow other organizations to install this GitHub App') }}
       </label>
     </SettingsDialog>
@@ -207,20 +210,20 @@ const managing = ref<string>()
       <div class="grid">
         <label>
           {{ t('Local app name') }}
-          <input name="name" autofocus required pattern="[a-z0-9][a-z0-9\-]{0,47}" />
+          <InputText name="name" autofocus required pattern="[a-z0-9][a-z0-9\-]{0,47}" />
         </label>
         <label>
           GitHub Client ID
-          <input name="client_id" required />
+          <InputText name="client_id" required />
         </label>
       </div>
       <label>
         {{ t('Private key (PEM)') }}
-        <textarea name="private_key" rows="4" required spellcheck="false"></textarea>
+        <Textarea name="private_key" rows="4" required spellcheck="false" />
       </label>
       <label>
         {{ t('Webhook secret') }}
-        <input name="webhook_secret" type="password" required autocomplete="off" />
+        <InputText name="webhook_secret" type="password" required autocomplete="off" />
       </label>
     </SettingsDialog>
   </section>

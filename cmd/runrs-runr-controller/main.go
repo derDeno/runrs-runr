@@ -185,6 +185,11 @@ func openRuntime(ctx context.Context, data string, settings github.Settings, con
 	}
 	observer.SetOperator(operator)
 	options.Observer, options.Store, options.Hosts = observer, operator, registry
+	options.Relay = relay
+	options.AgentRelease = func(ctx context.Context, platform string) (host.AgentUpdate, error) {
+		release, err := resolveHostRelease(ctx, buildinfo.Current(), platform)
+		return host.AgentUpdate{Tag: release.tag, Digest: release.agent.Digest}, err
+	}
 	active := runtime{webhooks: observer.WebhookHandler()}
 	var workers sync.WaitGroup
 	var planner *scheduler.Scheduler

@@ -97,7 +97,7 @@ func (o *Observer) Queue(r *http.Request, ui webui.Page) (dashboard, error) {
 	query := r.URL.Query()
 	page.Organization, page.Repository, page.Host, page.Profile = query.Get("organization"), query.Get("repository"), query.Get("host"), query.Get("profile")
 	page.Page = ui
-	if ui.Title == "Job queue" {
+	if ui.Title == "Jobs" {
 		page.Status = query.Get("status")
 	}
 	page.filter()

@@ -4,7 +4,8 @@ FROM ${RUNNER_BASE}
 ARG TARGETARCH
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ffmpeg python3 python3-pip python3-venv openssh-client xz-utils \
+      build-essential ffmpeg gh jq openssh-client python3 python3-pip python3-venv \
+      rsync sudo unzip wget xz-utils zip \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=docker_tools /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker_tools /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
@@ -25,4 +26,9 @@ RUN npm install --prefix /opt/playwright --no-audit --no-fund @playwright/test@1
     && chmod -R a+rX /opt/playwright \
     && npm cache clean --force \
     && rm -rf /var/lib/apt/lists/*
+RUN printf '%s\n' 'runner ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/runner \
+    && chmod 0440 /etc/sudoers.d/runner \
+    && visudo -c \
+    && ln -s /rr-engine/docker.sock /var/run/docker.sock
+LABEL io.runrs-runr.runner.sudo=true
 USER runner

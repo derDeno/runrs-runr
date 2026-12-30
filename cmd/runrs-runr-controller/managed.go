@@ -41,12 +41,11 @@ type managedApp struct {
 }
 
 type managedHost struct {
-	Platform      string
-	Profiles      []string
-	Parallel      int // Zero inherits the Linux default.
-	ProfileSlots  map[string]int
-	TrustedDocker bool
-	Accounts      map[int64]string
+	Platform     string
+	Profiles     []string
+	Parallel     int // Zero inherits the Linux default.
+	ProfileSlots map[string]int
+	Accounts     map[int64]string
 }
 
 func (h managedHost) runnerSlots(defaultSlots int) int {
