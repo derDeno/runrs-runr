@@ -135,12 +135,14 @@ form:not(.inline,.fields,.account,.filters) > button {justify-self: start}
 .bar {grid-column: 1/-1; background: var(--surface); border-bottom: 1px solid var(--line); padding: 0 1.55rem}
 .bar a {display: flex; color: var(--text); text-decoration: none}
 .bar .brand img {width: 30px; height: 30px}
-.toolbar, .connection, .connection-warning {display: flex; align-items: center}
+.toolbar, .connection-warning {display: flex; align-items: center}
 .toolbar {margin-left: auto; gap: 1rem}
-.connection {gap: .55rem; font-size: .86rem; font-weight: 550; color: var(--muted)}
-.connection::before {content: ""; flex: none; width: 7px; height: 7px; background: var(--amber); border-radius: 50%}
-.connection[data-connection=live]::before {background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb,var(--green) 14%,transparent)}
-.connection + .prefs {border-left: 1px solid var(--line); padding-left: 1rem}
+.toolbar .prefs {border-left: 1px solid var(--line); padding-left: 1rem}
+.toolbar .scheduling {font-size: .9rem; font-weight: 550; color: var(--text); white-space: nowrap}
+.scheduling span {width: 36px; padding: 3px; border-radius: 12px; background: var(--muted)}
+.scheduling span::before {content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--surface)}
+.scheduling[aria-checked=true] span {background: var(--green)}
+.scheduling[aria-checked=true] span::before {transform: translateX(16px)}
 .connection-warning {gap: .6rem; color: var(--amber); font-weight: 550; margin: 0 0 1rem}
 #menu {display: none}
 aside {background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0}
@@ -396,21 +398,22 @@ section > .row > .items {align-items: center}
   .layout {grid-template-columns: minmax(0,1fr); grid-template-rows: 60px minmax(0,1fr)}
   .bar {padding: 0 12px; gap: .5rem}
   .toolbar {gap: .6rem}
-  .connection + .prefs {padding-left: .6rem}
+  .toolbar .prefs {padding-left: .6rem}
   #menu {display: inline-flex}
   aside {display: none; position: fixed; inset: 60px 0 0; z-index: 2}
   .menu-open aside {display: flex}
   .menu-open #content {visibility: hidden}
   #content {scrollbar-gutter: auto}
 }
-@media (max-width: 570px) {
+@media (max-width: 640px) {
   .bar .prefs label {width: 37px}
   .bar select {color: transparent; appearance: none; padding: 0; background: var(--soft)}
   .bar option {color: var(--text)}
+}
+@media (max-width: 570px) {
   .brand {font-size: 1.12rem; gap: .5rem}
   .brand img {width: 29px; height: 29px}
   .content {padding: 21px 14px}
-  .connection:not([data-connection=live]) {display: none}
   .overview-heading {gap: .6rem}
   .overview-heading button span, .metrics svg {display: none}
   .overview-heading button {padding: .6rem}
@@ -434,9 +437,12 @@ section > .row > .items {align-items: center}
   input, select, textarea {font-size: 16px}
   .prefs select {font-size: .9rem}
 }
+@media (max-width: 450px) {
+  .bar .brand span {display: none}
+  .toolbar .prefs {border: none; padding: 0}
+  .toolbar .scheduling {padding-inline: 0}
+}
 @media (max-width: 370px) {
-  .connection {display: none}
-  .connection + .prefs {border: none; padding: 0}
   .metrics {grid-template-columns: 1fr}
   .metrics a {display: flex; justify-content: space-between; font-size: .93rem; padding: .5rem 1rem}
 }

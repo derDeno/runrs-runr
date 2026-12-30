@@ -57,6 +57,11 @@ type Page struct {
 	Links, Parents []Link
 }
 
+// Scheduling is included in authenticated views for the top bar.
+type Scheduling struct {
+	Pilot, Paused bool
+}
+
 func New(r *http.Request, title, csrf string, managed bool) Page {
 	p := Page{Title: title, CSRF: csrf, Managed: managed}
 	if csrf != "" {
@@ -85,7 +90,6 @@ func (p Page) Settings() []Link {
 	links := []Link{
 		{"Appearance", "/admin/appearance", "sun", "Language and color scheme"},
 		{"GitHub access", "/admin/github", "branch", "Connected organizations and repository access"},
-		{"Scheduling", "/admin/scheduling", "clock", "Pause or resume new jobs"},
 		{"Resource limits", "/admin/limits", "sliders", "Reserves, concurrency and cache"},
 	}
 	if p.Managed {

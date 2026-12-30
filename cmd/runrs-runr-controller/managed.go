@@ -385,7 +385,7 @@ func (m *managedServer) mayConfigure(ctx context.Context) error {
 			return err
 		}
 		if !policy.StartsPaused {
-			return errors.New("pause new starts in Administration before changing this configuration")
+			return errors.New("turn off Scheduling in the top bar before changing this configuration")
 		}
 		active, err := previous.hasActive(ctx)
 		if err != nil {

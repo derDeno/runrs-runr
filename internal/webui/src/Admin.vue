@@ -155,7 +155,6 @@ const fields = [
     </table>
   </div>
   <section v-else-if="!page.Pilot">
-    <h2 v-if="page.Title === 'Scheduling'">{{ t('New jobs') }}</h2>
     <p>{{ t('The controller is observing GitHub jobs.') }}</p>
     <template v-if="page.Managed">
       <p>{{ t('Connect an organization and configure a host to enable scheduling.') }}</p>
@@ -165,15 +164,6 @@ const fields = [
       </div>
     </template>
     <p v-else>{{ t('Enable pilot scheduling in the controller configuration to use these settings.') }}</p>
-  </section>
-  <section v-else-if="page.Title === 'Scheduling'">
-    <h2>{{ t('New jobs') }}</h2>
-    <form class="inline" method="post" action="/admin">
-      <span>{{ t(page.Paused ? 'New starts paused' : 'New starts enabled') }}</span>
-      <ActionButton name="action" :value="page.Paused ? 'resume' : 'pause'">
-        {{ t(page.Paused ? 'Resume starts' : 'Pause starts') }}
-      </ActionButton>
-    </form>
   </section>
   <template v-else-if="page.Title === 'Resource limits'">
     <p>

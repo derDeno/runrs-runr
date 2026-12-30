@@ -134,6 +134,7 @@ type setupAppView struct {
 }
 type setupView struct {
 	webui.Page
+	webui.Scheduling
 	AdminOrigin, AgentOrigin, WebhookOrigin string
 	AdminAccess                             string
 	Revision, Parallel                      int
@@ -181,6 +182,13 @@ func (m *managedServer) view(r *http.Request) setupView {
 		Revision: m.revision, AdminOrigin: cfg.AdminOrigin,
 		AgentOrigin: cfg.AgentOrigin, WebhookOrigin: cfg.WebhookOrigin,
 		Hosts: cfg.Hosts, Profiles: cfg.Profiles, Parallel: cfg.Parallel, Groups: cfg.Groups,
+	}
+	if active := m.active.Load(); active != nil && active.hasActive != nil {
+		if policy, err := m.policy.Read(r.Context()); err == nil {
+			view.Scheduling = webui.Scheduling{Pilot: true, Paused: policy.StartsPaused}
+		} else {
+			view.Notice, view.NoticeError = "operator settings unavailable", true
+		}
 	}
 	switch {
 	case cfg.ShareAdminOrigin:

@@ -187,7 +187,9 @@ const activeFilters = Object.values(filters).filter(Boolean).length
     </div>
     <section v-else>
       {{ t('Assignments appear when pilot scheduling is enabled.') }}
-      <RouterLink to="/admin/scheduling">{{ t('Scheduling') }}</RouterLink>
+      <RouterLink v-if="page.Managed" to="/admin/configuration?section=hosts">
+        {{ t('Host setup') }}
+      </RouterLink>
     </section>
   </template>
 </template>

@@ -130,7 +130,7 @@ it('submits the current filter values through the router and signs out via POST'
   organization.value = 'acme'
   organization.dispatchEvent(new Event('input'))
   fetch.mockResolvedValueOnce(json({ ...page, Organization: 'acme' }))
-  get('.fields button[type=submit]').click()
+  get('.filters button[type=submit]').click()
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
   expect(router.currentRoute.value.query).toMatchObject({ organization: 'acme', status: 'Queued' })
   fetch.mockResolvedValueOnce(json({ Redirect: '/login' }))
@@ -386,25 +386,69 @@ function mockLiveUpdates() {
   }
 }
 
-it('shows live status only for an open stream and preserves the last view during interruptions', async () => {
+it('toggles new starts in place and keeps the last confirmed state on errors', async () => {
+  const stream = mockLiveUpdates()
+  const page = { ...base, Title: 'Jobs', Pilot: true, Paused: false, Status: 'Queued' }
+  const { fetch, router } = await open('/jobs?status=Queued', page)
+  const toggle = get('header [role=switch]')
+  expect(toggle.textContent?.trim()).toBe('Scheduling')
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+  expect(get('a[href="/admin/scheduling"]')).toBeNull()
+  const filter = get('input[name=organization]') as HTMLInputElement
+  filter.value = 'draft'
+  filter.dispatchEvent(new Event('input'))
+  fetch.mockResolvedValueOnce(json({ Paused: true }))
+  toggle.click()
+  await vi.waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+  expect(fetch.mock.calls[1][0]).toBe('/api/admin')
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toEqual({ action: 'pause', csrf: 'token' })
+  expect(router.currentRoute.value.fullPath).toBe('/jobs?status=Queued')
+  expect(get('input[name=organization]')).toBe(filter)
+  expect(filter.value).toBe('draft')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(toggle.textContent?.trim()).toBe('Jobplanung')
+  expect(toggle.title).toBe('Starts fortsetzen')
+  fetch.mockResolvedValueOnce(json({ Notice: 'Rejected' }, 400))
+  toggle.click()
+  await vi.waitFor(() => expect(get('[role=alert]')?.textContent).toBe('Rejected'))
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  fetch.mockResolvedValueOnce(json({ Paused: false }))
+  toggle.click()
+  await vi.waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+  expect(get('#notification')).toBeNull()
+  expect(fetch.mock.calls[3][1].body.get('action')).toBe('resume')
+  stream.update({ ...page, Paused: true })
+  await nextTick()
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+})
+
+it('disables the scheduling switch in observe-only mode', async () => {
+  const { fetch } = await open('/admin/appearance', { ...base, Title: 'Appearance', Pilot: false })
+  const toggle = get('header [role=switch]') as HTMLButtonElement
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  expect(toggle.disabled).toBe(true)
+  toggle.click()
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('keeps live updates without a top bar badge and warns during interruptions', async () => {
   const stream = mockLiveUpdates()
   const page = { ...base, Title: 'Overview', Running: 2 }
   const { fetch, router } = await open('/', page)
-  expect(get('[data-connection=connecting]')).toBeTruthy()
+  expect(get('header').textContent).not.toContain('Connecting')
   stream.connected()
   await nextTick()
-  expect(get('[data-connection=live]').textContent).toBe('Live')
+  expect(get('header').textContent).not.toContain('Live')
   stream.disconnect()
   await nextTick()
-  expect(get('[data-connection=live]')).toBeNull()
   expect(get('main [role=status]').textContent).toContain('Connection lost')
   stream.invalid()
   await nextTick()
-  expect(get('[data-connection=stale]')).toBeTruthy()
+  expect(get('main [role=status]').textContent).toContain('Could not update this view')
   expect(get('.metrics a:nth-child(2) strong').textContent).toBe('2')
   stream.update({ ...page, Running: 3 })
   await nextTick()
-  expect(get('[data-connection=live]')).toBeTruthy()
   expect(get('main [role=status]')).toBeNull()
   expect(get('.metrics a:nth-child(2) strong').textContent).toBe('3')
   fetch.mockResolvedValueOnce(json({ ...base, Title: 'Appearance' }))
@@ -412,7 +456,7 @@ it('shows live status only for an open stream and preserves the last view during
   await vi.waitFor(() => expect(get('h1')?.textContent).toBe('Appearance'))
   stream.connected()
   await nextTick()
-  expect(get('[data-connection]')).toBeNull()
+  expect(get('header').textContent).not.toContain('Live')
 })
 
 it('keeps entered filters through collapse, language changes and live updates', async () => {

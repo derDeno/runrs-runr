@@ -5,6 +5,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useController } from './controller'
 import { useUI, t } from './store'
 import Icon from './Icon.vue'
+import ActionButton from './ActionButton.vue'
 import Toast from './Toast.vue'
 import Preferences from './Preferences.vue'
 import { useRoute } from 'vue-router'
@@ -13,12 +14,7 @@ const route = useRoute()
 const ui = useUI()
 const { failed, connection, version, load, submit } = useController()
 const menu = ref(false)
-const connectionLabels = {
-  connecting: 'Connecting…',
-  live: 'Live',
-  reconnecting: 'Reconnecting…',
-  stale: 'Update failed',
-}
+const scheduling = computed(() => !!ui.page?.Pilot && !ui.page.Paused)
 const breadcrumbs = computed(() => {
   const page = ui.page
   if (!page?.Parents?.length) return []
@@ -107,21 +103,27 @@ function closeMenu() {
         >
           <Icon :name="menu ? 'close' : 'menu'" />
         </Button>
-        <RouterLink to="/">
+        <RouterLink to="/" aria-label="runrs-runr">
           <span class="brand">
             <img src="/assets/mark.svg" alt="" width="34" height="34" />
-            runrs-runr
+            <span>runrs-runr</span>
           </span>
         </RouterLink>
         <div class="toolbar">
-          <span
-            v-if="connection !== 'idle'"
-            class="connection"
-            :data-connection="connection"
-            aria-live="polite"
-          >
-            {{ t(connectionLabels[connection]) }}
-          </span>
+          <form class="fields" method="post" action="/admin">
+            <ActionButton
+              class="plain scheduling"
+              role="switch"
+              :aria-checked="scheduling"
+              :disabled="!ui.page.Pilot"
+              :title="t(!ui.page.Pilot ? 'Observe only' : scheduling ? 'Pause starts' : 'Resume starts')"
+              name="action"
+              :value="scheduling ? 'pause' : 'resume'"
+            >
+              {{ t('Scheduling') }}
+              <span aria-hidden="true"></span>
+            </ActionButton>
+          </form>
           <Preferences />
         </div>
       </header>

@@ -46,19 +46,20 @@ type limitView struct {
 var adminPages = map[string]string{
 	"/admin": "Settings", "/admin/hosts": "Hosts", "/admin/audit": "Audit log",
 	"/admin/appearance": "Appearance", "/admin/github": "GitHub access",
-	"/admin/scheduling": "Scheduling", "/admin/limits": "Resource limits",
+	"/admin/limits": "Resource limits",
 }
 
 type managementPage struct {
 	webui.Page
-	ControllerBuild         buildinfo.Info
-	HostTimeoutSeconds      int
-	RunnerTimeoutSeconds    int
-	Pilot, Paused, HasHosts bool
-	Connections             []connectionView
-	Hosts                   []hostView
-	Limits                  []limitView
-	History                 []control.Audit
+	webui.Scheduling
+	ControllerBuild      buildinfo.Info
+	HostTimeoutSeconds   int
+	RunnerTimeoutSeconds int
+	HasHosts             bool
+	Connections          []connectionView
+	Hosts                []hostView
+	Limits               []limitView
+	History              []control.Audit
 }
 
 func (s *Server) management(r *http.Request, path string) (managementPage, error) {
@@ -72,7 +73,8 @@ func (s *Server) management(r *http.Request, path string) (managementPage, error
 		HostTimeoutSeconds:   int(state.HostTimeout() / time.Second),
 		RunnerTimeoutSeconds: int(state.RunnerTimeout() / time.Second),
 		Page:                 webui.New(r, adminPages[path], CSRF(r), s.Managed),
-		Pilot:                s.Scheduler != nil, Paused: state.StartsPaused, HasHosts: s.Hosts != nil,
+		Scheduling:           webui.Scheduling{Pilot: s.Scheduler != nil, Paused: state.StartsPaused},
+		HasHosts:             s.Hosts != nil,
 	}
 	if path == "/admin" || path == "/admin/github" {
 		for _, connection := range s.Observer.Connections() {
@@ -158,11 +160,15 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	case "pause", "resume":
-		path = "/admin/scheduling"
+		paused := action == "pause"
 		err = s.Store.Change(ctx, audit, func(state *control.Settings) error {
-			state.StartsPaused = action == "pause"
+			state.StartsPaused = paused
 			return nil
 		})
+		if err == nil {
+			webui.JSON(w, http.StatusOK, map[string]bool{"Paused": paused})
+			return
+		}
 	case "connection", "repository", "pilot":
 		path = "/admin/github"
 		err = s.changeConnection(r, audit)
@@ -514,9 +520,15 @@ func (s *Server) runner(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	state, err := s.Store.Read(r.Context())
+	if err != nil {
+		http.Error(w, "operator settings unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	p := webui.New(r, "Assignment history", CSRF(r), s.Managed)
 	webui.JSON(w, http.StatusOK, struct {
 		webui.Page
+		webui.Scheduling
 		Items []github.AssignmentView
-	}{p, items})
+	}{p, webui.Scheduling{Pilot: true, Paused: state.StartsPaused}, items})
 }

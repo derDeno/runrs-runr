@@ -16,7 +16,7 @@ export function useController() {
   const route = useRoute()
   const router = useRouter()
   const failed = ref('')
-  const connection = ref<'idle' | 'connecting' | 'live' | 'reconnecting' | 'stale'>('idle')
+  const connection = ref<'reconnecting' | 'stale'>()
   const version = ref(0)
   let stream: EventSource | undefined
   let clock: number | undefined
@@ -28,7 +28,7 @@ export function useController() {
     request?.abort()
     stream?.close()
     stream = undefined
-    connection.value = 'idle'
+    connection.value = undefined
   }
   onUnmounted(stop)
 
@@ -37,9 +37,8 @@ export function useController() {
     query.set('view', view)
     const source = new EventSource('/api/events?' + query)
     stream = source
-    connection.value = 'connecting'
     source.onopen = () => {
-      if (source === stream) connection.value = 'live'
+      if (source === stream) connection.value = undefined
     }
     source.onmessage = (e) => {
       if (source !== stream) return
@@ -50,7 +49,7 @@ export function useController() {
           return
         }
         ui.page = snapshot
-        connection.value = 'live'
+        connection.value = undefined
       } catch {
         // Keep the last good view and any open forms until a valid snapshot arrives.
         connection.value = 'stale'
@@ -180,6 +179,10 @@ export function useController() {
         return
       }
       if (data.Notice) ui.notify(data.Notice, !res.ok || data.NoticeError)
+      if (res.ok && url.pathname === '/admin' && typeof data.Paused === 'boolean') {
+        ui.page = { ...ui.page, Paused: data.Paused }
+        ui.notice = undefined
+      }
       if (data.InstallCommand) ui.installer = data
       if (data.Invitation) {
         ui.invitation = { host: body.get('target')!, Invitation: data.Invitation, Command: data.Command }

@@ -7,6 +7,8 @@ export interface Link {
 export interface Page {
   Title: string
   Managed: boolean
+  Pilot: boolean
+  Paused: boolean
   CSRF: string
   Links: Link[]
   Parents: Link[] | null
@@ -51,7 +53,6 @@ interface Job {
   Waiting: { Reason: string; Hosts: string[] | null }
 }
 export interface Dashboard extends Page {
-  Pilot: boolean
   Queued: number
   Running: number
   Completed: number
@@ -133,8 +134,6 @@ export interface Admin extends Page {
   ControllerBuild: Build
   HostTimeoutSeconds: number
   RunnerTimeoutSeconds: number
-  Pilot: boolean
-  Paused: boolean
   HasHosts: boolean
   Hosts: Host[] | null
   Connections: Connection[] | null

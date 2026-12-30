@@ -115,6 +115,7 @@ func (s *Server) Handler() http.Handler {
 		add(path, s.page)
 	}
 	mux.Handle("GET /admin/agents", s.protected(http.RedirectHandler("/admin/hosts", http.StatusSeeOther)))
+	mux.Handle("GET /admin/scheduling", s.protected(http.RedirectHandler("/", http.StatusSeeOther)))
 	add("/admin/runner", s.runner)
 	mux.Handle("GET /api/events", s.protected(http.HandlerFunc(s.events)))
 	mux.Handle("POST /api/admin", s.protected(http.HandlerFunc(s.change)))

@@ -173,7 +173,7 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("management cookie lacks security attributes")
 	}
-	for _, path := range []string{"/", "/jobs", "/assignments", "/admin", "/admin/appearance", "/admin/hosts", "/runners", "/admin/github", "/admin/audit", "/admin/scheduling", "/admin/limits"} {
+	for _, path := range []string{"/", "/jobs", "/assignments", "/admin", "/admin/appearance", "/admin/hosts", "/runners", "/admin/github", "/admin/audit", "/admin/limits"} {
 		if result := request("GET", path, "", nil, nil); result.Code != 303 || result.Header().Get("Location") != "/login" {
 			t.Errorf("anonymous access to %s: %d", path, result.Code)
 		}
@@ -193,9 +193,12 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 			t.Errorf("unexpected API response for %s: %s", path, data.Body)
 		}
 	}
+	if old := request("GET", "/admin/scheduling", "", nil, cookie); old.Code != 303 || old.Header().Get("Location") != "/" {
+		t.Fatal("old scheduling bookmarks should lead to Overview")
+	}
 	page := request("GET", "/api/admin", "", nil, cookie)
 	var settingsPage managementPage
-	if err := json.Unmarshal(page.Body.Bytes(), &settingsPage); err != nil || settingsPage.CSRF == "" || len(settingsPage.Links) != 4 || !strings.Contains(page.Body.String(), "example-alpha") || !strings.Contains(page.Body.String(), "ControllerBuild") {
+	if err := json.Unmarshal(page.Body.Bytes(), &settingsPage); err != nil || settingsPage.CSRF == "" || len(settingsPage.Links) != 3 || !strings.Contains(page.Body.String(), "example-alpha") || !strings.Contains(page.Body.String(), "ControllerBuild") {
 		t.Fatalf("missing private settings: %d", page.Code)
 	}
 	if got := request("POST", "/api/admin", origin, url.Values{"action": {"pause"}}, cookie).Code; got != 403 {
@@ -205,8 +208,8 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	if got := request("POST", "/api/admin", "https://foreign.test", form, cookie).Code; got != 403 {
 		t.Fatalf("cross-origin write accepted: %d", got)
 	}
-	if got := request("POST", "/api/admin", origin, form, cookie).Code; got != 200 {
-		t.Fatalf("pause failed: %d", got)
+	if result := request("POST", "/api/admin", origin, form, cookie); result.Code != 200 || strings.TrimSpace(result.Body.String()) != `{"Paused":true}` {
+		t.Fatalf("pause failed: %d %s", result.Code, result.Body)
 	}
 	exclude := url.Values{"action": {"repository"}, "csrf": {settingsPage.CSRF}, "target": {"10"}, "repo": {"20"}, "value": {"false"}}
 	if result := request("POST", "/api/admin", origin, exclude, cookie); result.Code != 200 || !strings.Contains(result.Body.String(), "/admin/github?notice=saved") {
@@ -263,9 +266,15 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	done := make(chan struct{})
 	close(done)
 	server.Done = done
+	observer.SetOperator(store)
+	observer.SetAssignmentView(func(context.Context) ([]github.AssignmentView, error) { return nil, nil })
+	observer.SetPlacementView(func(context.Context) (map[github.JobKey]github.Placement, error) { return nil, nil })
 	stream := request("GET", "/api/events?view=/jobs&status=Queued", "", nil, cookie)
 	if !stream.Flushed || stream.Header().Get("Content-Type") != "text/event-stream" || !strings.Contains(stream.Body.String(), `"Status":"Queued"`) {
 		t.Fatalf("unexpected event stream: %s", stream.Body)
+	}
+	if !strings.Contains(stream.Body.String(), `"Pilot":true`) || !strings.Contains(stream.Body.String(), `"Paused":true`) {
+		t.Fatalf("missing scheduling state in job stream: %s", stream.Body)
 	}
 	db, err := sql.Open("sqlite", filepath.Join(dir, "hosts.db"))
 	if err != nil {

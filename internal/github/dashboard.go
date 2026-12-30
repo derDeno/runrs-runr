@@ -48,11 +48,11 @@ type dashboardSync struct {
 
 type dashboard struct {
 	webui.Page
+	webui.Scheduling
 	Queued, Running, Completed              int
 	Status                                  string
 	Jobs                                    []dashboardJob
 	Sync                                    []dashboardSync
-	Pilot                                   bool
 	Assignments                             []AssignmentView
 	Organization, Repository, Host, Profile string
 }
@@ -240,6 +240,7 @@ func (o *Observer) dashboard(ctx context.Context) (dashboard, error) {
 		if err != nil {
 			return page, err
 		}
+		page.Paused = policy.StartsPaused
 		for i := range page.Jobs {
 			job := &page.Jobs[i]
 			if job.State != queued {

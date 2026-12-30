@@ -141,7 +141,7 @@ jobs:
     <p>
       {{
         t(
-          'Before enabling starts under Scheduling, confirm that a private repository is selected and an approved host reports the requested profile. Save this workflow on the repository’s default branch. For the other profiles, use',
+          'Before turning on Scheduling in the top bar, confirm that a private repository is selected and an approved host reports the requested profile. Save this workflow on the repository’s default branch. For the other profiles, use',
         )
       }}
       <code>rr-linux</code>
