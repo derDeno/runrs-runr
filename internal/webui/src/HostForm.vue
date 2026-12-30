@@ -7,8 +7,14 @@ const { page, name } = defineProps<{ page: Config; name: string }>()
 const host = name ? (page.Hosts?.[name] ?? page.Host) : undefined
 const platform = ref(host?.Platform || 'linux-amd64')
 const mac = computed(() => platform.value === 'darwin-arm64')
-const selected = (key: string) => host?.Profiles?.includes(key) ?? false
-const general = ref(!name || selected('general'))
+const profiles = ['linux', 'general', 'android']
+const selected = ref([...(host?.Profiles ?? (name ? [] : ['general']))])
+const slots = ref<number | ''>(host?.Parallel || '')
+const total = computed(() => slots.value || page.Parallel || 1)
+const limits = ref<Record<string, number>>(
+  Object.fromEntries(profiles.map((key) => [key, Math.min(total.value, host?.ProfileSlots?.[key] || 1)])),
+)
+const supported = (key: string) => !mac.value && (key !== 'android' || platform.value === 'linux-amd64')
 
 // The controller saves by name, so adding a duplicate would overwrite the existing host.
 function validateName(event: Event) {
@@ -42,26 +48,64 @@ function validateName(event: Event) {
       </select>
     </label>
   </div>
+  <label v-if="!mac">
+    {{ t('Runner slots') }}
+    <input
+      name="host_parallel"
+      type="number"
+      min="1"
+      max="64"
+      v-model="slots"
+      :placeholder="t('Default') + ' (' + (page.Parallel || 1) + ')'"
+    />
+    <small>{{ t('All profiles share this limit. Leave it blank to use the network default.') }}</small>
+  </label>
   <fieldset>
     <legend>{{ t('Runner profiles') }}</legend>
-    <label class="check">
-      <input type="checkbox" name="profiles" value="linux" :checked="selected('linux')" :disabled="mac" />
-      {{ t('Linux base') }}
-    </label>
-    <label class="check">
-      <input type="checkbox" name="profiles" value="general" v-model="general" :disabled="mac" />
-      General
-    </label>
-    <label class="check">
-      <input
-        type="checkbox"
-        name="profiles"
-        value="android"
-        :checked="selected('android')"
-        :disabled="platform !== 'linux-amd64'"
-      />
-      Android (Linux x64)
-    </label>
+    <template v-for="profile in profiles" :key="profile">
+      <div class="profile-limit">
+        <label class="check">
+          <input
+            type="checkbox"
+            name="profiles"
+            :value="profile"
+            v-model="selected"
+            :disabled="!supported(profile)"
+          />
+          {{
+            profile === 'linux'
+              ? t('Linux base')
+              : profile === 'general'
+                ? 'General'
+                : 'Android (Linux x64)'
+          }}
+        </label>
+        <label v-if="supported(profile) && selected.includes(profile)">
+          {{ t('Max. runners') }}
+          <input
+            :name="'slots_' + profile"
+            type="number"
+            min="1"
+            :max="total"
+            :aria-label="t('Max. runners') + ' (' + profile + ')'"
+            v-model="limits[profile]"
+            required
+          />
+        </label>
+      </div>
+      <label
+        v-if="
+          supported(profile) &&
+          selected.includes(profile) &&
+          limits[profile] > page.Profiles?.[profile]?.parallel
+        "
+        class="check"
+      >
+        <input type="checkbox" :name="'raise_' + profile" value="true" />
+        {{ t('Raise the shared limit for this profile across all hosts') }}
+        ({{ page.Profiles[profile].parallel }} → {{ limits[profile] }})
+      </label>
+    </template>
     <label class="check">
       <input type="checkbox" name="profiles" value="macos" :checked="mac" :disabled="!mac" />
       macOS (Apple silicon)
@@ -72,7 +116,7 @@ function validateName(event: Event) {
         name="docker"
         value="true"
         :checked="host?.TrustedDocker"
-        :disabled="mac || !general"
+        :disabled="mac || !selected.includes('general')"
       />
       {{ t('Give trusted General jobs a private Docker daemon') }}
     </label>

@@ -54,7 +54,7 @@ jobs:
             <th>{{ t('CPU cores') }}</th>
             <th>{{ t('RAM (MiB)') }}</th>
             <th>{{ t('Minimum free disk (MiB)') }}</th>
-            <th>{{ t('Parallel slots') }}</th>
+            <th>{{ t('Limit across all hosts') }}</th>
             <th>{{ t('Actions') }}</th>
           </tr>
         </thead>
@@ -66,7 +66,7 @@ jobs:
             <td :data-label="t('CPU cores')">{{ item.cpus }}</td>
             <td :data-label="t('RAM (MiB)')">{{ mib(item.memory_bytes) }}</td>
             <td :data-label="t('Minimum free disk (MiB)')">{{ mib(item.min_free_bytes) }}</td>
-            <td :data-label="t('Parallel slots')">{{ item.parallel }}</td>
+            <td :data-label="t('Limit across all hosts')">{{ item.parallel }}</td>
             <td>
               <EditButton @click="editing = name" />
             </td>
@@ -96,7 +96,7 @@ jobs:
           <input name="disk_mib" type="number" min="1" :value="mib(profile.min_free_bytes)" required />
         </label>
         <label>
-          {{ t('Concurrent jobs for this profile') }}
+          {{ t('Limit across all hosts') }}
           <input
             name="profile_parallel"
             type="number"

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -206,7 +207,7 @@ type Controller struct {
 	registry     *Registry
 	authority    *Authority
 	mu           sync.Mutex
-	commands     map[string]pendingAssignment
+	commands     map[string][]pendingAssignment
 	now          func() time.Time
 	startAllowed func(context.Context, int64) bool
 	cacheRules   func(context.Context, string) (CacheRules, error)
@@ -226,7 +227,7 @@ type pendingAssignment struct {
 }
 
 func NewController(registry *Registry, authority *Authority) *Controller {
-	return &Controller{registry: registry, authority: authority, commands: make(map[string]pendingAssignment), now: time.Now}
+	return &Controller{registry: registry, authority: authority, commands: make(map[string][]pendingAssignment), now: time.Now}
 }
 
 func (c *Controller) Handler() http.Handler {
@@ -264,20 +265,39 @@ func (c *Controller) setCommand(ctx context.Context, name string, generation int
 	if generation != 0 && current != generation {
 		return errors.New("host enrollment has changed")
 	}
-	if pending, occupied := c.commands[name]; occupied && pending.generation == current {
-		if generation == 0 || pending.assignment.ID != assignment.ID {
+	queue := c.commands[name]
+	if len(queue) > 0 && queue[0].generation != current {
+		queue = nil
+	}
+	for i, pending := range queue {
+		if generation == 0 {
 			return errors.New("host already has an undelivered assignment")
 		}
+		if pending.assignment.ID == assignment.ID {
+			if pending.assignment.Profile != assignment.Profile {
+				return errors.New("assignment profile changed")
+			}
+			queue[i].assignment = assignment
+			return nil
+		}
 	}
-	c.commands[name] = pendingAssignment{assignment, current}
+	if len(queue) >= MaxRunnerSlots {
+		return errors.New("host command queue is full")
+	}
+	c.commands[name] = append(queue, pendingAssignment{assignment, current})
 	return nil
 }
 
 func (c *Controller) Clear(name, id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if pending, ok := c.commands[name]; ok && pending.assignment.ID == id {
+	queue := slices.DeleteFunc(c.commands[name], func(p pendingAssignment) bool {
+		return p.assignment.ID == id
+	})
+	if len(queue) == 0 {
 		delete(c.commands, name)
+	} else {
+		c.commands[name] = queue
 	}
 }
 
@@ -459,22 +479,29 @@ func (c *Controller) poll(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if pending, ok := c.commands[name]; ok {
-		received := false
+	queue := slices.DeleteFunc(c.commands[name], func(pending pendingAssignment) bool {
+		if pending.generation != generation {
+			return true
+		}
 		for _, status := range report.Statuses {
 			if status.ID == pending.assignment.ID && status.Profile == pending.assignment.Profile &&
 				acknowledges(pending.assignment.action(), status.Phase) {
-				received = true
-				break
+				return true
 			}
 		}
-		startDenied := pending.assignment.action() == Start && c.startAllowed != nil &&
+		return pending.assignment.action() == Start && c.startAllowed != nil &&
 			!c.startAllowed(r.Context(), pending.assignment.PolicyRevision)
-		if received || pending.generation != generation || startDenied {
-			delete(c.commands, name)
-		} else {
-			reply.Assignment = &pending.assignment
-		}
+	})
+	if len(queue) == 0 {
+		delete(c.commands, name)
+	} else {
+		// v2 delivers one command per poll. Alternate retries so a delayed
+		// acknowledgement cannot hold up the other runner.
+		first := queue[0]
+		copy(queue, queue[1:])
+		queue[len(queue)-1] = first
+		c.commands[name] = queue
+		reply.Assignment = &queue[len(queue)-1].assignment
 	}
 	send(w, http.StatusOK, reply)
 }

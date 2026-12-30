@@ -87,12 +87,12 @@ func loadAgent(path string) (agentConfig, error) {
 	if config.Parallel == 0 {
 		config.Parallel = 1
 	}
-	if config.Parallel < 1 || config.Parallel > 2 || (config.CacheHelperImage != "" && !imageName.MatchString(config.CacheHelperImage)) {
+	if config.Parallel < 1 || config.Parallel > MaxRunnerSlots || (config.CacheHelperImage != "" && !imageName.MatchString(config.CacheHelperImage)) {
 		return config, errors.New("invalid Linux parallel limit or cache helper image")
 	}
 	for name, profile := range config.Profiles {
 		if !identifier.MatchString(name) || !imageName.MatchString(profile.Image) || profile.CPUs < 1 ||
-			profile.MemoryBytes < 6<<20 || profile.MinFreeBytes == 0 {
+			profile.MemoryBytes < 6<<20 || profile.MinFreeBytes == 0 || profile.Parallel < 0 || profile.Parallel > config.Parallel {
 			return config, fmt.Errorf("invalid local profile %q", name)
 		}
 		if profile.RunnerContract != "" && (profile.RunnerContract != RunnerContract || !pinnedRunnerImage.MatchString(profile.Image)) {
@@ -121,9 +121,12 @@ func loadAgent(path string) (agentConfig, error) {
 }
 
 func resources(profiles map[string]Profile, paths ...string) (Resources, error) {
-	snapshot := Resources{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
-	for name := range profiles {
+	snapshot := Resources{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), ProfileSlots: make(map[string]int)}
+	for name, profile := range profiles {
 		snapshot.Profiles = append(snapshot.Profiles, name)
+		if profile.Parallel > 1 {
+			snapshot.ProfileSlots[name] = profile.Parallel
+		}
 	}
 	sort.Strings(snapshot.Profiles)
 	raw, err := os.ReadFile("/proc/meminfo")

@@ -17,6 +17,49 @@ import (
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
+func TestHostRunnerSlots(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.AgentOrigin = "https://controller.test"
+	cfg.Parallel = 2
+	r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
+	r.PostForm = url.Values{"name": {"lab"}, "platform": {"linux-amd64"}, "profiles": {"general", "android"}}
+	for _, slots := range []string{"1", "", "2"} {
+		r.PostForm.Set("host_parallel", slots)
+		if err := updateHost(r, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		want := 2
+		if slots == "1" {
+			want = 1
+		}
+		if got := cfg.Hosts["lab"].runnerSlots(cfg.Parallel); got != want {
+			t.Fatalf("host_parallel %q: got %d slots, want %d", slots, got, want)
+		}
+	}
+	for _, slots := range []string{"0", "65", "invalid"} {
+		r.PostForm.Set("host_parallel", slots)
+		if updateHost(r, &cfg) == nil {
+			t.Fatalf("accepted host_parallel %q", slots)
+		}
+	}
+	r.PostForm.Set("host_parallel", "3")
+	for _, slots := range []string{"0", "4", "invalid"} {
+		r.PostForm.Set("slots_general", slots)
+		if updateHost(r, &cfg) == nil {
+			t.Fatalf("accepted slots_general %q", slots)
+		}
+	}
+	r.PostForm.Set("slots_general", "2")
+	if err := updateHost(r, &cfg); err != nil || cfg.Profiles["general"].Parallel != 1 || cfg.Hosts["lab"].ProfileSlots["general"] != 2 {
+		t.Fatalf("local edit must preserve the shared profile limit: %v", err)
+	}
+	_, pilot, err := cfg.runtimeSettings()
+	legacy := host.Resources{Parallel: 2, Profiles: []string{"general", "android"}}
+	if err != nil || pilot.RunnerProfileSlots("lab", "general", legacy) != 1 {
+		t.Fatal("an old agent must remain limited to one runner per profile")
+	}
+}
+
 func TestBootstrapWindowAndOrigin(t *testing.T) {
 	server := &managedServer{deadline: time.Now().Add(setupWindow)}
 	const publishedAddress = "http://192.0.2.10:5014"

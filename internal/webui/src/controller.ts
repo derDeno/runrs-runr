@@ -33,7 +33,7 @@ export function useController() {
   onUnmounted(stop)
 
   function live(view: string, query: URLSearchParams) {
-    if (!['/overview', '/jobs', '/assignments', '/admin/hosts', '/admin/agents'].includes(view)) return
+    if (!['/overview', '/jobs', '/assignments', '/admin/hosts', '/runners'].includes(view)) return
     query.set('view', view)
     const source = new EventSource('/api/events?' + query)
     stream = source
@@ -95,7 +95,7 @@ export function useController() {
       }
       if (current.signal.aborted) return
       // One clock keeps ages moving even when the event stream sends only keepalives.
-      if (path === '/admin/hosts' || path === '/admin/agents' || path === '/assignments') {
+      if (path === '/admin/hosts' || path === '/runners' || path === '/assignments') {
         const serverTime = Date.parse(res.headers.get('Date') ?? '')
         const offset = Number.isFinite(serverTime) ? serverTime - Date.now() : 0
         const tick = () => {

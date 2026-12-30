@@ -172,7 +172,7 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("management cookie lacks security attributes")
 	}
-	for _, path := range []string{"/", "/jobs", "/assignments", "/admin", "/admin/appearance", "/admin/hosts", "/admin/agents", "/admin/github", "/admin/audit", "/admin/scheduling", "/admin/limits"} {
+	for _, path := range []string{"/", "/jobs", "/assignments", "/admin", "/admin/appearance", "/admin/hosts", "/runners", "/admin/github", "/admin/audit", "/admin/scheduling", "/admin/limits"} {
 		if result := request("GET", path, "", nil, nil); result.Code != 303 || result.Header().Get("Location") != "/login" {
 			t.Errorf("anonymous access to %s: %d", path, result.Code)
 		}
@@ -275,15 +275,17 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 		('linux-02',0,'123',0), ('linux-03',0,'456',1)`); err != nil {
 		t.Fatal(err)
 	}
-	agents := request("GET", "/api/admin/agents", "", nil, cookie)
-	var agentPage managementPage
-	if err := json.Unmarshal(agents.Body.Bytes(), &agentPage); err != nil || agentPage.Title != "Agents" ||
-		len(agentPage.Hosts) != 1 || agentPage.Hosts[0].Name != "linux-02" {
-		t.Fatalf("expected only the enrolled agent: %s", agents.Body)
+	if old := request("GET", "/admin/agents", "", nil, cookie); old.Code != 303 || old.Header().Get("Location") != "/admin/hosts" {
+		t.Fatal("old agent bookmarks should lead to Hosts")
 	}
-	stream = request("GET", "/api/events?view=/admin/agents", "", nil, cookie)
-	if !stream.Flushed || !strings.Contains(stream.Body.String(), `"name":"linux-02"`) || strings.Contains(stream.Body.String(), "linux-01") {
-		t.Fatalf("unexpected agent stream: %s", stream.Body)
+	if _, err := db.ExecContext(ctx, `UPDATE hosts SET last_seen=unixepoch(),report=? WHERE name='linux-02'`,
+		`{"version":2,"resources":{"os":"linux","cpus":4,"parallel":3},"statuses":[{"id":"rr-1","phase":"running","profile":"general"},{"id":"rr-2","phase":"cleaned"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	stream = request("GET", "/api/events?view=/runners", "", nil, cookie)
+	if !stream.Flushed || !strings.Contains(stream.Body.String(), `"Host":"linux-02"`) ||
+		!strings.Contains(stream.Body.String(), `"RunnerOnline":true`) || strings.Contains(stream.Body.String(), "rr-2") {
+		t.Fatalf("unexpected runner stream: %s", stream.Body)
 	}
 	if got := request("POST", "/api/logout", origin, form, cookie).Code; got != 200 {
 		t.Fatalf("logout failed: %d", got)

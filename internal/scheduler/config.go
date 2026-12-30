@@ -1,13 +1,17 @@
 package scheduler
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"time"
+
+	"github.com/derDeno/runrs-runr/internal/host"
 )
 
 type Profile struct {
@@ -18,12 +22,25 @@ type Profile struct {
 }
 
 type Config struct {
-	Installations   []int64             `json:"installations"`
-	Hosts           map[string][]string `json:"hosts"`
-	Profiles        map[string]Profile  `json:"profiles"`
-	IdleTimeout     string              `json:"idle_timeout"`
-	ParallelPerHost int                 `json:"parallel_per_host"`
+	Installations   []int64                   `json:"installations"`
+	Hosts           map[string][]string       `json:"hosts"`
+	Profiles        map[string]Profile        `json:"profiles"`
+	IdleTimeout     string                    `json:"idle_timeout"`
+	ParallelPerHost int                       `json:"parallel_per_host"`
+	HostSlots       map[string]int            `json:"host_slots,omitempty"`
+	ProfileSlots    map[string]map[string]int `json:"profile_slots,omitempty"`
 	idle            time.Duration
+}
+
+// RunnerSlots respects the agent's current capacity while a configuration
+// change is waiting to be applied on the host. Older agents report zero.
+func (c Config) RunnerSlots(name string, reported int) int {
+	return min(cmp.Or(c.HostSlots[name], c.ParallelPerHost), max(1, reported))
+}
+
+func (c Config) RunnerProfileSlots(name, profile string, res host.Resources) int {
+	reported := max(1, res.ProfileSlots[profile])
+	return min(c.RunnerSlots(name, res.Parallel), reported, cmp.Or(c.ProfileSlots[name][profile], reported))
 }
 
 var identifier = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
@@ -51,8 +68,20 @@ func (c *Config) validate() error {
 	if c.ParallelPerHost == 0 {
 		c.ParallelPerHost = 1
 	}
-	if c.ParallelPerHost < 1 || c.ParallelPerHost > 2 {
-		return errors.New("parallel_per_host must be one or two")
+	if c.ParallelPerHost < 1 || c.ParallelPerHost > host.MaxRunnerSlots {
+		return fmt.Errorf("parallel_per_host must be between 1 and %d", host.MaxRunnerSlots)
+	}
+	for name, slots := range c.HostSlots {
+		if len(c.Hosts[name]) == 0 || slots < 1 || slots > host.MaxRunnerSlots {
+			return fmt.Errorf("invalid slot limit for host %q", name)
+		}
+	}
+	for name, profiles := range c.ProfileSlots {
+		for profile, slots := range profiles {
+			if !slices.Contains(c.Hosts[name], profile) || slots < 1 || slots > host.MaxRunnerSlots {
+				return fmt.Errorf("invalid profile limit for %q on host %q", profile, name)
+			}
+		}
 	}
 	seen := map[int64]bool{}
 	for _, id := range c.Installations {

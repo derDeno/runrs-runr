@@ -57,7 +57,8 @@ function openApproval(name: string) {
             <th>{{ t('Host name') }}</th>
             <th>Status</th>
             <th>{{ t('Connection') }}</th>
-            <th>{{ t('Agent slots') }}</th>
+            <th>{{ t('Runner profiles') }}</th>
+            <th>{{ t('Runner slots') }}</th>
             <th>{{ t('Last contact') }}</th>
             <th>{{ t('Actions') }}</th>
           </tr>
@@ -68,6 +69,10 @@ function openApproval(name: string) {
               <strong>{{ host.name }}</strong>
               <small v-if="host.report">
                 {{ host.report.resources.os }} / {{ host.report.resources.arch }}
+              </small>
+              <small v-if="host.report">
+                {{ t('Agent build') }}
+                <code>{{ host.report.inventory?.agent?.version || t('unknown') }}</code>
               </small>
             </td>
             <td>
@@ -91,13 +96,31 @@ function openApproval(name: string) {
             </td>
             <td :data-label="t('Connection')">
               <OnlineBadge
-                v-if="host.enrollment === 'enrolled'"
+                v-if="host.enrollment === 'enrolled' && (host.last_seen || host.report)"
                 :online="host.Fresh"
                 :offline-since="host.OfflineSince"
               />
+              <span v-else-if="host.enrollment === 'enrolled'">{{ t('Awaiting first report') }}</span>
               <span v-else>—</span>
             </td>
-            <td :data-label="t('Agent slots')">{{ host.report?.resources.parallel ?? '—' }}</td>
+            <td :data-label="t('Runner profiles')">
+              <div v-if="host.report?.resources.profiles?.length" class="items">
+                <span v-for="profile in host.report.resources.profiles" :key="profile">
+                  {{ profile }} × {{ host.report.resources.profile_slots?.[profile] || 1 }}
+                </span>
+              </div>
+              <span v-else>—</span>
+            </td>
+            <td :data-label="t('Runner slots')">
+              <RouterLink
+                v-if="host.report"
+                :to="{ path: '/runners', query: { host: host.name } }"
+                :title="t('Runners')"
+              >
+                {{ host.report.resources.parallel || 1 }}
+              </RouterLink>
+              <span v-else>—</span>
+            </td>
             <td :data-label="t('Last contact')">
               <span v-if="host.last_seen">
                 <ReportAge :at="host.last_seen" />
@@ -162,7 +185,7 @@ function openApproval(name: string) {
             </td>
           </tr>
           <tr v-if="!page.Hosts?.length">
-            <td colspan="6">{{ t('No hosts registered.') }}</td>
+            <td colspan="7">{{ t('No hosts registered.') }}</td>
           </tr>
         </tbody>
       </table>

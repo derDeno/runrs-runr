@@ -68,7 +68,7 @@ func open(ctx context.Context, path string, config Config, gh gitHub, hosts inve
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
-	db, err := sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema)
+	db, err := sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -537,8 +537,12 @@ func profileCount(active []reservation, profile string) int {
 	return count
 }
 
-func (s *Scheduler) hostMaximum(agent host.HostRecord) int {
-	return maximum(min(s.config.ParallelPerHost, max(1, agent.Poll.Resources.Parallel)), s.policy.Hosts[agent.Name].Parallel)
+func (s *Scheduler) hostMaximum(agent host.HostRecord, policy control.Snapshot) int {
+	return maximum(s.config.RunnerSlots(agent.Name, agent.Poll.Resources.Parallel), policy.Hosts[agent.Name].Parallel)
+}
+
+func (s *Scheduler) profileMaximum(agent host.HostRecord, profile string, policy control.Snapshot) int {
+	return maximum(s.config.RunnerProfileSlots(agent.Name, profile, agent.Poll.Resources), policy.HostProfiles[agent.Name][profile].Parallel)
 }
 
 func (s *Scheduler) hostHasRoom(agent host.HostRecord, profile string, active []reservation, own string, policy control.Snapshot) bool {
@@ -560,23 +564,27 @@ func (s *Scheduler) hostHasRoom(agent host.HostRecord, profile string, active []
 			holds[status.ID] = status.Profile
 		}
 	}
-	limit := maximum(min(s.config.ParallelPerHost, max(1, agent.Poll.Resources.Parallel)), policy.Hosts[agent.Name].Parallel)
-	if len(holds) >= limit {
+	if len(holds) >= s.hostMaximum(agent, policy) {
 		return false
 	}
 	budget := s.config.Profiles[profile]
 	whole, general, local := policy.Hosts[agent.Name], policy.Profiles[profile], policy.HostProfiles[agent.Name][profile]
 	cpus, memory := budget.CPUs+whole.ReserveCPU+general.ReserveCPU+local.ReserveCPU, budget.MemoryBytes
+	same := 0
 	for _, held := range holds {
 		other, known := s.config.Profiles[held]
-		if !known || held == profile {
+		if !known {
 			return false
+		}
+		if held == profile {
+			same++
 		}
 		cpus += other.CPUs
 		memory += other.MemoryBytes
 	}
 	res := agent.Poll.Resources
-	if cpus > res.CPUs || !covers(res.FreeRAM, pendingMemory, budget.MemoryBytes, whole.ReserveRAM, general.ReserveRAM, local.ReserveRAM) {
+	if same >= s.profileMaximum(agent, profile, policy) || cpus > res.CPUs ||
+		!covers(res.FreeRAM, pendingMemory, budget.MemoryBytes, whole.ReserveRAM, general.ReserveRAM, local.ReserveRAM) {
 		return false
 	}
 	if res.TotalRAM != 0 && !covers(res.TotalRAM, memory, whole.ReserveRAM, general.ReserveRAM, local.ReserveRAM) {

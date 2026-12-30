@@ -36,11 +36,8 @@ const access = ref(page.AdminAccess)
           </small>
         </label>
         <label>
-          {{ t('Parallel jobs per Linux host') }}
-          <select name="parallel" :value="page.Parallel">
-            <option value="1">1</option>
-            <option value="2">2</option>
-          </select>
+          {{ t('Default runner slots per Linux host') }}
+          <input name="parallel" type="number" min="1" max="64" required :value="page.Parallel" />
         </label>
       </div>
       <details :open="page.AdminAccess !== 'shared' || page.NoticeError">

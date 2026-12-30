@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -174,6 +175,103 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 	}
 	clock.Store(now.Add(16 * time.Minute).Unix())
 	postStatus(t, client, bootstrap, "/v1/enroll", enrollment{expired, csr}, &identity{}, 403)
+}
+
+func TestLinuxAgentReportsProfileLimits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-agent.json")
+	for _, tc := range []struct {
+		total, general int
+		valid          bool
+	}{{2, 0, true}, {3, 2, true}, {64, 64, true}, {65, 1, false}, {2, 3, false}, {3, -1, false}} {
+		cfg := agentConfig{
+			agentConnection: agentConnection{Controller: "https://controller.test", CAFile: "ca.crt"},
+			DockerSocket:    "/var/run/docker.sock",
+			Parallel:        tc.total,
+			Profiles: map[string]Profile{
+				"general": {Image: "fixture:1", Parallel: tc.general, CPUs: 1, MemoryBytes: 64 << 20, MinFreeBytes: 1},
+			},
+		}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		config, err := loadAgent(path)
+		if (err == nil) != tc.valid {
+			t.Fatalf("unexpected validation for %+v: %v", tc, err)
+		}
+		if err != nil {
+			continue
+		}
+		res, err := resources(config.Profiles)
+		res.Parallel = config.Parallel
+		if err != nil || res.ProfileSlots["general"] != tc.general || !(Poll{Version: Version, Resources: res}).valid() {
+			t.Fatalf("incorrect agent capacity for %+v: %+v %v", tc, res, err)
+		}
+	}
+}
+
+func TestOneAgentReceivesConcurrentRunnerStarts(t *testing.T) {
+	ctx := t.Context()
+	registry, err := OpenRegistry(ctx, filepath.Join(t.TempDir(), "hosts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	if _, err := registry.db.ExecContext(ctx, `INSERT INTO hosts(name,deadline,serial,last_seen) VALUES ('lab',0,'1',1)`); err != nil {
+		t.Fatal(err)
+	}
+	controller := NewController(registry, nil)
+	cert := &x509.Certificate{Subject: pkix.Name{CommonName: "lab"}, SerialNumber: big.NewInt(1)}
+	report := Poll{Version: Version, Resources: Resources{
+		OS: "linux", Arch: "amd64", CPUs: 4, Parallel: 3, Profiles: []string{"general", "android"}, ProfileSlots: map[string]int{"general": 2},
+	}}
+	for _, name := range []string{"general-1", "android", "general-2"} {
+		profile, _, _ := strings.Cut(name, "-")
+		id := "job-" + name
+		report.Statuses = append(report.Statuses, Status{ID: id, Profile: profile, Phase: Prepared})
+		start := Assignment{ID: id, Profile: profile, Action: Start, JIT: base64.StdEncoding.EncodeToString([]byte(id))}
+		if err := controller.Command(ctx, "lab", 1, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll := func(want string) {
+		t.Helper()
+		body, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/v2/poll", bytes.NewReader(body))
+		req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}, VerifiedChains: [][]*x509.Certificate{{cert}}}
+		w := httptest.NewRecorder()
+		controller.poll(w, req)
+		var reply Reply
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil {
+			t.Fatalf("poll failed: %d", w.Code)
+		}
+		if want == "" {
+			if reply.Assignment != nil {
+				t.Fatal("retained an acknowledged or canceled start")
+			}
+			return
+		}
+		a := reply.Assignment
+		profile, _, _ := strings.Cut(want, "-")
+		if a == nil || a.Profile != profile || a.ID != "job-"+want || a.JIT != base64.StdEncoding.EncodeToString([]byte(a.ID)) {
+			t.Fatalf("expected the %s runner's own start command", want)
+		}
+	}
+	poll("general-1")
+	poll("android") // General has yet to acknowledge its start.
+	poll("general-2")
+	report.Statuses[0].Phase = Running
+	poll("android")
+	controller.Clear("lab", "job-general-2")
+	poll("android")
+	report.Statuses[1].Phase = Running
+	poll("")
 }
 
 func TestRegistrationOnlyAnnouncesAcceptedKey(t *testing.T) {

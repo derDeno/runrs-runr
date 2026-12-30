@@ -22,6 +22,7 @@ var tasksSchema string
 var cacheSchema string
 
 type Profile struct {
+	Parallel       int    `json:"parallel,omitempty"`
 	Image          string `json:"image"`
 	RunnerContract string `json:"runner_contract,omitempty"`
 	CPUs           int    `json:"cpus"`
@@ -205,12 +206,17 @@ func (e *executor) accept(ctx context.Context, command Assignment, resources Res
 		return nil
 	}
 	if profile.CacheKind != "" {
-		profile.sandbox = cacheKey(command, profile)
 		var confirmed string
 		if err := e.db.QueryRowContext(ctx, "SELECT cache_key FROM tasks WHERE id=?", command.ID).Scan(&confirmed); err != nil {
 			return err
 		}
-		if confirmed != profile.sandbox {
+		for slot := 0; slot < max(1, profile.Parallel); slot++ {
+			if confirmed == slotCacheKey(command, profile, slot) {
+				profile.sandbox = confirmed
+				break
+			}
+		}
+		if profile.sandbox == "" {
 			status.Phase, status.Reason = Blocked, "cache namespace changed after preparation"
 			return e.set(ctx, status)
 		}
@@ -246,13 +252,17 @@ func (e *executor) fits(ctx context.Context, command Assignment, profile Profile
 	}
 	defer rows.Close()
 	count, cpu, memory, pendingMemory, pendingDisk := 0, profile.CPUs, profile.MemoryBytes, profile.MemoryBytes, profile.MinFreeBytes
+	same := 0
 	for rows.Next() {
 		var name, phase string
 		if err := rows.Scan(&name, &phase); err != nil {
 			return "", err
 		}
 		if name == command.Profile {
-			return "local profile is already occupied", nil
+			same++
+			if same >= max(1, profile.Parallel) {
+				return "local profile is already occupied", nil
+			}
 		}
 		other, exists := e.profiles[name]
 		if !exists {
@@ -282,6 +292,15 @@ func (e *executor) fits(ctx context.Context, command Assignment, profile Profile
 }
 
 func cacheKey(command Assignment, profile Profile) string {
+	return slotCacheKey(command, profile, 0)
+}
+
+func slotCacheKey(command Assignment, profile Profile, slot int) string {
+	// Keep the original cache for the first runner. Concurrent runners need
+	// exclusive writable package caches and private Docker data directories.
+	if slot > 0 {
+		profile.CacheVersion += fmt.Sprintf("\x00slot-%d", slot)
+	}
 	digest := sha256.Sum256([]byte(profile.CacheVersion + "\x00" + profile.Image + "\x00" + profile.DockerImage))
 	return fmt.Sprintf("i%d-%s-%s-%x", command.InstallationID, command.Profile, runtime.GOARCH, digest[:8])
 }
@@ -292,7 +311,27 @@ func (e *executor) trackCache(ctx context.Context, command Assignment, profile P
 		return err
 	}
 	defer tx.Rollback()
-	key := cacheKey(command, profile)
+	var key string
+	if err := tx.QueryRowContext(ctx, "SELECT cache_key FROM tasks WHERE id=?", command.ID).Scan(&key); err != nil {
+		return err
+	}
+	if key == "" {
+		for slot := 0; slot < max(1, profile.Parallel); slot++ {
+			candidate := slotCacheKey(command, profile, slot)
+			var busy bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE cache_key=?
+				AND phase NOT IN ('cleaned','rejected'))`, candidate).Scan(&busy); err != nil {
+				return err
+			}
+			if !busy {
+				key = candidate
+				break
+			}
+		}
+		if key == "" {
+			return errors.New("all cache slots are occupied")
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO cache_usage (key,profile,last_used,max_bytes,max_hours) VALUES (?,?,unixepoch(),?,?)
 		ON CONFLICT(key) DO UPDATE SET last_used=unixepoch(),max_bytes=excluded.max_bytes,max_hours=excluded.max_hours`,
 		key, command.Profile, command.CacheBytes, command.CacheHours); err != nil {

@@ -2,6 +2,7 @@
 import { t } from './store'
 import type { Dashboard } from './api'
 import Jobs from './Jobs.vue'
+import Runners from './Runners.vue'
 import { reactive } from 'vue'
 import Icon from './Icon.vue'
 import OnlineBadge from './OnlineBadge.vue'
@@ -115,7 +116,8 @@ const keys = ['Organization', 'Repository', 'Host', 'Profile'] as const
         {{ t('Reset') }}
       </RouterLink>
     </form>
-    <template v-if="page.Title === 'Job queue'">
+    <Runners v-if="page.Title === 'Runners'" :page="page" />
+    <template v-else-if="page.Title === 'Job queue'">
       <p>{{ t('Includes up to 50 completed jobs per repository.') }}</p>
       <Jobs :page="page" />
     </template>

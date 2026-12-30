@@ -47,7 +47,7 @@ function formatBytes(bytes: number) {
         </dd>
       </div>
       <div>
-        <dt>{{ t('Agent slots') }}</dt>
+        <dt>{{ t('Runner slots') }}</dt>
         <dd>{{ resources.parallel ?? '—' }}</dd>
       </div>
     </dl>
@@ -85,7 +85,7 @@ function formatBytes(bytes: number) {
       </thead>
       <tbody>
         <tr v-for="profile in profiles" :key="profile">
-          <th scope="row">{{ profile }}</th>
+          <th scope="row">{{ profile }} × {{ resources.profile_slots?.[profile] || 1 }}</th>
           <td v-if="images.length" :data-label="t('Image build')">
             <span v-if="runners[profile]?.image && !runners[profile].image_id" class="missing-image">
               {{ t('Local image unavailable') }}

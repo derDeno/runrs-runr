@@ -12,6 +12,7 @@ import (
 )
 
 const Version = 2
+const MaxRunnerSlots = 64
 
 //go:embed runner_contract
 var runnerContractFile string
@@ -38,6 +39,7 @@ type Resources struct {
 	WorkRoot       string            `json:"work_root,omitempty"`
 	TotalRAM       uint64            `json:"total_ram_bytes,omitempty"`
 	Parallel       int               `json:"parallel,omitempty"`
+	ProfileSlots   map[string]int    `json:"profile_slots,omitempty"`
 	Installations  []int64           `json:"installations,omitempty"`
 	Toolchains     map[string]string `json:"toolchains,omitempty"`
 	ToolchainError string            `json:"toolchain_error,omitempty"`
@@ -112,8 +114,13 @@ type CacheRules struct {
 
 func (p Poll) valid() bool {
 	r := p.Resources
-	if p.Version != Version || r.CPUs <= 0 || r.Parallel < 0 || r.Parallel > 2 || (r.OS != "linux" && r.OS != "darwin") {
+	if p.Version != Version || r.CPUs <= 0 || r.Parallel < 0 || r.Parallel > MaxRunnerSlots || (r.OS != "linux" && r.OS != "darwin") {
 		return false
+	}
+	for name, slots := range r.ProfileSlots {
+		if r.OS != "linux" || !identifier.MatchString(name) || slots < 1 || slots > max(1, r.Parallel) {
+			return false
+		}
 	}
 	if r.OS == "darwin" {
 		if (r.Arch != "amd64" && r.Arch != "arm64") || r.Parallel != 1 || r.WorkRoot == "" || r.DockerRoot != "" ||

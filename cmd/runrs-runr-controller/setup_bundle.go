@@ -64,7 +64,7 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 				script = linuxProfileUpdate
 			}
 		}
-		config["docker_socket"], config["parallel"] = "/var/run/docker.sock", cfg.Parallel
+		config["docker_socket"], config["parallel"] = "/var/run/docker.sock", entry.runnerSlots(cfg.Parallel)
 		profiles := make(map[string]host.Profile)
 		var pulls []string
 		for _, name := range entry.Profiles {
@@ -75,6 +75,9 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 			}
 			local := host.Profile{Image: image, RunnerContract: host.RunnerContract,
 				CPUs: p.CPUs, MemoryBytes: p.MemoryBytes, MinFreeBytes: p.MinFreeBytes}
+			if slots := entry.profileSlots(name, cfg.Parallel); slots > 1 {
+				local.Parallel = slots
+			}
 			if name != "linux" {
 				local.CacheKind = name
 				local.CacheVersion = map[string]string{

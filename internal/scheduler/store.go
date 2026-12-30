@@ -23,6 +23,9 @@ var historySchema string
 //go:embed 004_host_profiles.sql
 var hostProfilesSchema string
 
+//go:embed 005_runner_slots.sql
+var runnerSlotsSchema string
+
 type phase string
 
 const (
@@ -82,11 +85,13 @@ func (s *Scheduler) reserve(ctx context.Context, agent host.HostRecord, job gith
 	if occupied >= maximum(s.config.Profiles[job.Profile].Parallel, s.policy.Profiles[job.Profile].Parallel) {
 		return nil
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM reservations WHERE host = ? AND phase != 'closed'", agent.Name).
-		Scan(&occupied); err != nil {
+	var same int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE profile = ?)
+		FROM reservations WHERE host = ? AND phase != 'closed'`, job.Profile, agent.Name).
+		Scan(&occupied, &same); err != nil {
 		return err
 	}
-	if occupied >= s.hostMaximum(agent) {
+	if occupied >= s.hostMaximum(agent, s.policy) || same >= s.profileMaximum(agent, job.Profile, s.policy) {
 		return nil
 	}
 	var random [16]byte
@@ -169,13 +174,14 @@ func (s *Scheduler) View(ctx context.Context) ([]github.AssignmentView, error) {
 		item := github.AssignmentView{
 			ID: r.id, Organization: r.organization, Profile: r.profile, Host: r.host, Phase: string(r.phase), Reason: r.reason,
 			Updated: r.changed.UTC().Format("2006-01-02 15:04:05 UTC"), RunnerID: r.runner, JobID: r.actualJob,
-			RepositoryID: r.actualRepo,
+			RepositoryID: r.actualRepo, InstallationID: r.installation,
 		}
 		agent := findHost(agents, r.host)
 		if r.phase != closed && agent.Generation == r.generation && agent.Poll != nil {
 			status := statusOf(agent, r.id)
 			if status.ID != "" {
 				item.RunnerLastSeen = agent.LastSeen
+				item.RunnerPhase = status.Phase
 			}
 			if status.Phase == host.Running {
 				item.RunnerOnline = agent.ReportFresh(now, runnerTimeout)

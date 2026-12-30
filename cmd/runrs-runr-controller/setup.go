@@ -356,8 +356,8 @@ func updateNetwork(r *http.Request, next *managedConfig) error {
 		return errors.New("select an administrator access mode")
 	}
 	parallel, err := strconv.Atoi(value(r, "parallel"))
-	if err != nil || (parallel != 1 && parallel != 2) {
-		return errors.New("select one or two parallel jobs per Linux host")
+	if err != nil || parallel < 1 || parallel > host.MaxRunnerSlots {
+		return errors.New("choose between 1 and 64 runner slots per Linux host")
 	}
 	next.WebhookOrigin = controllerOrigin
 	next.AgentOrigin = agentOrigin
@@ -418,6 +418,32 @@ func updateHost(r *http.Request, next *managedConfig) error {
 		return errors.New("save the agent HTTPS address first")
 	}
 	h := managedHost{Platform: platform, Profiles: profiles, TrustedDocker: value(r, "docker") == "true"}
+	if slots := value(r, "host_parallel"); slots != "" {
+		n, err := strconv.Atoi(slots)
+		if platform == "darwin-arm64" || err != nil || n < 1 || n > host.MaxRunnerSlots {
+			return errors.New("choose between 1 and 64 runner slots per Linux host")
+		}
+		h.Parallel = n
+	}
+	h.ProfileSlots = make(map[string]int)
+	for _, profile := range profiles {
+		n := 1
+		if raw := value(r, "slots_"+profile); raw != "" {
+			var err error
+			n, err = strconv.Atoi(raw)
+			if err != nil || n < 1 || n > h.runnerSlots(next.Parallel) {
+				return errors.New("profile slots must be between 1 and the host limit")
+			}
+		}
+		h.ProfileSlots[profile] = n
+	}
+	for profile, n := range h.ProfileSlots {
+		budget := next.Profiles[profile]
+		if n > budget.Parallel && value(r, "raise_"+profile) == "true" {
+			budget.Parallel = n
+			next.Profiles[profile] = budget
+		}
+	}
 	if platform == "darwin-arm64" {
 		h.Accounts = make(map[int64]string)
 		used := make(map[string]bool)

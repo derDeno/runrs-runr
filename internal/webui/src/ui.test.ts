@@ -125,7 +125,44 @@ it('keeps only compatible profiles when switching host platforms', async () => {
   platform.dispatchEvent(new Event('change'))
   await nextTick()
   expect(new FormData(form).getAll('profiles')).toEqual(['macos'])
+  expect(new FormData(form).has('host_parallel')).toBe(false)
   expect(get('[name=docker]').hasAttribute('disabled')).toBe(true)
+})
+
+it('saves total and per-profile limits without silently raising shared budgets', async () => {
+  const { fetch } = await open('/admin/configuration?section=hosts', {
+    ...base,
+    Title: 'Host setup',
+    Hosts: { lab: { Platform: 'linux-amd64', Profiles: ['general'], Parallel: 0 } },
+    Profiles: { general: { parallel: 1 }, android: { parallel: 1 } },
+    Parallel: 1,
+  })
+  expect(get('td[data-label="Runner slots"]').textContent).toBe('1')
+  clickEditButton('Edit host')
+  await nextTick()
+  const slots = get('[name=host_parallel]') as HTMLInputElement
+  expect(slots.placeholder).toBe('Default (1)')
+  get('[name=profiles][value=android]').click()
+  slots.value = '3'
+  slots.dispatchEvent(new Event('input'))
+  await nextTick()
+  const general = get('[name=slots_general]') as HTMLInputElement
+  expect(general.max).toBe('3')
+  general.value = '2'
+  general.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect((get('[name=raise_general]') as HTMLInputElement).checked).toBe(false)
+  get('[name=raise_general]').click()
+  fetch.mockResolvedValueOnce(json({ Notice: 'Settings saved' }))
+  get('button[value=host]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  const body = fetch.mock.calls[1][1].body
+  expect(body.get('name')).toBe('lab')
+  expect(body.getAll('profiles')).toEqual(['general', 'android'])
+  expect(body.get('host_parallel')).toBe('3')
+  expect(body.get('slots_general')).toBe('2')
+  expect(body.get('slots_android')).toBe('1')
+  expect(body.get('raise_general')).toBe('true')
 })
 
 it('edits the selected host, resets on cancel and keeps failed submissions in the dialog', async () => {
@@ -530,40 +567,79 @@ it('keeps elapsed report times moving without polling and clears timeout dates o
   expect(get('dialog').textContent).not.toContain('Seit')
 })
 
-it('lists agents with live reports and keeps the selected agent details up to date', async () => {
+it('redirects old agent links to hosts and keeps agent details up to date', async () => {
   const { update } = mockLiveUpdates()
-  const page = { ...base, Title: 'Agents', Parents: null, HasHosts: true }
+  const page = { ...base, Title: 'Hosts', Parents: null, HasHosts: true }
   const report = {
-    resources: { os: 'linux', arch: 'amd64', parallel: 2, profiles: ['general', 'android'] },
+    resources: { parallel: 3, profiles: ['general', 'android'], profile_slots: { general: 2 } },
     inventory: { agent: { version: 'v1' } },
   }
   const last_seen = '2026-03-01T10:00:00Z'
   const host = { name: 'lab', enrollment: 'enrolled', Fresh: true, last_seen, report }
-  const { fetch } = await open('/admin/agents', { ...page, Hosts: [host, { name: 'new' }] })
-  expect(fetch.mock.calls[0][0]).toBe('/api/admin/agents')
-  expect(get('aside [aria-current=page]').getAttribute('href')).toBe('/admin/agents')
+  const { fetch } = await open('/admin/agents', {
+    ...page,
+    Hosts: [host, { name: 'new', enrollment: 'enrolled' }],
+  })
+  expect(fetch.mock.calls[0][0]).toBe('/api/admin/hosts')
+  expect(get('aside [aria-current=page]').getAttribute('href')).toBe('/admin/hosts')
+  expect(get('aside a[href="/admin/agents"]')).toBeNull()
   expect(get('tbody [data-online=true]').textContent).toBe('Online')
   expect(get('tbody time').getAttribute('datetime')).toBe(last_seen)
   expect(get('tbody code').textContent).toBe('v1')
-  expect(get('td[data-label="Agent slots"]').textContent).toBe('2')
+  expect(get('td[data-label="Runner slots"]').textContent).toBe('3')
   const profiles = get('td[data-label="Runner profiles"]').querySelectorAll('span')
-  expect(Array.from(profiles, (profile) => profile.textContent)).toEqual(['general', 'android'])
+  expect(Array.from(profiles, (profile) => profile.textContent)).toEqual(['general × 2', 'android × 1'])
   expect(get('tbody tr:last-child').textContent).toContain('Awaiting first report')
-  get('button[aria-label="Details (lab)"]').click()
+  get('button[aria-label="Details"]').click()
   await nextTick()
   expect(get('dialog').textContent).toContain('v1')
   useUI().preference('lang', 'de')
   update({ ...page, Hosts: [{ ...host, Fresh: false, report: { resources: report.resources } }] })
   await nextTick()
-  expect(get('h1').textContent).toBe('Agenten')
+  expect(get('h1').textContent).toBe('Hosts')
   expect(get('tbody [data-online=false]').textContent).toBe('Offline')
   expect(get('tbody code').textContent).toBe('unbekannt')
   expect(get('dialog').textContent).not.toContain('v1')
   update({ ...page, Hosts: null })
   await nextTick()
   expect(get('dialog')).toBeNull()
-  expect(get('tbody').textContent).toContain('Keine Agenten registriert.')
-  expect(get('tbody a').getAttribute('href')).toBe('/admin/hosts')
+  expect(get('tbody').textContent).toContain('Keine Hosts registriert.')
+})
+
+it('shows live runner jobs and a separate queue with eligible hosts', async () => {
+  const { update } = mockLiveUpdates()
+  const job = {
+    Name: 'Build',
+    URL: 'https://github.com/acme/app/actions/runs/1/job/2',
+    Organization: 'acme',
+    Repository: 'app',
+  }
+  const runner = {
+    ID: 'rr-1',
+    Host: 'lab',
+    Profile: 'general',
+    RunnerOnline: true,
+    RunnerPhase: 'running',
+    CurrentJob: job,
+  }
+  const page = {
+    ...base,
+    Title: 'Runners',
+    Queued: 1,
+    Jobs: [{ ...job, Name: 'Next', State: 'Queued', Waiting: { Hosts: ['lab'] } }],
+  }
+  await open('/runners', { ...page, Assignments: [runner] })
+  expect(get('aside [aria-current=page]').getAttribute('href')).toBe('/runners')
+  expect(get('table[aria-label=Runners] [data-online=true]')).toBeTruthy()
+  expect(get('td[data-label="Current job"] a').getAttribute('href')).toBe(job.URL)
+  expect(get('table[aria-label=Runners]').textContent).not.toContain('Next')
+  expect(get('table:not([aria-label]) tbody').textContent).toContain('Next')
+  expect(get('table:not([aria-label]) tbody').textContent).toContain('lab')
+  useUI().preference('lang', 'de')
+  update({ ...page, Assignments: [{ ...runner, RunnerOnline: false }] })
+  await nextTick()
+  expect(get('tbody [data-online=false]').textContent).toBe('Offline')
+  expect(get('td[data-label="Aktueller Job"]').textContent).toContain('Zuletzt bekannter Job')
 })
 
 it('marks every runner offline when the host goes offline while the report stays open', async () => {
@@ -642,9 +718,9 @@ it('shows reported slots in the host list and groups long identifiers in the liv
   }
   const host = { name: 'lab', enrollment: 'enrolled', report: { resources: { parallel: 2 }, inventory } }
   await open('/admin/hosts', { ...page, Hosts: [host, { name: 'new', enrollment: 'invited' }] })
-  expect(get('thead').textContent).toContain('Agent slots')
-  expect(get('td[data-label="Agent slots"]').textContent).toBe('2')
-  expect(get('tr:last-child td[data-label="Agent slots"]').textContent).toBe('—')
+  expect(get('thead').textContent).toContain('Runner slots')
+  expect(get('td[data-label="Runner slots"]').textContent).toBe('2')
+  expect(get('tr:last-child td[data-label="Runner slots"]').textContent).toBe('—')
   get('button[aria-label="Details"]').click()
   await nextTick()
   expect(get('dialog table').textContent).toContain('Local image unavailable')
@@ -658,8 +734,8 @@ it('shows reported slots in the host list and groups long identifiers in the liv
   useUI().preference('lang', 'de')
   update({ ...page, Hosts: [{ ...host, report: { ...host.report, resources: { parallel: 1 } } }] })
   await nextTick()
-  expect(get('td[data-label="Agentenplätze"]').textContent).toBe('1')
-  expect(reportValue('Agentenplätze')).toBe('1')
+  expect(get('td[data-label="Runner-Slots"]').textContent).toBe('1')
+  expect(reportValue('Runner-Slots')).toBe('1')
   expect(get('dialog details[open] summary').textContent).toBe('Technische Details')
 })
 

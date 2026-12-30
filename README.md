@@ -54,9 +54,15 @@ If an installed host shows **Expired**, select **Invite again** in its row. Repl
 
 ### Update profiles on an enrolled Linux host
 
+Use one agent per machine. **Runner slots** sets the total number of simultaneous runners on a Linux host (1–64). Leave it blank to inherit the default from **Network**. **Max. runners** sets each selected profile's share of that capacity. For example, on Linux x64, set the total to 3, General to 2 and Android to 1. Profile limits can add up to more than the total. The scheduler also checks available CPU, RAM, disk space and any lower limits under **Resource limits**. macOS keeps one slot.
+
+The shared limit in **Runner profiles** applies across all hosts. If you request more runners than it allows, the host editor offers to raise that limit. Leave the checkbox clear to keep the shared limit. Existing host configurations default to one runner per profile.
+
 1. Pause starts under **Scheduling** and wait for active jobs to finish cleanup.
-2. Under **Settings → Host setup**, edit the host, select all profiles it should offer and save. Choose **Generate install command** in the same row.
-3. Run the one-time **Update runner profiles** command on that host within 15 minutes. Keep starts paused until you see the new profiles in a fresh report under **Operations → Hosts**. Then resume starts.
+2. If two agents already run on the machine, identify the enrollment used by `runrs-runr-agent.service`. Drain the other enrollment and stop its separate service. The update only changes the managed service.
+3. Before enabling more than two slots or multiple runners of one profile, upgrade the controller and the Linux agent to a release with per-profile limits. On a managed host, use the matching Linux agent archive for the host architecture, verify its checksum, extract it, and install the binary with `sudo install -o root -g root -m 0755 ./runrs-runr-agent /usr/local/bin/runrs-runr-agent`. The profile update restarts the service.
+4. Under **Settings → Host setup**, edit the host you are keeping, select its profiles and runner limits, and save. Choose **Generate install command** in the same row.
+5. Run the one-time **Update runner profiles** command on that host within 15 minutes. Keep starts paused until a fresh report under **Operations → Hosts** shows the expected profiles and runner slots. Then resume starts.
 
 The script uses OpenSSL to check the enrolled host key, verifies the controller CA and pulls the images for all selected profiles. It replaces `/etc/runrs-runr/host-agent.json` with the managed configuration, including the saved resource limits, and restarts the existing systemd service. Local edits are preserved only in `host-agent.json.bak`. If the restart check fails, the script restores the previous configuration. The agent binary, enrollment, keys and caches stay in place. No new approval is needed.
 
@@ -85,7 +91,9 @@ Both timers start when the controller receives a valid agent report. Once a host
 
 The time since the last report updates every second. For a timeout, the offline timestamp is the last report time plus the current timeout. For runners, the shorter of the two timeouts applies. Runner timestamps appear only when the latest report includes that assignment. A reported exit has no timeout timestamp.
 
-Open **Operations → Agents** to compare the last reported builds, profiles and slots across enrolled hosts. Offline agents stay in the list. Select the eye icon under **Agents** or **Hosts** to see the full report.
+Open **Operations → Hosts** to compare the last reported agent builds, profiles and slot counts. The eye icon opens the full report. Select a host's slot count to view its runners and eligible waiting jobs.
+
+**Operations → Runners** shows current runner instances, including offline instances from stale reports. GitHub selects a job at pickup. The overview links the job currently in progress and shows waiting jobs separately in queue order, with eligible hosts and wait reasons when available. Unused capacity has no runner instance. **Assignments** retains recent closed assignments and their history.
 
 Linux profiles show the locally available image, its image ID and build, and the GitHub Actions runner version installed in it. The macOS profile reports the runner version from its local template. Older agents and images can show unknown version fields until they are updated. The controller build is shown under **Settings** and in the startup log. `hostctl -data=/state list` returns the host reports as JSON.
 
@@ -241,6 +249,8 @@ docker pull docker:29.10.2-dind
 General includes Node.js 24.12.0, npm, Python, FFmpeg, Playwright Chromium 1.62.1, and Docker CLI with Compose and Buildx. Match the repository's Playwright lockfile to the installed browser before running tests in the image. Use the runner's CPU limit for Playwright workers, for example `npm run test:e2e -- --workers="$RUNRS_RUNR_CPUS"`. The agent reports the runner's CPU share after deducting the Docker daemon budget. Android includes Flutter 3.50.1 with Dart, JDK 21, Android APIs 34 through 36, Build Tools 36.0.0, NDK 28.2.13676358, and CMake 3.22.1.
 
 Use the [agent example for both profiles](examples/linux-profiles-agent.json) and the [matching controller example](examples/linux-profiles-pilot.json). The managed agent and runner use UID and GID 10001 for their shared workspace and cache files. The example allows one General job and one Android job concurrently, with one job per profile on each host. Size CPU, RAM and free-disk thresholds for the actual host. The General budget includes the private Docker daemon.
+
+For file-based configuration, the Linux agent uses `parallel` for the total and `profiles.general.parallel` for the local General limit (default 1). In the pilot configuration, `host_slots` overrides `parallel_per_host` by host name, and `profile_slots` optionally caps each host and profile, for example `{"linux-01":{"general":2,"android":1}}`. The controller also enforces the agent's reported capacity and the shared `profiles.general.parallel` limit. Concurrent runners on the same profile have separate writable caches, including Docker storage. Later jobs can reuse freed caches.
 
 ### General on x64 and ARM64
 

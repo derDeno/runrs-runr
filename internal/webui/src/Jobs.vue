@@ -7,7 +7,7 @@ const { page } = defineProps<{ page: Dashboard }>()
 const full = page.Title === 'Job queue'
 </script>
 <template>
-  <div class="table">
+  <div class="table" :class="{ 'settings-table': page.Title === 'Runners' }">
     <table>
       <thead>
         <tr>
@@ -27,7 +27,7 @@ const full = page.Title === 'Job queue'
             <ExternalLink :href="job.URL">{{ job.Name }}</ExternalLink>
           </td>
           <td>{{ job.Organization }}/{{ job.Repository }}</td>
-          <td>{{ job.Profile }}</td>
+          <td :data-label="t('Profile')">{{ job.Profile }}</td>
           <td>
             <div class="items">
               <span class="tag" :data-state="job.State">{{ t(job.State) }}</span>

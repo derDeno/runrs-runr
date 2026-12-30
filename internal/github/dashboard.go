@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -35,6 +36,7 @@ type dashboardJob struct {
 	Host                                                     string
 	InstallationID                                           int64
 	Waiting                                                  Placement
+	queuedAt                                                 int64
 }
 
 type dashboardSync struct {
@@ -59,7 +61,11 @@ type AssignmentView struct {
 	ID, Organization, Profile, Host, Phase, Reason, Updated string
 	RunnerID, JobID, RepositoryID                           int64
 	RunnerOnline                                            bool
-	RunnerLastSeen, RunnerOfflineSince                      string `json:",omitempty"`
+	RunnerLastSeen, RunnerOfflineSince                      string        `json:",omitempty"`
+	InstallationID                                          int64         `json:"-"`
+	CurrentJob                                              *dashboardJob `json:",omitempty"`
+	RunnerPhase                                             string        `json:",omitempty"`
+	ReportOnly                                              bool          `json:",omitempty"`
 }
 
 type JobKey struct{ Installation, Repository, ID int64 }
@@ -108,20 +114,51 @@ func (o *Observer) Queue(r *http.Request, ui webui.Page) (dashboard, error) {
 	if ui.Title == "Overview" && len(page.Jobs) > 6 {
 		page.Jobs = page.Jobs[:6]
 	}
-	if ui.Title != "Assignments" {
-		page.Assignments = nil
-	} else {
+	switch ui.Title {
+	case "Runners":
+		page.runnerOverview()
+	case "Assignments":
 		page.Jobs = nil
+	default:
+		page.Assignments = nil
 	}
 	return page, nil
+}
+
+func (a AssignmentView) matchesJob(job dashboardJob) bool {
+	if a.InstallationID != job.InstallationID {
+		return false
+	}
+	if a.JobID != 0 {
+		return a.JobID == job.ID && a.RepositoryID == job.RepositoryID
+	}
+	// A webhook may arrive before the next scheduler tick records the job.
+	return a.Phase != "closed" && job.State == inProgress && a.RunnerID != 0 && a.RunnerID == job.RunnerID
+}
+
+func (d *dashboard) runnerOverview() {
+	d.Assignments = slices.DeleteFunc(d.Assignments, func(a AssignmentView) bool { return a.Phase == "closed" })
+	for i := range d.Assignments {
+		a := &d.Assignments[i]
+		for _, job := range d.Jobs {
+			if job.State == inProgress && a.matchesJob(job) && (job.RunnerID == 0 || a.RunnerID == job.RunnerID) {
+				a.CurrentJob = &job
+				break
+			}
+		}
+	}
+	d.Jobs = slices.DeleteFunc(d.Jobs, func(j dashboardJob) bool { return j.State != queued })
+	slices.SortFunc(d.Jobs, func(a, b dashboardJob) int {
+		return cmp.Or(cmp.Compare(a.queuedAt, b.queuedAt), cmp.Compare(a.ID, b.ID),
+			cmp.Compare(a.RepositoryID, b.RepositoryID), cmp.Compare(a.InstallationID, b.InstallationID))
+	})
 }
 
 func (d *dashboard) filter() {
 	var jobs []dashboardJob
 	for _, job := range d.Jobs {
 		for _, assignment := range d.Assignments {
-			if assignment.JobID == job.ID && assignment.RepositoryID == job.RepositoryID &&
-				assignment.Organization == job.Organization {
+			if assignment.matchesJob(job) {
 				job.Host = assignment.Host
 				break
 			}
@@ -141,7 +178,7 @@ func (d *dashboard) filter() {
 		if d.Repository != "" {
 			found := false
 			for _, job := range d.Jobs {
-				if assignment.JobID == job.ID && assignment.RepositoryID == job.RepositoryID && assignment.Organization == job.Organization {
+				if assignment.matchesJob(job) {
 					found = true
 					break
 				}
@@ -236,10 +273,10 @@ func (o *Observer) dashboard(ctx context.Context) (dashboard, error) {
 
 func (s jobStore) dashboardJobs(ctx context.Context, installation Installation, repo Repository) ([]dashboardJob, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT job_id, run_id, attempt, name, profile, state, conclusion, runner_id
+		SELECT job_id, run_id, attempt, name, profile, state, conclusion, runner_id, queued_at
 		FROM github_jobs WHERE installation_id = ? AND repository_id = ? AND state < 3
 		UNION ALL SELECT * FROM (
-			SELECT job_id, run_id, attempt, name, profile, state, conclusion, runner_id
+			SELECT job_id, run_id, attempt, name, profile, state, conclusion, runner_id, queued_at
 			FROM github_jobs WHERE installation_id = ? AND repository_id = ? AND state = 3
 			ORDER BY job_id DESC LIMIT 50
 		)`, installation.ID, repo.ID, installation.ID, repo.ID)
@@ -251,7 +288,7 @@ func (s jobStore) dashboardJobs(ctx context.Context, installation Installation, 
 	for rows.Next() {
 		job := dashboardJob{Organization: installation.Organization, Repository: repo.Name, RepositoryID: repo.ID, InstallationID: installation.ID}
 		var id, runID int64
-		if err := rows.Scan(&id, &runID, &job.Attempt, &job.Name, &job.Profile, &job.State, &job.Conclusion, &job.RunnerID); err != nil {
+		if err := rows.Scan(&id, &runID, &job.Attempt, &job.Name, &job.Profile, &job.State, &job.Conclusion, &job.RunnerID, &job.queuedAt); err != nil {
 			return nil, err
 		}
 		job.URL = fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d", installation.Organization, repo.Name, runID, id)

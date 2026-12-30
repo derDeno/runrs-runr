@@ -262,7 +262,19 @@ func TestEnrolledLinuxProfileUpdate(t *testing.T) {
 	})
 	m := &managedServer{registry: registry, config: defaultConfig()}
 	m.config.AgentOrigin, m.config.CACert = "https://controller.test", cert
-	m.config.Hosts["lab"] = managedHost{Platform: "linux-amd64", Profiles: []string{"general", "android"}}
+	edit := httptest.NewRequest("POST", "/api/admin/configuration", nil)
+	edit.PostForm = map[string][]string{
+		"name": {"lab"}, "platform": {"linux-amd64"}, "profiles": {"general", "android"}, "host_parallel": {"3"},
+		"slots_general": {"2"}, "slots_android": {"1"}, "raise_general": {"true"},
+	}
+	if err := updateHost(edit, &m.config); err != nil {
+		t.Fatal(err)
+	}
+	_, pilot, err := m.config.runtimeSettings()
+	if err != nil || pilot.RunnerSlots("lab", 4) != 3 || pilot.RunnerSlots("lab", 1) != 1 || pilot.ParallelPerHost != 1 ||
+		pilot.ProfileSlots["lab"]["general"] != 2 || pilot.Profiles["general"].Parallel != 2 || pilot.ProfileSlots["lab"]["android"] != 1 {
+		t.Fatalf("unexpected host capacity: %+v, %v", pilot, err)
+	}
 	issue := func() string {
 		t.Helper()
 		r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
@@ -348,9 +360,15 @@ mode=$1
 				}
 				return
 			}
-			var cfg struct{ Profiles map[string]host.Profile }
+			var cfg struct {
+				Parallel int
+				Profiles map[string]host.Profile
+			}
 			if err := json.Unmarshal(data, &cfg); err != nil {
 				t.Fatal(err)
+			}
+			if cfg.Parallel != 3 || len(cfg.Profiles) != 2 || cfg.Profiles["general"].Parallel != 2 {
+				t.Fatalf("expected three runner slots and two profiles on one agent: %+v", cfg)
 			}
 			for _, name := range []string{"general", "android"} {
 				image := cfg.Profiles[name].Image
@@ -358,8 +376,8 @@ mode=$1
 					t.Errorf("missing image for %s: %s", name, out)
 				}
 			}
-			if !strings.Contains(string(out), "restart runrs-runr-agent.service") {
-				t.Errorf("missing restart: %s", out)
+			if strings.Count(string(out), "restart runrs-runr-agent.service") != 1 {
+				t.Errorf("expected a single agent restart: %s", out)
 			}
 		})
 	}

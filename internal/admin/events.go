@@ -8,12 +8,47 @@ import (
 	"strings"
 	"time"
 
+	"github.com/derDeno/runrs-runr/internal/github"
+	"github.com/derDeno/runrs-runr/internal/host"
 	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 func (s *Server) snapshot(r *http.Request, path string) (any, error) {
 	if title, ok := dashboards[path]; ok {
-		return s.Observer.Queue(r, webui.New(r, title, CSRF(r), s.Managed))
+		page, err := s.Observer.Queue(r, webui.New(r, title, CSRF(r), s.Managed))
+		if err != nil || path != "/runners" || s.Hosts == nil {
+			return page, err
+		}
+		// Reports can outlive a scheduler configuration. Keep those runners
+		// visible without inventing a GitHub assignment or a history link.
+		hosts, err := s.management(r, "/admin/hosts")
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[[2]string]bool)
+		for _, a := range page.Assignments {
+			seen[[2]string{a.Host, a.ID}] = true
+		}
+		for _, h := range hosts.Hosts {
+			if h.Enrollment != "enrolled" || h.Poll == nil || page.Organization != "" || page.Repository != "" ||
+				(page.Host != "" && !strings.EqualFold(page.Host, h.Name)) {
+				continue
+			}
+			for _, status := range h.Poll.Statuses {
+				if status.Phase == host.Cleaned || status.Phase == host.Rejected || seen[[2]string{h.Name, status.ID}] ||
+					(page.Profile != "" && !strings.EqualFold(page.Profile, status.Profile)) {
+					continue
+				}
+				a := github.AssignmentView{ID: status.ID, Host: h.Name, Profile: status.Profile, ReportOnly: true,
+					RunnerPhase: status.Phase, RunnerLastSeen: h.LastSeen, Reason: status.Reason}
+				if status.Phase == host.Running {
+					a.RunnerOnline = h.RunnerReportFresh
+					a.RunnerOfflineSince = h.RunnerOfflineSince
+				}
+				page.Assignments = append(page.Assignments, a)
+			}
+		}
+		return page, nil
 	}
 	return s.management(r, path)
 }
@@ -31,7 +66,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 // and recheck the session before each update, including after logout in another tab.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("view")
-	if _, ok := dashboards[path]; !ok && path != "/admin/hosts" && path != "/admin/agents" {
+	if _, ok := dashboards[path]; !ok && path != "/admin/hosts" {
 		http.NotFound(w, r)
 		return
 	}

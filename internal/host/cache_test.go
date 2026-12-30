@@ -55,6 +55,41 @@ func TestCacheNamespacesAndIdleBudget(t *testing.T) {
 	}
 }
 
+func TestParallelProfileUsesSeparateReusableCaches(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	p := Profile{Parallel: 2, CacheKind: "general", Image: "test", DockerImage: "dind", CPUs: 1, MemoryBytes: 1, MinFreeBytes: 1}
+	e, err := openExecutor(ctx, path, nil, map[string]Profile{"general": p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.db.Close()
+	e.parallel = 3
+	res := Resources{CPUs: 4, FreeRAM: 512, Disks: []Disk{{Path: "/docker", FreeBytes: 100}}}
+	prepare := func(id, phase string) string {
+		t.Helper()
+		cmd := Assignment{ID: id, InstallationID: 10, Profile: "general", Action: Prepare}
+		if err := e.accept(ctx, cmd, res, "/docker"); err != nil {
+			t.Fatal(err)
+		}
+		var key, got string
+		if err := e.db.QueryRowContext(ctx, "SELECT cache_key,phase FROM tasks WHERE id=?", id).Scan(&key, &got); err != nil || got != phase {
+			t.Fatalf("expected %s, got %s: %v", phase, got, err)
+		}
+		return key
+	}
+	first, second := prepare("a", Prepared), prepare("b", Prepared)
+	if first == second || first == "" || second == "" || prepare("c", Rejected) != "" {
+		t.Fatal("profile limit or cache exclusivity violated")
+	}
+	if err := e.set(ctx, Status{ID: "a", Profile: "general", Phase: Cleaned}); err != nil {
+		t.Fatal(err)
+	}
+	if prepare("b", Prepared) != second || prepare("d", Prepared) != first {
+		t.Fatal("a retry changed the cache or a freed slot was not reused")
+	}
+}
+
 func TestLocalProfilesReserveDistinctSlots(t *testing.T) {
 	ctx := t.Context()
 	e, err := openExecutor(ctx, filepath.Join(t.TempDir(), "tasks.db"), nil, map[string]Profile{

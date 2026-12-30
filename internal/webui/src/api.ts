@@ -31,6 +31,9 @@ export interface Assignment {
   RunnerOfflineSince?: string
   RunnerID: number
   JobID: number
+  RunnerPhase?: string
+  CurrentJob?: Job
+  ReportOnly?: boolean
 }
 interface Job {
   ID: number
@@ -76,6 +79,7 @@ export interface Report {
     free_ram_bytes: number
     profiles?: string[]
     parallel?: number
+    profile_slots?: Record<string, number>
     toolchain_error?: string
     toolchains?: Record<string, string>
     disks: { path: string; free_bytes: number }[]
@@ -140,6 +144,8 @@ export interface Admin extends Page {
 interface ManagedHost {
   Platform: string
   Profiles: string[] | null
+  Parallel: number
+  ProfileSlots: Record<string, number> | null
   TrustedDocker: boolean
   Accounts: Record<number, string> | null
 }

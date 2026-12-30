@@ -146,15 +146,22 @@ func runAgent(ctx context.Context, config agentConnection, data string, profiles
 		} else {
 			err = nil
 		}
+		handled := false
 		if err == nil {
 			cycle, cancel := context.WithTimeout(ctx, 20*time.Second)
-			err = runCycle(cycle, client, transport, backend, exec, &lastMaintenance, &rules, log)
+			handled, err = runCycle(cycle, client, transport, backend, exec, &lastMaintenance, &rules, log)
 			cancel()
 		}
 		if err != nil && ctx.Err() == nil {
 			log.Warn("host agent will retry", "error", err)
 		}
-		if !pause(ctx, 3*time.Second) {
+		// A v2 poll carries one command. Acknowledge it promptly when
+		// other runners may also have commands waiting.
+		delay := 3 * time.Second
+		if handled && err == nil && parallel > 1 {
+			delay = 250 * time.Millisecond
+		}
+		if !pause(ctx, delay) {
 			break
 		}
 	}
@@ -162,10 +169,10 @@ func runAgent(ctx context.Context, config agentConnection, data string, profiles
 }
 
 func runCycle(ctx context.Context, client hostClient, transport *http.Client, backend agentEngine, exec *executor,
-	lastMaintenance *time.Time, rules **CacheRules, log *slog.Logger) error {
+	lastMaintenance *time.Time, rules **CacheRules, log *slog.Logger) (bool, error) {
 	snapshot, err := backend.report(ctx, exec.profiles)
 	if err != nil {
-		return err
+		return false, err
 	}
 	data := snapshot.WorkRoot
 	disk := snapshot.DockerRoot
@@ -197,7 +204,7 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 			log.Info("idle caches reclaimed", "namespaces", count)
 			snapshot, err = backend.report(ctx, exec.profiles)
 			if err != nil {
-				return err
+				return false, err
 			}
 		}
 		*lastMaintenance = time.Now()
@@ -205,23 +212,23 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 	snapshot.Parallel = exec.parallel
 	statuses, err := exec.statuses(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := exec.observe(ctx, statuses); err != nil {
-		return err
+		return false, err
 	}
 	statuses, err = exec.statuses(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var response Reply
 	_, pollErr := client.post(ctx, transport, "/v2/poll", Poll{Version: Version, Resources: snapshot, Statuses: statuses,
 		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds}}, &response)
 	if err := errors.Join(pollErr, exec.cleanup(ctx, statuses)); err != nil {
-		return err
+		return false, err
 	}
 	if response.Version != Version {
-		return errors.New("unsupported controller protocol version")
+		return false, errors.New("unsupported controller protocol version")
 	}
 	if response.Cache != nil && (*rules == nil || response.Cache.Host != (*rules).Host ||
 		!maps.Equal(response.Cache.Profiles, (*rules).Profiles)) {
@@ -231,11 +238,11 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 	if response.Assignment != nil {
 		current, err := backend.report(ctx, exec.profiles)
 		if err != nil {
-			return err
+			return false, err
 		}
-		return exec.accept(ctx, *response.Assignment, current, disk)
+		return true, exec.accept(ctx, *response.Assignment, current, disk)
 	}
-	return nil
+	return false, nil
 }
 
 func freeAt(path string) (uint64, error) {

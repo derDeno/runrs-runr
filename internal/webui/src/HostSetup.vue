@@ -44,6 +44,7 @@ function closeEditor() {
             <th>{{ t('Host name') }}</th>
             <th>{{ t('Platform') }}</th>
             <th>{{ t('Runner profiles') }}</th>
+            <th>{{ t('Runner slots') }}</th>
             <th>{{ t('Actions') }}</th>
           </tr>
         </thead>
@@ -55,8 +56,14 @@ function closeEditor() {
             <td>{{ host.Platform }}</td>
             <td>
               <div class="items">
-                <span v-for="profile in host.Profiles" :key="profile" class="tag">{{ profile }}</span>
+                <span v-for="profile in host.Profiles" :key="profile" class="tag">
+                  {{ profile }} ×
+                  {{ Math.min(host.ProfileSlots?.[profile] || 1, host.Parallel || page.Parallel || 1) }}
+                </span>
               </div>
+            </td>
+            <td :data-label="t('Runner slots')">
+              {{ host.Platform === 'darwin-arm64' ? 1 : host.Parallel || page.Parallel }}
             </td>
             <td>
               <form method="post" action="/admin/configuration" class="inline actions">
@@ -83,7 +90,7 @@ function closeEditor() {
             </td>
           </tr>
           <tr v-if="!Object.keys(page.Hosts ?? {}).length">
-            <td colspan="4">{{ t('No hosts configured.') }}</td>
+            <td colspan="5">{{ t('No hosts configured.') }}</td>
           </tr>
         </tbody>
       </table>
@@ -110,6 +117,11 @@ function closeEditor() {
       @close="ui.installer = undefined"
     >
       <p v-if="ui.installer.ProfileUpdate">
+        {{
+          t(
+            'For more than two slots or multiple runners of one profile, update the Linux agent binary first.',
+          )
+        }}
         {{
           t(
             'Keep job starts paused. This command pulls the images, replaces the managed agent configuration and restarts the agent. Check the reported profiles under Hosts before resuming starts.',

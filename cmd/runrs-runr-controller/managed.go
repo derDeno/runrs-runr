@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/pbkdf2"
 	"crypto/sha256"
@@ -42,8 +43,21 @@ type managedApp struct {
 type managedHost struct {
 	Platform      string
 	Profiles      []string
+	Parallel      int // Zero inherits the Linux default.
+	ProfileSlots  map[string]int
 	TrustedDocker bool
 	Accounts      map[int64]string
+}
+
+func (h managedHost) runnerSlots(defaultSlots int) int {
+	if h.Platform == "darwin-arm64" {
+		return 1
+	}
+	return cmp.Or(h.Parallel, defaultSlots)
+}
+
+func (h managedHost) profileSlots(name string, defaultSlots int) int {
+	return min(h.runnerSlots(defaultSlots), max(1, h.ProfileSlots[name]))
 }
 
 type managedConfig struct {
@@ -95,9 +109,16 @@ func (cfg managedConfig) runtimeSettings() (github.Settings, scheduler.Config, e
 		Hosts:           make(map[string][]string),
 		Profiles:        cfg.Profiles,
 		ParallelPerHost: cfg.Parallel,
+		HostSlots:       make(map[string]int),
+		ProfileSlots:    make(map[string]map[string]int),
 	}
 	for name, h := range cfg.Hosts {
 		pilot.Hosts[name] = h.Profiles
+		pilot.HostSlots[name] = h.runnerSlots(cfg.Parallel)
+		pilot.ProfileSlots[name] = make(map[string]int)
+		for _, profile := range h.Profiles {
+			pilot.ProfileSlots[name][profile] = h.profileSlots(profile, cfg.Parallel)
+		}
 	}
 	for _, app := range cfg.Apps {
 		apps = append(apps, app.ManagedApp)

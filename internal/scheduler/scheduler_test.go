@@ -448,6 +448,46 @@ func TestLoweredLimitsDoNotInterruptExistingRunner(t *testing.T) {
 	}
 }
 
+func TestTwoGeneralAndOneAndroidRunnerOnOneHost(t *testing.T) {
+	android := demand(100, 4)
+	android.Profile = "android"
+	f := newFixture(t, demand(100, 1), demand(100, 2), demand(200, 3), android, demand(200, 5))
+	s := f.scheduler
+	budget := Profile{Parallel: 5, CPUs: 1, MemoryBytes: 64, MinFreeBytes: 10}
+	s.config.Profiles["general"], s.config.Profiles["android"] = budget, budget
+	s.config.Hosts["linux"] = []string{"general", "android"}
+	s.config.HostSlots = map[string]int{"linux": 3}
+	s.config.ProfileSlots = map[string]map[string]int{"linux": {"general": 2, "android": 1}}
+	report := f.host.record.Poll
+	report.Resources.Profiles = s.config.Hosts["linux"]
+	report.Resources.Parallel = 4
+	report.Resources.ProfileSlots = map[string]int{"general": 3, "android": 2}
+	for range 4 {
+		f.tick()
+	}
+	active, err := s.reservations(t.Context(), false)
+	if err != nil || len(active) != 3 || profileCount(active, "general") != 2 || profileCount(active, "android") != 1 {
+		t.Fatalf("want two General and one Android, got %+v, %v", active, err)
+	}
+	for _, row := range active {
+		if row.installation != 100 {
+			t.Fatal("later General job overtook earlier jobs")
+		}
+		report.Statuses = append(report.Statuses, host.Status{ID: row.id, Profile: row.profile, Phase: host.Prepared})
+	}
+	f.tick()
+	if f.host.starts != 3 {
+		t.Fatalf("expected three distinct launches, got %d", f.host.starts)
+	}
+	s.config.ProfileSlots["linux"]["general"] = 3
+	if err := s.reserve(t.Context(), f.host.record, demand(200, 5)); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.reservations(t.Context(), false); err != nil || len(rows) != 3 {
+		t.Fatalf("host limit not enforced in transaction: %+v %v", rows, err)
+	}
+}
+
 func TestGeneralAndAndroidShareHostWhileSecondAndroidWaits(t *testing.T) {
 	general := demand(100, 1)
 	android := demand(200, 2)
@@ -456,12 +496,15 @@ func TestGeneralAndAndroidShareHostWhileSecondAndroidWaits(t *testing.T) {
 	later.Profile = "android"
 	f := newFixture(t, general, android, later)
 	f.scheduler.config.Profiles["android"] = Profile{Parallel: 2, CPUs: 2, MemoryBytes: 80, MinFreeBytes: 50}
-	f.scheduler.config.ParallelPerHost = 2
+	f.scheduler.config.HostSlots = map[string]int{"linux": 2}
 	f.scheduler.config.Hosts["linux"] = []string{"general", "android"}
 	f.host.record.Poll.Resources.Profiles = []string{"general", "android"}
-	f.host.record.Poll.Resources.Parallel = 2
+	f.host.record.Poll.Resources.Parallel = 1
 	f.tick()
 	g := f.active(100, reserved)
+	f.tick()
+	f.active(100, reserved) // Wait for the agent to confirm its new capacity.
+	f.host.record.Poll.Resources.Parallel = 2
 	f.tick()
 	active, err := f.scheduler.reservations(t.Context(), false)
 	if err != nil || len(active) != 2 {

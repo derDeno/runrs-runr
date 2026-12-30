@@ -76,7 +76,7 @@ func New(options Options) (*Server, error) {
 }
 
 var dashboards = map[string]string{
-	"/overview": "Overview", "/jobs": "Job queue", "/assignments": "Assignments",
+	"/overview": "Overview", "/jobs": "Job queue", "/assignments": "Assignments", "/runners": "Runners",
 }
 
 func (s *Server) Handler() http.Handler {
@@ -110,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	for path := range adminPages {
 		add(path, s.page)
 	}
+	mux.Handle("GET /admin/agents", s.protected(http.RedirectHandler("/admin/hosts", http.StatusSeeOther)))
 	add("/admin/runner", s.runner)
 	mux.Handle("GET /api/events", s.protected(http.HandlerFunc(s.events)))
 	mux.Handle("POST /api/admin", s.protected(http.HandlerFunc(s.change)))
