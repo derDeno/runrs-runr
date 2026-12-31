@@ -4,17 +4,22 @@ import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import ActionButton from './ActionButton.vue'
 import Icon from './Icon.vue'
-import { t } from './store'
+import { t, useUI } from './store'
 
 defineProps<{
   title: string
   action?: string
   submitLabel?: string
   endpoint?: string
+  confirmation?: boolean
 }>()
 defineEmits<{ close: [] }>()
 const visible = ref(true)
+const ui = useUI()
 const titleId = useId()
+function close() {
+  visible.value = false
+}
 </script>
 <template>
   <!-- Keep form submissions bubbling to the controller in App.vue. -->
@@ -24,6 +29,7 @@ const titleId = useId()
     append-to="self"
     :auto-z-index="false"
     :draggable="false"
+    :close-on-escape="confirmation || !ui.confirmation"
     :aria-labelledby="titleId"
     :close-button-props="{ class: 'plain', 'aria-label': t('Close') }"
     :pt="{ mask: 'dialog-mask', header: 'row', content: 'dialog-content', transition: { css: false } }"
@@ -37,9 +43,9 @@ const titleId = useId()
       <slot />
       <div class="items">
         <ActionButton name="action" :value="action">{{ submitLabel }}</ActionButton>
-        <Button class="secondary" @click="visible = false">{{ t('Cancel') }}</Button>
+        <Button class="secondary" @click="close">{{ t('Cancel') }}</Button>
       </div>
     </form>
-    <slot v-else />
+    <slot v-else :close="close" />
   </Dialog>
 </template>

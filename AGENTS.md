@@ -36,6 +36,11 @@ edits. Do not edit project files with PowerShell `Get-Content`, `Set-Content`,
 
 ## Web UI
 
+- Always use the app's custom dialogs for confirmations, alerts and prompts.
+  Never use the browser's native `alert()`, `confirm()` or `prompt()` dialogs.
+  Use `data-confirm` on form actions for the shared confirmation dialog,
+  `SettingsDialog.vue` for custom interactions and the shared toast for notices.
+  Localize all messages and action labels in English and German.
 - Replace standalone back arrows on subpages with the shared breadcrumb
   navigation in `internal/webui/shell.html`. Use `Page.BreadcrumbParents` for
   the hierarchy. Link each parent, separate levels with a slash, and mark the

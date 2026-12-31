@@ -92,6 +92,8 @@ const managing = ref<string>()
           <ActionButton
             name="action"
             value="remove-app"
+            aria-haspopup="dialog"
+            :data-confirm-subject="app.Name"
             :data-confirm="
               t('Remove this GitHub App and disconnect its organizations from the controller?')
             "

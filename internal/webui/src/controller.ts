@@ -24,6 +24,7 @@ export function useController() {
   let cleaned = ''
 
   function stop() {
+    ui.confirmation = undefined
     window.clearInterval(clock)
     request?.abort()
     stream?.close()
@@ -145,11 +146,36 @@ export function useController() {
     // Only the explicit GitHub registration form leaves the application.
     if (url.origin === 'https://github.com' && form.elements.namedItem('manifest')) return
     event.preventDefault()
-    if (ui.busy || !ui.page || url.origin !== location.origin) return
-    const question = event.submitter?.dataset.confirm
-    if (question && !window.confirm(question)) return
+    if (ui.busy || ui.confirmation || !ui.page || url.origin !== location.origin) return
+    const trigger = event.submitter
     const body = new URLSearchParams()
-    for (const [key, value] of new FormData(form, event.submitter)) body.append(key, String(value))
+    for (const [key, value] of new FormData(form, trigger)) body.append(key, String(value))
+    const question = trigger?.dataset.confirm
+    if (trigger && question) {
+      ui.confirmation = {
+        label: trigger.ariaLabel || trigger.textContent?.trim() || ui.translate('Confirm'),
+        subject: trigger.dataset.confirmSubject ?? '',
+        question,
+        accept() {
+          // A live report can remove or disable a host action while the dialog is open.
+          if (
+            !trigger.isConnected ||
+            trigger.matches(':disabled') ||
+            trigger.dataset.confirm !== question
+          ) {
+            ui.notify('This action is no longer available.', true)
+            return
+          }
+          return send(form, url, body)
+        },
+      }
+      return
+    }
+    return send(form, url, body)
+  }
+
+  async function send(form: HTMLFormElement, url: URL, body: URLSearchParams) {
+    if (ui.busy || !ui.page) return
     if (form.method === 'get') {
       await router.push({ path: url.pathname, query: Object.fromEntries(body) })
       return

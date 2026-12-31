@@ -33,6 +33,12 @@ export const useUI = defineStore('ui', () => {
   const page = shallowRef<Page>()
   const now = ref(Date.now())
   const busy = ref(false)
+  const confirmation = shallowRef<{
+    label: string
+    subject: string
+    question: string
+    accept: () => void
+  }>()
   const notice = ref<{ message: string; error: boolean }>()
   const invitation = ref<{ host: string; Invitation: string; Command: string }>()
   const installer = ref<{
@@ -75,6 +81,7 @@ export const useUI = defineStore('ui', () => {
     page,
     now,
     busy,
+    confirmation,
     notice,
     notify,
     invitation,

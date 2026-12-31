@@ -6,6 +6,7 @@ import { useController } from './controller'
 import { useUI, t } from './store'
 import Icon from './Icon.vue'
 import ActionButton from './ActionButton.vue'
+import SettingsDialog from './SettingsDialog.vue'
 import Toast from './Toast.vue'
 import Preferences from './Preferences.vue'
 import { useRoute } from 'vue-router'
@@ -58,6 +59,10 @@ function closeMenu() {
   if (!menu.value) return
   menu.value = false
   document.getElementById('menu')?.focus()
+}
+function acceptConfirmation(close: () => void) {
+  ui.confirmation?.accept()
+  close()
 }
 </script>
 <template>
@@ -199,4 +204,20 @@ function closeMenu() {
       </main>
     </div>
   </div>
+  <SettingsDialog
+    v-if="ui.confirmation"
+    v-slot="{ close }"
+    confirmation
+    aria-describedby="confirmation-question"
+    :title="ui.confirmation.label + (ui.confirmation.subject ? ' (' + ui.confirmation.subject + ')' : '')"
+    @close="ui.confirmation = undefined"
+  >
+    <p id="confirmation-question">{{ ui.confirmation.question }}</p>
+    <div class="items">
+      <Button :disabled="ui.busy" @click="acceptConfirmation(close)">
+        {{ ui.confirmation.label }}
+      </Button>
+      <Button class="secondary" autofocus @click="close">{{ t('Cancel') }}</Button>
+    </div>
+  </SettingsDialog>
 </template>

@@ -195,12 +195,16 @@ function openApproval(name: string) {
                   "
                   name="action"
                   value="update agent"
+                  aria-haspopup="dialog"
                   :disabled="!startsPaused(host)"
                   :aria-label="t('Update agent')"
                   :title="t(startsPaused(host) ? 'Update agent' : 'Pause Scheduling or drain this host.')"
+                  :data-confirm-subject="host.name"
                   :data-confirm="
-                    t('Install the agent from this controller release and restart it?') +
-                    ` (${host.name}, ${page.ControllerBuild.version})`
+                    t('Install the agent from controller release {version} and restart it?').replace(
+                      '{version}',
+                      page.ControllerBuild.version || t('unknown'),
+                    )
                   "
                 >
                   <Icon name="download" />
@@ -229,6 +233,8 @@ function openApproval(name: string) {
                   "
                   name="action"
                   value="revoke"
+                  aria-haspopup="dialog"
+                  :data-confirm-subject="host.name"
                   :aria-label="t('Revoke host access')"
                   :title="t('Revoke host access')"
                   :data-confirm="t('Revoke access for this host?')"
