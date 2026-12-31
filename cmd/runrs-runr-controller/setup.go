@@ -132,6 +132,10 @@ type setupAppView struct {
 	Name, Slug, HookURL string
 	Installations       []github.Installation
 }
+type linuxProfileView struct {
+	AMD64Only, Sudo, Docker bool
+}
+
 type setupView struct {
 	webui.Page
 	webui.Scheduling
@@ -142,6 +146,7 @@ type setupView struct {
 	Hosts                                   map[string]managedHost
 	AgentActions                            map[string]string `json:",omitempty"`
 	Profiles                                map[string]scheduler.Profile
+	LinuxProfiles                           map[string]linuxProfileView
 	Groups                                  map[int64]string
 	SelectedApp                             string
 	HostName                                string
@@ -183,6 +188,11 @@ func (m *managedServer) view(r *http.Request) setupView {
 		Revision: m.revision, AdminOrigin: cfg.AdminOrigin,
 		AgentOrigin: cfg.AgentOrigin, WebhookOrigin: cfg.WebhookOrigin,
 		Hosts: cfg.Hosts, Profiles: cfg.Profiles, Parallel: cfg.Parallel, Groups: cfg.Groups,
+		LinuxProfiles: make(map[string]linuxProfileView),
+	}
+	for name, spec := range linuxProfiles {
+		execution := spec.local.Linux()
+		view.LinuxProfiles[name] = linuxProfileView{AMD64Only: spec.amd64Only, Sudo: execution.Sudo, Docker: execution.Docker}
 	}
 	if active := m.active.Load(); active != nil && active.hasActive != nil {
 		if policy, err := m.policy.Read(r.Context()); err == nil {
@@ -421,8 +431,8 @@ func updateProfile(r *http.Request, next *managedConfig) error {
 	if cpu < 1 || cpu > 256 || ram < 128 || disk == 0 || parallel < 1 || parallel > 64 {
 		return errors.New("set CPU, memory, free disk and a positive parallel job limit")
 	}
-	if name == "general" && ram<<20 < host.MinGeneralMemory {
-		return errors.New("General with Docker needs at least 256 MiB for runner and daemon combined")
+	if linuxProfiles[name].local.Linux().Docker && ram<<20 < host.MinDockerMemory {
+		return errors.New("Docker profiles need at least 256 MiB for runner and daemon combined")
 	}
 	next.Profiles[name] = scheduler.Profile{CPUs: cpu, MemoryBytes: ram << 20, MinFreeBytes: disk << 20, Parallel: parallel}
 	return nil
@@ -438,7 +448,8 @@ func updateHost(r *http.Request, next *managedConfig) error {
 		if _, ok := next.Profiles[profile]; !ok || slices.Contains(profiles[:i], profile) {
 			return errors.New("select each supported profile once")
 		}
-		if (profile == "macos") != (platform == "darwin-arm64") || (profile == "android" && platform != "linux-amd64") {
+		spec, linux := linuxProfiles[profile]
+		if !(linux && spec.supports(platform)) && !(profile == "macos" && platform == "darwin-arm64") {
 			return errors.New("select macOS only on Apple silicon and Android only on Linux x64")
 		}
 	}

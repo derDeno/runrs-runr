@@ -15,9 +15,10 @@ const inventoryHeaderLimit = 8192
 const inventoryInterval = 30 * time.Second
 
 type Inventory struct {
-	Agent   buildinfo.Info         `json:"agent"`
-	Update  *UpdateReport          `json:"update,omitempty"`
-	Runners map[string]RunnerBuild `json:"runners,omitempty"`
+	UniversalLinux bool                   `json:"universal_linux,omitempty"`
+	Agent          buildinfo.Info         `json:"agent"`
+	Update         *UpdateReport          `json:"update,omitempty"`
+	Runners        map[string]RunnerBuild `json:"runners,omitempty"`
 }
 
 // Only agents explicitly started with self-updates enabled advertise this.
@@ -29,6 +30,7 @@ type UpdateReport struct {
 type RunnerBuild struct {
 	contract     string
 	sudo         bool
+	universal    bool
 	Image        string         `json:"image,omitempty"`
 	ImageID      string         `json:"image_id,omitempty"`
 	ImageBuild   buildinfo.Info `json:"image_build,omitzero"`

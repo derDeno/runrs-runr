@@ -152,7 +152,7 @@ function closeEditor() {
       <p v-if="ui.installer.ProfileUpdate">
         {{
           t(
-            'Update the Linux agent first for General, more than two slots or multiple runners of one profile.',
+            'Update the Linux agent before adding Linux Setup, Linux Docker, General or extra runner slots.',
           )
         }}
         {{

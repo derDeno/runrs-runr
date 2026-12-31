@@ -29,41 +29,21 @@ func (d docker) prepareSandbox(ctx context.Context, id string, profile Profile) 
 	}
 	args := appendMount(nil, workspace, imageWork)
 	args = append(args, "--env", "RUNRS_RUNR_CPUS="+strconv.Itoa(profile.CPUs))
-	switch profile.CacheKind {
-	case "android":
+	execution := profile.Linux()
+	if execution.Caches != (PackageCaches{}) {
 		packages := filepath.Join(cache, "packages")
 		if err := createLocal(packages); err != nil {
 			return nil, err
 		}
-		if err := rememberToolHome(filepath.Dir(workspace), profile.sandbox); err != nil {
-			return nil, err
-		}
-		// Pub atomically renames downloads from its temporary directory into
-		// hosted. Both paths must resolve into the same bind mount.
-		home := filepath.Join(packages, "job-homes", id)
-		links := []struct{ work, cache string }{
-			{"pub/hosted", "pub/hosted"},
-			{"pub/hosted-hashes", "pub/hosted-hashes"},
-			{"pub/git", "pub/git"},
-			{"gradle/caches", "gradle/caches"},
-			{"gradle/wrapper/dists", "gradle/wrapper/dists"},
-		}
-		for _, link := range links {
-			if err := prepareCacheLink(home, packages, link.work, link.cache); err != nil {
-				return nil, err
-			}
-		}
 		args = appendMount(args, packages, "/rr-cache")
-		jobHome := "/rr-cache/job-homes/" + id
-		args = append(args, "--env", "PUB_CACHE="+jobHome+"/pub", "--env", "GRADLE_USER_HOME="+jobHome+"/gradle")
-	case "general":
-		if err := createLocal(filepath.Join(cache, "packages")); err != nil {
+		env, err := packageEnvironment(execution.Caches, packages, filepath.Dir(workspace), id, profile.sandbox)
+		if err != nil {
 			return nil, err
 		}
-		args = appendMount(args, filepath.Join(cache, "packages"), "/rr-cache")
-		args = append(args, "--env", "npm_config_cache=/rr-cache/npm", "--env", "PIP_CACHE_DIR=/rr-cache/pip",
-			"--env", "npm_config_logs_dir="+imageWork+"/.rr-npm-logs",
-			"--env", "COMPOSE_PROJECT_NAME="+d.name(id))
+		args = append(args, env...)
+	}
+	if execution.Docker {
+		args = append(args, "--env", "COMPOSE_PROJECT_NAME="+d.name(id))
 		budget, err := d.jobBudget(ctx, id, profile)
 		if err != nil {
 			return nil, err
@@ -75,8 +55,41 @@ func (d docker) prepareSandbox(ctx context.Context, id string, profile Profile) 
 		args = append(args, budget.args()...)
 		args = appendMount(args, filepath.Join(d.data, "workspaces", id, "socket"), "/rr-engine")
 		args = append(args, "--env", "DOCKER_HOST=unix://"+engineSocket, "--network", "container:"+engine.ID)
-	default:
-		return nil, errors.New("unknown managed cache kind")
+	}
+	return args, nil
+}
+
+func packageEnvironment(caches PackageCaches, packages, workspace, id, scope string) ([]string, error) {
+	var args []string
+	if caches.NPM {
+		args = append(args, "--env", "npm_config_cache=/rr-cache/npm", "--env", "npm_config_logs_dir="+imageWork+"/.rr-npm-logs")
+	}
+	if caches.Pip {
+		args = append(args, "--env", "PIP_CACHE_DIR=/rr-cache/pip")
+	}
+	if !caches.Pub && !caches.Gradle {
+		return args, nil
+	}
+	if err := rememberToolHome(workspace, scope); err != nil {
+		return nil, err
+	}
+	// Pub atomically renames downloads from its temporary directory into
+	// hosted. Both paths must resolve into the same bind mount.
+	home := filepath.Join(packages, "job-homes", id)
+	jobHome := "/rr-cache/job-homes/" + id
+	var links []string
+	if caches.Pub {
+		args = append(args, "--env", "PUB_CACHE="+jobHome+"/pub")
+		links = append(links, "pub/hosted", "pub/hosted-hashes", "pub/git")
+	}
+	if caches.Gradle {
+		args = append(args, "--env", "GRADLE_USER_HOME="+jobHome+"/gradle")
+		links = append(links, "gradle/caches", "gradle/wrapper/dists")
+	}
+	for _, path := range links {
+		if err := prepareCacheLink(home, packages, path); err != nil {
+			return nil, err
+		}
 	}
 	return args, nil
 }
@@ -96,8 +109,8 @@ func rememberToolHome(workspace, key string) error {
 	return atomicWrite(path, []byte(key))
 }
 
-func prepareCacheLink(workspace, packages, workName, cachePath string) error {
-	path := filepath.Join(workspace, workName)
+func prepareCacheLink(workspace, packages, cachePath string) error {
+	path := filepath.Join(workspace, cachePath)
 	if err := createLocal(filepath.Dir(path)); err != nil {
 		return err
 	}
@@ -204,13 +217,13 @@ func (d docker) Clean(ctx context.Context, id string) error {
 	if d.data == "" {
 		return nil
 	}
-	if err := d.cleanToolHome(id); err != nil {
+	if err := d.cleanToolHome(ctx, id); err != nil {
 		return err
 	}
 	return d.removeScope(ctx, filepath.Join(d.data, "workspaces"), id)
 }
 
-func (d docker) cleanToolHome(id string) error {
+func (d docker) cleanToolHome(ctx context.Context, id string) error {
 	if !identifier.MatchString(id) {
 		return errors.New("invalid job cleanup identifier")
 	}
@@ -225,7 +238,7 @@ func (d docker) cleanToolHome(id string) error {
 	if !cacheName.MatchString(string(key)) {
 		return errors.New("unexpected job cache metadata")
 	}
-	return removeChild(filepath.Join(d.data, "caches", string(key), "packages", "job-homes"), id)
+	return d.removeScope(ctx, filepath.Join(d.data, "caches", string(key), "packages", "job-homes"), id)
 }
 
 func (d docker) cleanupEngine(ctx context.Context, inner container) error {

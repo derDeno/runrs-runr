@@ -87,8 +87,8 @@ The shared limit in **Runner profiles** applies across all hosts. If you request
 
 1. Turn off **Scheduling** in the top bar and wait for active jobs to finish cleanup.
 2. If two agents already run on the machine, identify the enrollment used by `runrs-runr-agent.service`. Drain the other enrollment and stop its separate service. The update only changes the managed service.
-3. Before applying General or enabling multiple slots per profile, upgrade the controller and [update the Linux agent](#update-an-enrolled-agent-from-the-controller) to the same release. Older agents cannot apply the shared Docker budget. Keep starts paused during the profile update.
-4. Under **Settings → Host setup**, edit the host you are keeping and select its profiles and runner limits. General includes passwordless sudo and a privileged private Docker daemon for every job. Select it only for trusted workflows. Save the host and choose **Update runner profiles** (layers icon) in the same row.
+3. Before adding Linux Setup, Linux Docker, General or extra slots, upgrade the controller and [update the Linux agent](#update-an-enrolled-agent-from-the-controller) to the same release. Wait for a fresh host report and keep starts paused during the profile update.
+4. Under **Settings → Host setup**, edit the host you are keeping and select its [profiles](#universal-linux-profiles) and runner limits. Only enable sudo and private Docker for trusted workflows. Save the host and choose **Update runner profiles** (layers icon) in the same row.
 5. Run the one-time **Update runner profiles** command on that host within 15 minutes. Keep starts paused until a fresh report under **Operations → Hosts** shows the expected profiles and runner slots. Then resume starts.
 
 The script uses OpenSSL to check the enrolled host key and verifies the controller CA. For General, it checks the installed agent for shared Docker budget support before pulling images. It then pulls the selected images, replaces `/etc/runrs-runr/host-agent.json` with the managed configuration and restarts the existing systemd service. Local edits are preserved only in `host-agent.json.bak`. If the restart check fails, the script restores the previous configuration, checks the service again and prints startup errors from the journal when available. The agent binary, enrollment, keys and caches stay in place. No new approval is needed.
@@ -256,17 +256,52 @@ Upgrade the controller and agent together for host polling protocol v2. Pilot sc
 
 The controller allocates available slots in FIFO order across organizations. It uses GitHub's job creation time when available and the first observation time otherwise. Jobs whose profile or resource requirements cannot be met keep waiting while eligible jobs use free capacity. GitHub selects the actual matching job for each runner.
 
+## Universal Linux profiles
+
+The three Linux profiles share one Ubuntu 24.04 image for each architecture. Host setup resolves one digest and pulls it once. New hosts default to `rr-linux`. Upgrading preserves the selections and resource limits of existing hosts.
+
+| Workflow label | Passwordless sudo | Private Docker daemon | Local package caches |
+|---|---|---|---|
+| `rr-linux` | No | No | None |
+| `rr-linux-setup` | Yes | No | npm and pip |
+| `rr-linux-docker` | Yes | Yes | npm and pip |
+
+Use one label per job. The image contains Git, curl, archive tools, jq, OpenSSH and the Docker CLI with Compose and Buildx. Only Docker jobs get a socket. The job starts as `runner` with a writable, job-local tool directory at `/opt/hostedtoolcache`. Use setup actions and your lockfile to install project tools. For example, a Node project with `.nvmrc` and Playwright in its dependencies can use the following job.
+
+```yaml
+jobs:
+  browser:
+    runs-on: rr-linux-setup
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+```
+
+For Python, use `actions/setup-python` and install the project's requirements. Use `sudo apt-get update` before installing system packages in Setup or Docker. Installed tools and system changes disappear with the job. Download caches remain separated by installation, profile, architecture, toolchain and slot.
+
+The two new profiles require an updated agent and a Linux image with the universal capability label. Host setup checks the reporting agent, the running service and the downloaded image before replacing an enrolled host's configuration. The agent withholds incompatible profiles from scheduling. The existing `rr-linux` profile remains usable with older bundles.
+
+**Trust boundary.** Only enable Setup, Docker or General when all repositories allowed to target that runner group are trusted. A workflow can choose any enabled label available to its group. Docker jobs use a privileged private daemon and share the job's CPU and RAM limits. Keep untrusted workflows on separate infrastructure.
+
 ## Prepare Linux client images
 
 Run the matching `pull` command on the Docker host that runs the native agent. Enable one or more profiles per host.
 
 ```sh
 docker compose -f compose.clients.yaml --profile linux pull
+docker compose -f compose.clients.yaml --profile linux-setup pull
+docker compose -f compose.clients.yaml --profile linux-docker pull
 docker compose -f compose.clients.yaml --profile general pull
 docker compose -f compose.clients.yaml --profile android pull
 ```
 
-Linux base and General support amd64 and arm64. Use the Android profile on Linux amd64. General also pulls the private Docker daemon image. General and Android use this image for cache maintenance. Set `profiles.<profile>.image` in the agent settings to the image and tag you pulled. The examples use `dev`. The native agent starts the runner containers when the controller assigns jobs. A macOS host follows the [native agent setup](#connect-a-native-macos-host).
+Linux and General support amd64 and arm64. Use Android on Linux amd64. Setup, Docker, General and Android pull a helper image for cache maintenance. Docker and General also use it to start the private daemon. The [agent](examples/linux-profiles-agent.json), [scheduler](examples/linux-profiles-pilot.json) and [GitHub](examples/github.json) examples show the matching profile names and labels. Remove unused profiles and use the image tags or digests you pulled. A macOS host follows the [native agent setup](#connect-a-native-macos-host).
 
 ## General and Android profiles
 
@@ -322,6 +357,25 @@ For [file-based deployments](examples/linux-profiles-agent.json), set `cache_kin
 Run `docker version` in a workflow to check that both the client and server are available. The agent sets `DOCKER_HOST=unix:///rr-engine/docker.sock`. The General image also links `/var/run/docker.sock` to that private socket. The job has no mount of the host Docker socket.
 
 The agent starts a privileged Docker daemon for each General assignment on the host. Its socket and network namespace belong to the assignment. The job and daemon share `/runner/_work` so checkout mounts and published ports such as `127.0.0.1:5432` work for nested containers. Workflows using this profile need trusted repositories and operators. The agent removes the assignment's containers, networks, volumes and images from that daemon before removing the workspace. Its dedicated builder cache is pruned before the next build for entries unused for 24 hours. [Build cache pruning](https://docs.docker.com/reference/cli/docker/builder/prune/)
+
+### Independent Linux profile settings
+
+Controller-generated bundles keep the existing profile names and agent configuration. In a file-based Linux deployment, you can optionally replace a profile's `cache_kind` with `execution` after updating the agent. For example, these fields enable two local package caches without sudo or a job Docker daemon. Keep the existing image and resource fields.
+
+```json
+{
+  "execution": {
+    "sudo": false,
+    "docker": false,
+    "caches": { "npm": true, "pip": true }
+  },
+  "cache_version": "v1"
+}
+```
+
+Omitted capabilities default to off. The available caches are `npm`, `pip`, `pub` and `gradle`. Using any of them or a private Docker daemon requires a `cache_version`, an agent running as UID and GID 10001, and the local cleanup helper image. Changing the execution settings starts a new storage namespace. Drain the host before switching formats. Older agents reject `execution`.
+
+Only enable sudo or Docker for trusted workflows. Explicit sudo requires an image that advertises sudo support. Docker uses the same privileged private daemon and shared resource limits as General, even when sudo is off. Only set `docker_image` for Docker-enabled profiles. The agent rejects configurations that specify both `execution` and a nonempty `cache_kind`.
 
 ### Package caches and runner tooling
 
@@ -392,6 +446,16 @@ The tests use temporary SQLite databases, local HTTP and TLS servers, and a simu
 
 ```sh
 RUNRS_RUNR_TEST_IMAGE=runrs-runr-linux:2.339.1 go test -run TestDockerRunnerLifecycle ./internal/host
+```
+
+To check all three Linux policies with a single image, run the following on an isolated Linux Docker host as the agent user. The Setup test downloads an Ubuntu package. The Docker test starts a privileged private daemon.
+
+```sh
+docker pull docker:29.10.2-dind
+printf '%s\n' 'FROM runrs-runr-linux:2.339.1' \
+  'ENTRYPOINT ["/bin/sh", "-ec", "while :; do sleep 1; done"]' | docker build -t runrs-runr-linux-test -
+RUNRS_RUNR_TEST_UNIVERSAL=runrs-runr-linux-test RUNRS_RUNR_TEST_DATA="$(mktemp -d)" \
+  go test -v -run TestUniversalLinuxProfiles ./internal/host
 ```
 
 Run the optional managed General tests as the agent user with access to the Docker socket and an isolated directory on the same Linux host as Docker. The shared budget test starts two jobs, checks their cgroup limits and exercises memory above the former half-budget. The APT test installs `hello` from Ubuntu and checks cleanup of root-owned files. The Docker lifecycle test uses local PostgreSQL and registry images and a loopback registry for its push test.

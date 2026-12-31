@@ -90,8 +90,9 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 	reply := Reply{}
 	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
 	report.Inventory = &Inventory{
-		Agent:   buildinfo.Info{Version: "0.1.0-dev+g123456789abc"},
-		Runners: map[string]RunnerBuild{"general": {Image: "fixture/general:dev", GitHubRunner: "2.339.1"}},
+		UniversalLinux: true,
+		Agent:          buildinfo.Info{Version: "0.1.0-dev+g123456789abc"},
+		Runners:        map[string]RunnerBuild{"general": {Image: "fixture/general:dev", GitHubRunner: "2.339.1"}},
 	}
 	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
 	hosts, err := registry.List(ctx)
@@ -99,7 +100,7 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 		t.Fatalf("host inventory was not stored: %+v, %v", hosts, err)
 	}
 	inventory := hosts[0].Poll.Inventory
-	if inventory.Agent != report.Inventory.Agent || inventory.Runners["general"] != report.Inventory.Runners["general"] {
+	if !inventory.UniversalLinux || inventory.Agent != report.Inventory.Agent || inventory.Runners["general"] != report.Inventory.Runners["general"] {
 		t.Fatalf("unexpected stored inventory: %+v", inventory)
 	}
 	update := AgentUpdate{Tag: "v1.2.3", Digest: "sha256:" + strings.Repeat("a", 64)}

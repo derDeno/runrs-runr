@@ -170,6 +170,7 @@ export interface Config extends Page {
   Host: ManagedHost
   HostName: string
   Profiles: Record<string, { cpus: number; memory_bytes: number; min_free_bytes: number; parallel: number }>
+  LinuxProfiles: Record<string, { AMD64Only: boolean; Sudo: boolean; Docker: boolean }>
   Groups: Record<number, string> | null
   SelectedApp: string
   SelectedInstallation: Installation

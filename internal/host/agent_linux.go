@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ func RunAgent(ctx context.Context, configPath, data string, selfUpdate bool) err
 		return err
 	}
 	for _, profile := range config.Profiles {
-		if profile.CacheKind != "" && (os.Getuid() != 10001 || os.Getgid() != 10001) {
+		if profile.NeedsStorage() && (os.Getuid() != 10001 || os.Getgid() != 10001) {
 			return errors.New("managed profiles require agent UID and GID 10001")
 		}
 	}
@@ -64,13 +65,32 @@ func (d *docker) report(ctx context.Context, profiles map[string]Profile) (Resou
 		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		d.runnerBuilds = make(map[string]RunnerBuild, len(profiles))
+		images := make(map[string]RunnerBuild)
 		for name, profile := range profiles {
-			d.runnerBuilds[name] = d.runnerBuild(probe, profile.Image)
+			build, ok := images[profile.Image]
+			if !ok {
+				build = d.runnerBuild(probe, profile.Image)
+				images[profile.Image] = build
+			}
+			d.runnerBuilds[name] = build
 		}
 		d.lastInventory = time.Now()
 	}
 	snapshot.runnerBuilds = d.runnerBuilds
+	snapshot.filterLinuxProfiles(profiles)
 	return snapshot, err
+}
+
+func (snapshot *Resources) filterLinuxProfiles(profiles map[string]Profile) {
+	snapshot.Profiles = slices.DeleteFunc(snapshot.Profiles, func(name string) bool {
+		p, build := profiles[name], snapshot.runnerBuilds[name]
+		if p.RequireUniversal && (!build.universal || (p.RunnerContract != "" && build.contract != p.RunnerContract)) {
+			delete(snapshot.ProfileSlots, name)
+			snapshot.ToolchainError = "Universal Linux image missing or incompatible."
+			return true
+		}
+		return false
+	})
 }
 
 func loadAgent(path string) (agentConfig, error) {
@@ -105,20 +125,20 @@ func loadAgent(path string) (agentConfig, error) {
 		if profile.RunnerContract != "" && (profile.RunnerContract != RunnerContract || !pinnedRunnerImage.MatchString(profile.Image)) {
 			return config, fmt.Errorf("profile %q needs a digest-pinned image with runner contract %s", name, RunnerContract)
 		}
-		switch profile.CacheKind {
-		case "":
-		case "general", "android":
-			if !identifier.MatchString(profile.CacheVersion) {
-				return config, fmt.Errorf("profile %q needs a cache version", name)
-			}
-		default:
+		if profile.Execution != nil && profile.CacheKind != "" {
+			return config, fmt.Errorf("profile %q cannot combine execution with legacy cache_kind", name)
+		}
+		if profile.CacheKind != "" && profile.CacheKind != "general" && profile.CacheKind != "android" {
 			return config, fmt.Errorf("profile %q has an unknown local cache kind", name)
 		}
-		if profile.CacheKind == "general" {
+		if profile.NeedsStorage() && !identifier.MatchString(profile.CacheVersion) {
+			return config, fmt.Errorf("profile %q needs a cache version", name)
+		}
+		if profile.Linux().Docker {
 			if profile.DockerImage == "" {
 				profile.DockerImage = DefaultDockerImage
 			}
-			if !imageName.MatchString(profile.DockerImage) || profile.MemoryBytes < MinGeneralMemory {
+			if !imageName.MatchString(profile.DockerImage) || profile.MemoryBytes < MinDockerMemory {
 				return config, fmt.Errorf("profile %q requires a valid Docker image and at least 256 MiB of shared memory", name)
 			}
 			profile.DockerRAM, profile.DockerMilliCPU = 0, 0

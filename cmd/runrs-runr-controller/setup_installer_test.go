@@ -331,6 +331,42 @@ func TestEnrolledLinuxProfileUpdate(t *testing.T) {
 	token := issue()
 	script := download(token, 200)
 	download(token, 404)
+	t.Run("universal", func(t *testing.T) {
+		original := m.config.Hosts["lab"]
+		defer func() { m.config.Hosts["lab"] = original }()
+		edit.PostForm["profiles"] = []string{"linux", "linux-setup", "linux-docker"}
+		if err := updateHost(edit, &m.config); err != nil {
+			t.Fatal(err)
+		}
+		edit.PostForm.Set("revision", "0")
+		if err := m.hostSetup(httptest.NewRecorder(), edit, "installer"); err == nil || !strings.Contains(err.Error(), "Update the Linux agent") {
+			t.Fatalf("expected agent upgrade before installing new profiles: %v", err)
+		}
+		report := host.Poll{Version: host.Version, Resources: host.Resources{OS: "linux", Arch: "amd64", CPUs: 4},
+			Inventory: &host.Inventory{UniversalLinux: true}}
+		raw, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE hosts SET report=?, last_seen=unixepoch() WHERE name='lab'", raw); err != nil {
+			t.Fatal(err)
+		}
+		update := download(issue(), 200)
+		if err := exec.Command("sh", "-n", "-c", update).Run(); err != nil {
+			t.Fatal(err)
+		}
+		image := "ghcr.io/derdeno/runrs-runr-linux@sha256:" + strings.Repeat("a", 64)
+		if strings.Count(update, "docker pull "+image) != 1 || strings.Count(update, "docker pull "+dind) != 1 ||
+			strings.Count(update, `"image": "`+image+`"`) != 3 || strings.Count(update, `"docker_image":`) != 1 ||
+			strings.Count(update, `"require_universal": true`) != 2 || strings.Count(update, `"sudo": true`) != 2 {
+			t.Fatalf("expected three shared images and one daemon: %s", update)
+		}
+		if !strings.Contains(update, "-check-universal-linux") || !strings.Contains(update, "io.runrs-runr.runner.universal") ||
+			strings.Index(update, "-check-universal-linux") > strings.Index(update, "docker pull") ||
+			strings.Index(update, "docker image inspect") > strings.Index(update, `mv -f "$work/new"`) {
+			t.Fatal("agent or image compatibility checks missing before the configuration change")
+		}
+	})
 	stale, revoked := issue(), issue()
 	m.revision++
 	download(stale, 404)
@@ -426,6 +462,12 @@ mode=$1
 				t.Fatalf("expected three runner slots and two profiles on one agent: %+v", cfg)
 			}
 			general := cfg.Profiles["general"]
+			android := cfg.Profiles["android"]
+			if strings.Contains(string(data), `"execution"`) ||
+				general.CacheKind != "general" || general.CacheVersion != "node24-py312-docker29" ||
+				android.CacheKind != "android" || android.CacheVersion != "flutter3501-java21-api36-ndk28" {
+				t.Fatalf("profile update changed the legacy agent format: %+v", cfg.Profiles)
+			}
 			if general.DockerImage != dind || general.DockerRAM != 0 || general.DockerMilliCPU != 0 ||
 				strings.Contains(string(data), "trusted_docker") ||
 				cfg.Profiles["android"].DockerImage != "" || !strings.Contains(string(out), "pull "+dind) {

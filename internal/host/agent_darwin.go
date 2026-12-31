@@ -117,7 +117,7 @@ func loadMacConfig(path, data string) (macConfig, map[int64]nativeAccount, error
 	}
 	p := &config.Profile
 	if p.CPUs <= 0 || p.MemoryBytes == 0 || p.MinFreeBytes == 0 || !identifier.MatchString(p.CacheVersion) ||
-		p.Image != "" || p.DockerImage != "" || p.DockerRAM != 0 || p.DockerMilliCPU != 0 || p.CacheKind != "" {
+		p.Image != "" || p.DockerImage != "" || p.DockerRAM != 0 || p.DockerMilliCPU != 0 || p.CacheKind != "" || p.Execution != nil || p.RequireUniversal {
 		return config, nil, errors.New("macOS profile needs native resource limits and a cache version")
 	}
 	p.CacheKind = "macos"

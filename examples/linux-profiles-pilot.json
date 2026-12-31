@@ -1,10 +1,28 @@
 {
   "installations": [1001, 1002],
   "hosts": {
-    "linux-01": ["general", "android"]
+    "linux-01": ["linux", "linux-setup", "linux-docker", "general", "android"]
   },
   "parallel_per_host": 2,
   "profiles": {
+    "linux": {
+      "parallel": 1,
+      "cpus": 1,
+      "memory_bytes": 1073741824,
+      "min_free_bytes": 4294967296
+    },
+    "linux-setup": {
+      "parallel": 1,
+      "cpus": 2,
+      "memory_bytes": 3221225472,
+      "min_free_bytes": 8589934592
+    },
+    "linux-docker": {
+      "parallel": 1,
+      "cpus": 2,
+      "memory_bytes": 3221225472,
+      "min_free_bytes": 8589934592
+    },
     "general": {
       "parallel": 1,
       "cpus": 2,

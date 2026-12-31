@@ -198,7 +198,7 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 	}
 	var floor uint64
 	for name, profile := range exec.profiles {
-		if profile.CacheKind != "" {
+		if profile.NeedsStorage() {
 			want := profile.MinFreeBytes
 			if *rules != nil {
 				want += (*rules).Host.DiskReserve + (*rules).Profiles[name].DiskReserve
@@ -240,7 +240,7 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 	}
 	var response Reply
 	report := Poll{Version: Version, Resources: snapshot, Statuses: statuses,
-		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds}}
+		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds, UniversalLinux: snapshot.OS == "linux"}}
 	if updater != nil {
 		report.Inventory.Update = &updater.report
 	}

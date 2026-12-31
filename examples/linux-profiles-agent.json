@@ -6,6 +6,31 @@
   "parallel": 2,
   "cache_helper_image": "docker:29.10.2-dind",
   "profiles": {
+    "linux": {
+      "image": "ghcr.io/derdeno/runrs-runr-linux:dev",
+      "cpus": 1,
+      "memory_bytes": 1073741824,
+      "min_free_bytes": 4294967296
+    },
+    "linux-setup": {
+      "image": "ghcr.io/derdeno/runrs-runr-linux:dev",
+      "require_universal": true,
+      "cpus": 2,
+      "memory_bytes": 3221225472,
+      "min_free_bytes": 8589934592,
+      "execution": {"sudo": true, "caches": {"npm": true, "pip": true}},
+      "cache_version": "linux-v1"
+    },
+    "linux-docker": {
+      "image": "ghcr.io/derdeno/runrs-runr-linux:dev",
+      "require_universal": true,
+      "cpus": 2,
+      "memory_bytes": 3221225472,
+      "min_free_bytes": 8589934592,
+      "execution": {"sudo": true, "docker": true, "caches": {"npm": true, "pip": true}},
+      "cache_version": "linux-v1",
+      "docker_image": "docker:29.10.2-dind"
+    },
     "general": {
       "image": "ghcr.io/derdeno/runrs-runr-general:dev",
       "cpus": 2,

@@ -20,6 +20,10 @@ function mib(bytes: number) {
   return Math.floor(bytes / 1048576)
 }
 
+const testProfile = computed(() => {
+  const available = Object.values(page.Hosts ?? {}).flatMap((host) => host.Profiles ?? [])
+  return available.includes('linux') ? 'linux' : available[0] || 'linux'
+})
 function testWorkflow(group: string) {
   return `name: runrs-runr test
 on: workflow_dispatch
@@ -28,7 +32,7 @@ jobs:
   smoke:
     runs-on:
       group: ${JSON.stringify(group)}
-      labels: rr-general
+      labels: rr-${testProfile.value}
     timeout-minutes: 5
     steps:
       - run: uname -sm`
@@ -102,7 +106,7 @@ jobs:
           <InputText
             name="ram_mib"
             type="number"
-            :min="editing === 'general' ? 256 : 128"
+            :min="page.LinuxProfiles[editing]?.Docker ? 256 : 128"
             :model-value="String(mib(profile.memory_bytes))"
             required
           />
@@ -144,12 +148,11 @@ jobs:
           'Before turning on Scheduling in the top bar, confirm that a private repository is selected and an approved host reports the requested profile. Save this workflow on the repository’s default branch. For the other profiles, use',
         )
       }}
-      <code>rr-linux</code>
-      ,
-      <code>rr-android</code>
-      , {{ t('or') }}
-      <code>rr-macos</code>
-      .
+      <span class="items">
+        <code v-for="name in Object.keys(page.Profiles).filter((key) => key !== testProfile)" :key="name">
+          rr-{{ name }}
+        </code>
+      </span>
     </p>
     <p v-if="!Object.keys(page.Groups ?? {}).length">
       <RouterLink to="/admin/configuration?section=github">

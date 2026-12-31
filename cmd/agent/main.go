@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -23,7 +24,14 @@ func main() {
 	selfUpdate := flag.Bool("self-update", false, "allow the controller to install agent releases in the private state directory")
 	nativeJob := flag.String("native-job", "", "internal native worker assignment")
 	version := flag.Bool("version", false, "print build version and exit")
+	checkLinux := flag.Bool("check-universal-linux", false, "check universal Linux profile support and exit")
 	flag.Parse()
+	if *checkLinux {
+		if runtime.GOOS != "linux" {
+			os.Exit(1)
+		}
+		return
+	}
 	if *version {
 		fmt.Println("runrs-runr-agent", buildinfo.Current())
 		return

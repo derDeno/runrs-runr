@@ -9,7 +9,19 @@ let app: VueApp
 let root: HTMLElement
 const link = { Title: 'Network', URL: '/admin/configuration', Icon: 'globe' }
 const settings = { Title: 'Settings', URL: '/admin' }
-const base = { CSRF: 'token', Managed: true, Links: [link], Parents: [settings] }
+const base = {
+  CSRF: 'token',
+  Managed: true,
+  Links: [link],
+  Parents: [settings],
+  LinuxProfiles: {
+    linux: { AMD64Only: false, Sudo: false, Docker: false },
+    'linux-setup': { AMD64Only: false, Sudo: true, Docker: false },
+    'linux-docker': { AMD64Only: false, Sudo: true, Docker: true },
+    general: { AMD64Only: false, Sudo: true, Docker: true },
+    android: { AMD64Only: true, Sudo: false, Docker: false },
+  },
+}
 const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
@@ -178,16 +190,26 @@ it('keeps only compatible profiles when switching host platforms', async () => {
   get('#hosts button[aria-haspopup=dialog]').click()
   await nextTick()
   const form = get('#edit form') as HTMLFormElement
-  expect(new FormData(form).getAll('profiles')).toEqual(['general'])
+  expect(new FormData(form).getAll('profiles')).toEqual(['linux'])
   expect(get('[name=docker]')).toBeNull()
   expect(form.textContent).toContain('private Docker daemon')
   const platform = get('[name=platform]') as HTMLSelectElement
+  expect(form.textContent).not.toContain('Only allow trusted workflows')
+  platform.value = 'linux-arm64'
+  platform.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect((get('[name=profiles][value=android]') as HTMLInputElement).disabled).toBe(true)
+  get('[name=profiles][value=linux-setup]').click()
+  get('[name=profiles][value=linux-docker]').click()
+  await nextTick()
+  expect(new FormData(form).getAll('profiles')).toEqual(['linux', 'linux-setup', 'linux-docker'])
+  expect(form.textContent).toContain('Only allow trusted workflows')
   platform.value = 'darwin-arm64'
   platform.dispatchEvent(new Event('change'))
   await nextTick()
   expect(new FormData(form).getAll('profiles')).toEqual(['macos'])
   expect(new FormData(form).has('host_parallel')).toBe(false)
-  expect(form.textContent).not.toContain('private Docker daemon')
+  expect(form.textContent).not.toContain('Only allow trusted workflows')
 })
 
 it('saves total and per-profile limits without silently raising shared budgets', async () => {
@@ -265,7 +287,7 @@ it('preserves host input and shows submission errors outside the dialog', async 
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
     name: 'new-host',
     platform: 'linux-amd64',
-    profiles: 'general',
+    profiles: 'linux',
     action: 'host',
     revision: '8',
     csrf: 'token',
@@ -1564,6 +1586,8 @@ it('copies the displayed test workflow with the selected organization’s runner
   await open('/admin/configuration?section=verify', {
     ...base,
     Title: 'Test workflow',
+    Profiles: { linux: {}, general: {}, 'linux-setup': {}, 'linux-docker': {} },
+    Hosts: { lab: { Profiles: ['general'] } },
     Apps: [
       {
         Name: 'ci',

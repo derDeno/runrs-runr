@@ -34,7 +34,7 @@ func (d docker) jobBudget(ctx context.Context, id string, p Profile) (jobBudget,
 func selectBudget(info, host, id string, p Profile, used string) (jobBudget, error) {
 	driver, version, _ := strings.Cut(info, " ")
 	if (driver != "systemd" && driver != "cgroupfs") || (version != "1" && version != "2") {
-		return jobBudget{}, errors.New("General requires Docker with cgroup CPU and memory controllers")
+		return jobBudget{}, errors.New("private Docker requires cgroup CPU and memory controllers")
 	}
 	owners := make(map[string]string)
 	for line := range strings.SplitSeq(used, "\n") {
@@ -91,7 +91,7 @@ func (d docker) limitBudget(ctx context.Context, b jobBudget, p Profile) error {
 	args = append(args, "--", p.DockerImage, "-ec", `echo "$1" > /rr-cpu && echo "$2" > /rr-memory`,
 		"job-budget", quota, strconv.FormatUint(p.MemoryBytes, 10))
 	if err := d.command(ctx, args...).Run(); err != nil {
-		return errors.New("cannot enforce the shared General CPU and memory budget")
+		return errors.New("cannot enforce the shared Docker CPU and memory budget")
 	}
 	return nil
 }

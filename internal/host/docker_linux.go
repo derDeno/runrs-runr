@@ -57,7 +57,8 @@ func (d docker) runnerBuild(ctx context.Context, image string) RunnerBuild {
 	item := result[0]
 	build.ImageID = item.ID
 	build.contract = item.Config.Labels[RunnerContractLabel]
-	build.sudo = item.Config.Labels["io.runrs-runr.runner.sudo"] == "true"
+	build.universal = item.Config.Labels["io.runrs-runr.runner.universal"] == "1"
+	build.sudo = build.universal || item.Config.Labels["io.runrs-runr.runner.sudo"] == "true"
 	build.ImageBuild.Revision = item.Config.Labels["org.opencontainers.image.revision"]
 	build.GitHubRunner = item.Config.Labels["io.runrs-runr.github-runner.version"]
 	if build.GitHubRunner != "" {
@@ -108,8 +109,11 @@ func (d docker) inspect(ctx context.Context, id, name string) (container, error)
 
 func runnerSecurityArgs(profile Profile, build RunnerBuild) []string {
 	args := []string{"--cap-drop", "ALL"}
-	if profile.CacheKind != "general" || !build.sudo {
+	if !profile.Linux().Sudo || !build.sudo {
 		return append(args, "--security-opt", "no-new-privileges")
+	}
+	if build.universal {
+		args = append(args, "--group-add", "rr-sudo")
 	}
 	// sudo and APT switch users, and dpkg restores package file ownership and modes.
 	for _, capability := range []string{"SETUID", "SETGID", "AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"} {
@@ -119,26 +123,33 @@ func runnerSecurityArgs(profile Profile, build RunnerBuild) []string {
 }
 
 func (d docker) Create(ctx context.Context, id string, profile Profile) (container, error) {
+	execution := profile.Linux()
 	var build RunnerBuild
-	if profile.RunnerContract != "" || profile.CacheKind == "general" {
+	if profile.RunnerContract != "" || execution.Sudo || profile.RequireUniversal {
 		build = d.runnerBuild(ctx, profile.Image)
+	}
+	if profile.RequireUniversal && !build.universal {
+		return container{}, errors.New("profile requires a universal Linux image")
 	}
 	if profile.RunnerContract != "" && build.contract != profile.RunnerContract {
 		return container{}, fmt.Errorf("local runner image is missing or does not implement runner contract %s", profile.RunnerContract)
+	}
+	if profile.Execution != nil && execution.Sudo && !build.sudo {
+		return container{}, errors.New("local runner image does not advertise requested sudo support")
 	}
 	args := []string{"container", "create", "--pull", "never", "--interactive", "--init",
 		"--log-driver", "none", "--name", d.name(id)}
 	args = append(args, runnerSecurityArgs(profile, build)...)
 	image := profile.Image
-	if profile.CacheKind == "general" {
+	if execution.Docker || execution.Sudo {
 		args = append(args, "--platform", nativeLinuxPlatform)
-		if build.sudo {
-			// A local tag can change between inspection and creation.
-			image = build.ImageID
-		}
+	}
+	if profile.RequireUniversal || (execution.Sudo && build.sudo) {
+		// A local tag can change between inspection and creation.
+		image = build.ImageID
 	}
 	args = append(args, d.labels(id, profile)...)
-	if profile.CacheKind != "" {
+	if profile.NeedsStorage() {
 		managed, err := d.prepareSandbox(ctx, id, profile)
 		if err != nil {
 			return container{}, err

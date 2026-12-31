@@ -2,6 +2,9 @@
   "admin_password_file": "admin-password",
   "sync_interval": "1m",
   "profiles": {
+    "linux": "rr-linux",
+    "linux-setup": "rr-linux-setup",
+    "linux-docker": "rr-linux-docker",
     "general": "rr-general",
     "android": "rr-android",
     "macos": "rr-macos"

@@ -9,8 +9,9 @@ const { page, name } = defineProps<{ page: Config; name: string }>()
 const host = name ? (page.Hosts?.[name] ?? page.Host) : undefined
 const platform = ref(host?.Platform || 'linux-amd64')
 const mac = computed(() => platform.value === 'darwin-arm64')
-const profiles = ['linux', 'general', 'android']
-const selected = ref([...(host?.Profiles ?? (name ? [] : ['general']))])
+const preferred = ['linux', 'linux-setup', 'linux-docker', 'general', 'android']
+const profiles = Object.keys(page.LinuxProfiles).sort((a, b) => preferred.indexOf(a) - preferred.indexOf(b))
+const selected = ref([...(host?.Profiles ?? (name ? [] : ['linux']))])
 const slots = ref(String(host?.Parallel || ''))
 const total = computed(() => Number(slots.value) || page.Parallel || 1)
 const limits = ref<Record<string, string>>(
@@ -18,7 +19,13 @@ const limits = ref<Record<string, string>>(
     profiles.map((key) => [key, String(Math.min(total.value, host?.ProfileSlots?.[key] || 1))]),
   ),
 )
-const supported = (key: string) => !mac.value && (key !== 'android' || platform.value === 'linux-amd64')
+const supported = (key: string) =>
+  !mac.value &&
+  key in page.LinuxProfiles &&
+  (!page.LinuxProfiles[key].AMD64Only || platform.value === 'linux-amd64')
+const trusted = computed(() =>
+  selected.value.some((key) => supported(key) && page.LinuxProfiles[key]?.Sudo),
+)
 
 // The controller saves by name, so adding a duplicate would overwrite the existing host.
 function validateName(event: Event) {
@@ -70,13 +77,15 @@ function validateName(event: Event) {
       <div class="profile-limit">
         <label class="check">
           <Checkbox name="profiles" :value="profile" v-model="selected" :disabled="!supported(profile)" />
-          {{
-            profile === 'linux'
-              ? t('Linux base')
-              : profile === 'general'
-                ? 'General'
-                : 'Android (Linux x64)'
-          }}
+          <span>
+            <code>rr-{{ profile }}</code>
+            <small v-if="page.LinuxProfiles[profile].Docker">
+              {{ t('sudo and private Docker daemon') }}
+            </small>
+            <small v-else-if="page.LinuxProfiles[profile].Sudo">{{ t('sudo for system packages') }}</small>
+            <small v-else-if="page.LinuxProfiles[profile].AMD64Only">Linux x64</small>
+            <small v-else>{{ t('No sudo or Docker daemon') }}</small>
+          </span>
         </label>
         <label v-if="supported(profile) && selected.includes(profile)">
           {{ t('Max. runners') }}
@@ -108,12 +117,8 @@ function validateName(event: Event) {
       <Checkbox binary name="profiles" value="macos" :model-value="mac" :disabled="!mac" />
       macOS (Apple silicon)
     </label>
-    <small v-if="!mac && selected.includes('general')">
-      {{
-        t(
-          'General includes passwordless sudo and a private Docker daemon. Use it only for trusted workflows.',
-        )
-      }}
+    <small v-if="trusted">
+      {{ t('Only allow trusted workflows to use passwordless sudo or a privileged Docker daemon.') }}
     </small>
   </fieldset>
   <details v-if="mac" open>

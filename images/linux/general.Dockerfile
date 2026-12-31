@@ -1,14 +1,10 @@
 ARG RUNNER_BASE=runrs-runr-linux:2.339.1
-FROM docker:29.10.2-cli AS docker_tools
 FROM ${RUNNER_BASE}
 ARG TARGETARCH
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential ffmpeg gh jq openssh-client python3 python3-pip python3-venv \
-      rsync sudo unzip wget xz-utils zip \
+      build-essential ffmpeg gh python3 python3-pip python3-venv rsync \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=docker_tools /usr/local/bin/docker /usr/local/bin/docker
-COPY --from=docker_tools /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) arch=x64; hash=bdebee276e58d0ef5448f3d5ac12c67daa963dd5e0a9bb621a53d1cefbc852fd ;; \
@@ -26,9 +22,7 @@ RUN npm install --prefix /opt/playwright --no-audit --no-fund @playwright/test@1
     && chmod -R a+rX /opt/playwright \
     && npm cache clean --force \
     && rm -rf /var/lib/apt/lists/*
-RUN printf '%s\n' 'runner ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/runner \
-    && chmod 0440 /etc/sudoers.d/runner \
-    && visudo -c \
-    && ln -s /rr-engine/docker.sock /var/run/docker.sock
-LABEL io.runrs-runr.runner.sudo=true
+# Older agents do not add supplementary groups when starting General.
+RUN usermod -aG rr-sudo runner
+LABEL io.runrs-runr.runner.sudo=true io.runrs-runr.runner.universal=0
 USER runner

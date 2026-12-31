@@ -17,6 +17,41 @@ import (
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
+func TestUniversalProfileUpgrade(t *testing.T) {
+	cfg, err := loadManagedConfig([]byte(`{"Profiles":{"linux":{"parallel":7,"cpus":3,"memory_bytes":1073741824,"min_free_bytes":1}},
+		"Hosts":{"lab":{"Platform":"linux-arm64","Profiles":["linux"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Profiles["linux"].Parallel != 7 || cfg.Profiles["linux"].CPUs != 3 ||
+		strings.Join(cfg.Hosts["lab"].Profiles, ",") != "linux" {
+		t.Fatal("upgrade changed existing limits or enabled extra profiles")
+	}
+	cfg.AgentOrigin = "https://controller.test"
+	r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
+	r.PostForm = url.Values{"name": {"lab"}, "platform": {"linux-arm64"}, "profiles": {"linux", "linux-setup", "linux-docker"}}
+	if err := updateHost(r, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	settings, pilot, err := cfg.runtimeSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range cfg.Hosts["lab"].Profiles {
+		if settings.Profiles[name] != "rr-"+name || pilot.Profiles[name].Parallel == 0 {
+			t.Fatalf("missing label or budget for %q", name)
+		}
+	}
+	r.PostForm = url.Values{"name": {"linux-docker"}, "cpus": {"1"}, "ram_mib": {"128"}, "disk_mib": {"1"}, "profile_parallel": {"1"}}
+	if updateProfile(r, &cfg) == nil {
+		t.Fatal("accepted a Docker budget below the shared minimum")
+	}
+	r.PostForm.Set("name", "linux-setup")
+	if err := updateProfile(r, &cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGeneralMemoryBudget(t *testing.T) {
 	cfg := defaultConfig()
 	r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
@@ -25,7 +60,7 @@ func TestGeneralMemoryBudget(t *testing.T) {
 		t.Fatal("accepted less than the minimum shared General budget")
 	}
 	r.PostForm.Set("ram_mib", "256")
-	if err := updateProfile(r, &cfg); err != nil || cfg.Profiles["general"].MemoryBytes != host.MinGeneralMemory {
+	if err := updateProfile(r, &cfg); err != nil || cfg.Profiles["general"].MemoryBytes != host.MinDockerMemory {
 		t.Fatalf("minimum General budget: %v", err)
 	}
 }

@@ -78,12 +78,22 @@ func defaultConfig() managedConfig {
 		Hosts:            make(map[string]managedHost),
 		Groups:           make(map[int64]string),
 		Profiles: map[string]scheduler.Profile{
-			"linux":   {Parallel: 1, CPUs: 1, MemoryBytes: 1 << 30, MinFreeBytes: 4 << 30},
-			"general": {Parallel: 1, CPUs: 2, MemoryBytes: 3 << 30, MinFreeBytes: 8 << 30},
-			"android": {Parallel: 1, CPUs: 2, MemoryBytes: 4 << 30, MinFreeBytes: 12 << 30},
-			"macos":   {Parallel: 1, CPUs: 2, MemoryBytes: 6 << 30, MinFreeBytes: 20 << 30},
+			"linux":        {Parallel: 1, CPUs: 1, MemoryBytes: 1 << 30, MinFreeBytes: 4 << 30},
+			"linux-setup":  {Parallel: 1, CPUs: 2, MemoryBytes: 3 << 30, MinFreeBytes: 8 << 30},
+			"linux-docker": {Parallel: 1, CPUs: 2, MemoryBytes: 3 << 30, MinFreeBytes: 8 << 30},
+			"general":      {Parallel: 1, CPUs: 2, MemoryBytes: 3 << 30, MinFreeBytes: 8 << 30},
+			"android":      {Parallel: 1, CPUs: 2, MemoryBytes: 4 << 30, MinFreeBytes: 12 << 30},
+			"macos":        {Parallel: 1, CPUs: 2, MemoryBytes: 6 << 30, MinFreeBytes: 20 << 30},
 		},
 	}
+}
+
+// Add missing budgets without selecting profiles for existing hosts or
+// overwriting limits chosen by the operator.
+func loadManagedConfig(raw []byte) (managedConfig, error) {
+	cfg := managedConfig{Profiles: defaultConfig().Profiles}
+	err := json.Unmarshal(raw, &cfg)
+	return cfg, err
 }
 
 func (cfg managedConfig) adminOrigin() string {
@@ -204,7 +214,8 @@ func runManaged(ctx context.Context, address, publicHTTPS, data string, log *slo
 		server.deadline = time.Now().Add(setupWindow)
 		log.Info("initial setup available", "expires", server.deadline.UTC().Format(time.RFC3339))
 	case err == nil:
-		if err := json.Unmarshal(raw, &server.config); err != nil {
+		server.config, err = loadManagedConfig(raw)
+		if err != nil {
 			return err
 		}
 		active, err := server.open(server.config)

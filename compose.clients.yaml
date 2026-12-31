@@ -4,7 +4,7 @@ name: runrs-runr-clients
 services:
   linux:
     image: ghcr.io/derdeno/runrs-runr-linux:${RUNRS_RUNR_TAG:-dev}
-    profiles: [linux]
+    profiles: [linux, linux-setup, linux-docker]
     scale: 0
   general:
     image: ghcr.io/derdeno/runrs-runr-general:${RUNRS_RUNR_TAG:-dev}
@@ -16,5 +16,5 @@ services:
     scale: 0
   cache-helper:
     image: docker:29.10.2-dind
-    profiles: [general, android]
+    profiles: [linux-setup, linux-docker, general, android]
     scale: 0

@@ -8,14 +8,46 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
+	"time"
 
 	"github.com/derDeno/runrs-runr/internal/buildinfo"
 	"github.com/derDeno/runrs-runr/internal/host"
 )
 
 const dind = host.DefaultDockerImage
+
+// Only the two new profiles need the extended agent configuration.
+type linuxProfileSpec struct {
+	image     string
+	amd64Only bool
+	local     host.Profile
+}
+
+var linuxProfiles = map[string]linuxProfileSpec{
+	"linux":        {image: "linux"},
+	"linux-setup":  universalProfile(false),
+	"linux-docker": universalProfile(true),
+	"general": {
+		image: "general",
+		local: host.Profile{CacheKind: "general", CacheVersion: "node24-py312-docker29"},
+	},
+	"android": {
+		image: "android", amd64Only: true,
+		local: host.Profile{CacheKind: "android", CacheVersion: "flutter3501-java21-api36-ndk28"},
+	},
+}
+
+func universalProfile(docker bool) linuxProfileSpec {
+	return linuxProfileSpec{image: "linux", local: host.Profile{
+		RequireUniversal: true, CacheVersion: "linux-v1",
+		Execution: &host.LinuxExecution{Sudo: true, Docker: docker, Caches: host.PackageCaches{NPM: true, Pip: true}},
+	}}
+}
+
+func (s linuxProfileSpec) supports(platform string) bool {
+	return platform == "linux-amd64" || (platform == "linux-arm64" && !s.amd64Only)
+}
 
 func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, action string) error {
 	m.mu.RLock()
@@ -80,45 +112,82 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, action
 		}
 		config["docker_socket"], config["parallel"] = "/var/run/docker.sock", entry.runnerSlots(cfg.Parallel)
 		profiles := make(map[string]host.Profile)
+		images := make(map[string]string)
 		var pulls []string
-		for _, name := range entry.Profiles {
-			p := cfg.Profiles[name]
-			image, err := compatibleRunnerImage(r.Context(), name, strings.TrimPrefix(entry.Platform, "linux-"))
+		var needsStorage, needsDocker, universal bool
+		for _, profile := range entry.Profiles {
+			universal = universal || linuxProfiles[profile].local.RequireUniversal
+		}
+		if universal && fingerprint != "" {
+			policy, err := m.policy.Read(r.Context())
 			if err != nil {
 				return err
 			}
-			local := host.Profile{Image: image, RunnerContract: host.RunnerContract,
-				CPUs: p.CPUs, MemoryBytes: p.MemoryBytes, MinFreeBytes: p.MinFreeBytes}
+			records, err := m.registry.List(r.Context())
+			if err != nil {
+				return err
+			}
+			ready := false
+			for _, record := range records {
+				if record.Name == name && record.Generation == generation && record.ReportFresh(time.Now(), policy.HostTimeout()) {
+					ready = record.Poll.AgentPlatform() == entry.Platform && record.Poll.Inventory != nil && record.Poll.Inventory.UniversalLinux
+					break
+				}
+			}
+			if !ready {
+				return errors.New("Update the Linux agent in Hosts and wait for a fresh report before applying universal profiles.")
+			}
+		}
+		for _, name := range entry.Profiles {
+			spec, ok := linuxProfiles[name]
+			if !ok || !spec.supports(entry.Platform) {
+				return errors.New("unsupported Linux runner profile or platform")
+			}
+			p := cfg.Profiles[name]
+			image, resolved := images[spec.image]
+			if !resolved {
+				var err error
+				image, err = compatibleRunnerImage(r.Context(), spec.image, strings.TrimPrefix(entry.Platform, "linux-"))
+				if err != nil {
+					return err
+				}
+				images[spec.image] = image
+				pulls = append(pulls, "docker pull "+image)
+			}
+			local := spec.local
+			local.Image, local.RunnerContract = image, host.RunnerContract
+			local.CPUs, local.MemoryBytes, local.MinFreeBytes = p.CPUs, p.MemoryBytes, p.MinFreeBytes
 			if slots := entry.profileSlots(name, cfg.Parallel); slots > 1 {
 				local.Parallel = slots
 			}
-			if name != "linux" {
-				local.CacheKind = name
-				local.CacheVersion = map[string]string{
-					"general": "node24-py312-docker29", "android": "flutter3501-java21-api36-ndk28",
-				}[name]
-			}
-			if name == "general" {
+			needsStorage = needsStorage || local.NeedsStorage()
+			if local.Linux().Docker {
+				needsDocker = true
 				local.DockerImage = dind
-				if p.MemoryBytes < host.MinGeneralMemory {
-					return errors.New("General with Docker needs at least 256 MiB for runner and daemon combined")
+				if p.MemoryBytes < host.MinDockerMemory {
+					return errors.New("Docker profiles need at least 256 MiB for runner and daemon combined")
 				}
 			}
-			pulls = append(pulls, "docker pull "+image)
 			profiles[name] = local
 		}
-		if slices.Contains(entry.Profiles, "general") || slices.Contains(entry.Profiles, "android") {
+		if universal {
+			pulls = append(pulls, strings.Replace(linuxImageCheck, "{{IMAGE}}", images["linux"], 1))
+		}
+		if needsStorage {
 			config["cache_helper_image"] = dind
 			pulls = append(pulls, "docker pull "+dind)
 		}
 		config["profiles"] = profiles
-		if fingerprint != "" {
-			check := ""
-			if _, general := profiles["general"]; general {
-				check = linuxGeneralCheck
+		check := ""
+		if universal {
+			check = linuxUniversalCheck
+			if fingerprint == "" {
+				check = `"$work/runrs-runr-agent" -check-universal-linux`
 			}
-			script = strings.Replace(script, "{{CHECK_AGENT}}", check, 1)
+		} else if fingerprint != "" && needsDocker {
+			check = linuxGeneralCheck
 		}
+		script = strings.Replace(script, "{{CHECK_AGENT}}", check, 1)
 		script = strings.ReplaceAll(script, "{{ARCH}}", strings.TrimPrefix(entry.Platform, "linux-"))
 		script = strings.Replace(script, "{{PULLS}}", strings.Join(pulls, "\n"), 1)
 		files = append(files, bundleFile{"runrs-runr-agent.service", linuxService, 0644})
@@ -198,6 +267,19 @@ command -v systemctl >/dev/null
 docker version >/dev/null
 `
 
+// Self-updates can leave the original launcher on disk. Probe the running
+// service's executable as the agent account, never as the installer user.
+const linuxUniversalCheck = `pid=$(systemctl show -p MainPID --value "$service")
+if ! sudo -u runrs-runr -- "/proc/$pid/exe" -check-universal-linux >/dev/null 2>&1; then
+  echo "Update the Linux agent first and wait for a fresh report." >&2
+  exit 1
+fi`
+
+const linuxImageCheck = `[ "$(docker image inspect --format '{{index .Config.Labels "io.runrs-runr.runner.universal"}}' {{IMAGE}})" = 1 ] || {
+  echo "This Linux image does not support universal profiles. Update the image before continuing." >&2
+  exit 1
+}`
+
 // The shared General Docker budget and -self-update shipped together.
 // Probe the binary without starting an agent or requiring remote updates to be enabled.
 const linuxGeneralCheck = `if ! sudo -u runrs-runr -- /usr/local/bin/runrs-runr-agent -self-update=false -version >/dev/null 2>&1; then
@@ -253,6 +335,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 {{PREPARE}}
 tar -xzf "${1:?Pass the Linux agent archive from the corresponding GitHub release.}" -C "$work" runrs-runr-agent
+{{CHECK_AGENT}}
+{{PULLS}}
 getent group runrs-runr >/dev/null || groupadd --gid 10001 runrs-runr
 id runrs-runr >/dev/null 2>&1 || useradd --uid 10001 --gid runrs-runr --system --no-create-home --shell /usr/sbin/nologin runrs-runr
 [ "$(id -u runrs-runr):$(id -g runrs-runr)" = "10001:10001" ] || { echo "The service account needs UID and GID 10001."; exit 1; }
@@ -264,7 +348,6 @@ install -m 0644 "$bundle_dir/runrs-runr-agent.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now runrs-runr-agent.service
 echo "In Operations > Hosts, click the check mark and compare the fingerprint with key_sha256 in journalctl -u runrs-runr-agent before approving."
-{{PULLS}}
 `
 
 const linuxService = `[Unit]

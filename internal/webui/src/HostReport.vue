@@ -101,7 +101,7 @@ function formatBytes(bytes: number) {
 
     <template v-if="resources.toolchain_error || resources.toolchains">
       <h3>{{ t('Developer tools') }}</h3>
-      <p v-if="resources.toolchain_error">{{ resources.toolchain_error }}</p>
+      <p v-if="resources.toolchain_error">{{ t(resources.toolchain_error) }}</p>
       <ul v-if="resources.toolchains">
         <li v-for="(version, tool) in resources.toolchains" :key="tool" class="items host-pair">
           <span>{{ tool }}</span>

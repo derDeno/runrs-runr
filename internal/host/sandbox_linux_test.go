@@ -43,7 +43,14 @@ func generalFixture(t *testing.T) (context.Context, docker, Profile) {
 
 func startGeneralRunner(t *testing.T, ctx context.Context, d docker, p Profile, id string, install int64) (container, Profile) {
 	t.Helper()
-	p.sandbox = cacheKey(Assignment{ID: id, InstallationID: install, Profile: "general"}, p)
+	return startLinuxRunner(t, ctx, d, p, id, install, "general")
+}
+
+func startLinuxRunner(t *testing.T, ctx context.Context, d docker, p Profile, id string, install int64, profile string) (container, Profile) {
+	t.Helper()
+	if p.NeedsStorage() {
+		p.sandbox = cacheKey(Assignment{ID: id, InstallationID: install, Profile: profile}, p)
+	}
 	t.Cleanup(func() {
 		recovery, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -51,7 +58,9 @@ func startGeneralRunner(t *testing.T, ctx context.Context, d docker, p Profile, 
 			_ = d.Stop(recovery, item)
 		}
 		_ = d.Clean(recovery, id)
-		_ = d.evictCache(recovery, p.sandbox)
+		if p.sandbox != "" {
+			_ = d.evictCache(recovery, p.sandbox)
+		}
 	})
 	item, err := d.Create(ctx, id, p)
 	if err != nil {
@@ -61,6 +70,101 @@ func startGeneralRunner(t *testing.T, ctx context.Context, d docker, p Profile, 
 		t.Fatalf("start managed fixture: %v: %s", err, out)
 	}
 	return item, p
+}
+
+func TestUniversalLinuxProfiles(t *testing.T) {
+	image, data := os.Getenv("RUNRS_RUNR_TEST_UNIVERSAL"), os.Getenv("RUNRS_RUNR_TEST_DATA")
+	if image == "" || data == "" {
+		t.Skip("set RUNRS_RUNR_TEST_UNIVERSAL and RUNRS_RUNR_TEST_DATA on a Linux Docker host")
+	}
+	d := docker{socket: "/var/run/docker.sock", host: fmt.Sprintf("test-%x", randBytes()[:6]), data: data}
+	for _, name := range []string{"linux-setup", "linux", "linux-docker"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			p := Profile{Image: image, CPUs: 1, MemoryBytes: 1 << 30, MinFreeBytes: 1}
+			if name != "linux" {
+				p.RequireUniversal, p.CacheVersion = true, "linux-v1"
+				p.Execution = &LinuxExecution{Sudo: true, Docker: name == "linux-docker", Caches: PackageCaches{NPM: true, Pip: true}}
+			}
+			if name == "linux-docker" {
+				p.DockerImage = DefaultDockerImage
+			}
+			job, _ := startLinuxRunner(t, ctx, d, p, name, 10, name)
+			out, err := d.command(ctx, "container", "exec", job.ID, "sh", "-ec", `
+				test "$(id -u)" = 10001
+				test -w "$AGENT_TOOLSDIRECTORY"
+				test ! -e "$AGENT_TOOLSDIRECTORY/previous-job"
+				touch "$AGENT_TOOLSDIRECTORY/previous-job"
+				test ! -x /usr/bin/hello
+				if [ "$1" = linux ]; then
+					if sudo -n true; then exit 1; fi
+				else
+					test "$(sudo -n id -u)" = 0
+					test "$npm_config_cache" = /rr-cache/npm
+					test "$PIP_CACHE_DIR" = /rr-cache/pip
+				fi
+				if [ "$1" = linux-docker ]; then
+					test /var/run/docker.sock -ef /rr-engine/docker.sock
+					docker info >/dev/null
+					docker buildx version
+					docker compose version
+				else
+					test ! -S /var/run/docker.sock
+					test -z "$DOCKER_HOST"
+				fi
+				if [ "$1" = linux-setup ]; then
+					sudo -n apt-get update
+					sudo -n apt-get install -y --no-install-recommends hello
+					hello
+				fi
+			`, "profile", name).CombinedOutput()
+			if err != nil {
+				t.Fatalf("profile check failed: %v: %s", err, out)
+			}
+		})
+	}
+}
+
+func TestManagedGeneralIndependentCapabilities(t *testing.T) {
+	ctx, d, p := generalFixture(t)
+	p.CacheKind, p.DockerImage = "", ""
+	p.Execution = &LinuxExecution{Sudo: true, Caches: PackageCaches{Pip: true, Gradle: true}}
+	setup, scoped := startGeneralRunner(t, ctx, d, p, "setup-only", 10)
+	if out, err := d.command(ctx, "container", "exec", setup.ID, "sh", "-ec", `
+		test "$(sudo -n id -u)" = 0
+		test "$PIP_CACHE_DIR" = /rr-cache/pip
+		test -z "$npm_config_cache$DOCKER_HOST"
+		test ! -S /var/run/docker.sock
+		sudo -n mkdir -m 700 "$GRADLE_USER_HOME/root-owned"
+		sudo -n touch "$GRADLE_USER_HOME/root-owned/file"
+	`).CombinedOutput(); err != nil {
+		t.Fatalf("sudo and pip without Docker: %v: %s", err, out)
+	}
+	if err := d.Stop(ctx, setup); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Clean(ctx, "setup-only"); err != nil {
+		t.Fatal(err)
+	}
+	packages := filepath.Join(d.data, "caches", scoped.sandbox, "packages")
+	if _, err := os.Stat(filepath.Join(packages, "job-homes", "setup-only")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("job home survived cleanup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(packages, "gradle", "caches")); err != nil {
+		t.Fatalf("cleanup removed the persistent Gradle cache: %v", err)
+	}
+	p.Execution = &LinuxExecution{Docker: true}
+	p.DockerImage = DefaultDockerImage
+	engine, _ := startGeneralRunner(t, ctx, d, p, "docker-only", 20)
+	if out, err := d.command(ctx, "container", "exec", engine.ID, "sh", "-ec", `
+		if sudo -n true 2>/dev/null; then exit 1; fi
+		test ! -d /rr-cache
+		test -z "$npm_config_cache$PIP_CACHE_DIR"
+		docker info >/dev/null
+	`).CombinedOutput(); err != nil {
+		t.Fatalf("Docker without sudo or package caches: %v: %s", err, out)
+	}
 }
 
 func TestManagedGeneralAPT(t *testing.T) {
@@ -253,7 +357,7 @@ func TestAndroidCacheLinksUseFreshToolHomes(t *testing.T) {
 			t.Fatal("job credentials directory was reused")
 		}
 	}
-	if err := d.cleanToolHome("first"); err != nil {
+	if err := d.cleanToolHome(t.Context(), "first"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(data, "caches", p.sandbox, "packages", "job-homes", "first")); !errors.Is(err, os.ErrNotExist) {

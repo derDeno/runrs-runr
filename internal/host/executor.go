@@ -23,7 +23,7 @@ var cacheSchema string
 
 const (
 	DefaultDockerImage = "docker:29.10.2-dind"
-	MinGeneralMemory   = 256 << 20
+	MinDockerMemory    = 256 << 20
 )
 
 type Profile struct {
@@ -36,10 +36,50 @@ type Profile struct {
 	CacheKind      string `json:"cache_kind,omitempty"`
 	CacheVersion   string `json:"cache_version,omitempty"`
 	DockerImage    string `json:"docker_image,omitempty"`
-	// Accepted in existing agent files, cleared when loading a General profile.
-	DockerRAM      uint64 `json:"docker_memory_bytes,omitempty"`
-	DockerMilliCPU int    `json:"docker_millicpus,omitempty"`
-	sandbox        string
+	// Accepted in existing agent files, cleared when loading a Docker profile.
+	DockerRAM        uint64          `json:"docker_memory_bytes,omitempty"`
+	DockerMilliCPU   int             `json:"docker_millicpus,omitempty"`
+	Execution        *LinuxExecution `json:"execution,omitempty"`
+	RequireUniversal bool            `json:"require_universal,omitempty"`
+	sandbox          string
+}
+
+// LinuxExecution describes the local policy, independent of the GitHub label.
+// Only the host configuration can select these capabilities.
+type LinuxExecution struct {
+	Sudo   bool          `json:"sudo,omitempty"`
+	Docker bool          `json:"docker,omitempty"`
+	Caches PackageCaches `json:"caches,omitzero"`
+}
+
+type PackageCaches struct {
+	NPM    bool `json:"npm,omitempty"`
+	Pip    bool `json:"pip,omitempty"`
+	Pub    bool `json:"pub,omitempty"`
+	Gradle bool `json:"gradle,omitempty"`
+}
+
+// Linux resolves old bundles without rewriting them. The original JSON is part
+// of the identity checked when resuming an already prepared container.
+func (p Profile) Linux() LinuxExecution {
+	if p.Execution != nil {
+		return *p.Execution
+	}
+	switch p.CacheKind {
+	case "general":
+		return LinuxExecution{Sudo: true, Docker: true, Caches: PackageCaches{NPM: true, Pip: true}}
+	case "android":
+		return LinuxExecution{Caches: PackageCaches{Pub: true, Gradle: true}}
+	default:
+		return LinuxExecution{}
+	}
+}
+
+// The private daemon needs an exclusive data directory even with all package
+// caches disabled. Plain jobs keep their workspace inside the runner container.
+func (p Profile) NeedsStorage() bool {
+	execution := p.Linux()
+	return p.CacheKind == "macos" || execution.Docker || execution.Caches != (PackageCaches{})
 }
 
 type container struct {
@@ -159,8 +199,9 @@ func (e *executor) accept(ctx context.Context, command Assignment, resources Res
 	}
 	status := Status{ID: command.ID, Profile: command.Profile, Phase: Prepared}
 	var current Status
-	err := e.db.QueryRowContext(ctx, "SELECT id, profile, phase, reason, exit_code FROM tasks WHERE id = ?", command.ID).
-		Scan(&current.ID, &current.Profile, &current.Phase, &current.Reason, &current.ExitCode)
+	var confirmed string
+	err := e.db.QueryRowContext(ctx, "SELECT id, profile, phase, reason, exit_code, cache_key FROM tasks WHERE id = ?", command.ID).
+		Scan(&current.ID, &current.Profile, &current.Phase, &current.Reason, &current.ExitCode, &confirmed)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -188,7 +229,7 @@ func (e *executor) accept(ctx context.Context, command Assignment, resources Res
 		status.Reason = "profile is not allowed"
 	case resources.OS == "darwin" && (!slices.Contains(resources.Profiles, command.Profile) || !slices.Contains(resources.Installations, command.InstallationID)):
 		status.Reason = "native toolchain or installation account unavailable"
-	case profile.CacheKind != "" && command.InstallationID <= 0:
+	case profile.NeedsStorage() && command.InstallationID <= 0:
 		status.Reason = "managed cache requires a GitHub installation"
 	default:
 		status.Reason = fits
@@ -207,26 +248,22 @@ func (e *executor) accept(ctx context.Context, command Assignment, resources Res
 		if err := e.set(ctx, status); err != nil {
 			return err
 		}
-		if profile.CacheKind != "" {
+		if profile.NeedsStorage() {
 			return e.trackCache(ctx, command, profile)
 		}
 		return nil
 	}
-	if profile.CacheKind != "" {
-		var confirmed string
-		if err := e.db.QueryRowContext(ctx, "SELECT cache_key FROM tasks WHERE id=?", command.ID).Scan(&confirmed); err != nil {
-			return err
-		}
+	if profile.NeedsStorage() {
 		for slot := 0; slot < max(1, profile.Parallel); slot++ {
 			if confirmed == slotCacheKey(command, profile, slot) {
 				profile.sandbox = confirmed
 				break
 			}
 		}
-		if profile.sandbox == "" {
-			status.Phase, status.Reason = Blocked, "cache namespace changed after preparation"
-			return e.set(ctx, status)
-		}
+	}
+	if profile.sandbox != confirmed || (profile.NeedsStorage() && confirmed == "") {
+		status.Phase, status.Reason = Blocked, "cache namespace changed after preparation"
+		return e.set(ctx, status)
 	}
 	item, err := e.engine.Inspect(ctx, command.ID)
 	if errors.Is(err, errMissing) {
@@ -303,6 +340,11 @@ func cacheKey(command Assignment, profile Profile) string {
 }
 
 func slotCacheKey(command Assignment, profile Profile, slot int) string {
+	if profile.Execution != nil {
+		// Do not reuse writable storage across changes in local permissions.
+		policy, _ := json.Marshal(profile.Execution)
+		profile.CacheVersion += "\x00execution:" + string(policy)
+	}
 	// Keep the original cache for the first runner. Concurrent runners need
 	// exclusive writable package caches and private Docker data directories.
 	if slot > 0 {

@@ -1,10 +1,11 @@
 ARG RUNNER_BASE=runrs-runr-linux:2.339.1
 FROM ${RUNNER_BASE}
+LABEL io.runrs-runr.runner.universal=0
 ARG TARGETARCH
 USER root
 RUN test "$TARGETARCH" = amd64 \
     && apt-get update \
-    && apt-get install -y --no-install-recommends openjdk-21-jdk-headless unzip zip xz-utils \
+    && apt-get install -y --no-install-recommends openjdk-21-jdk-headless \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o runner -g runner /opt/flutter /opt/android
 ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 \
