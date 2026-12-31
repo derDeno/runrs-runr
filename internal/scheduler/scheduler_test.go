@@ -68,6 +68,18 @@ func TestFIFOAcrossOrganizationsAndControllerRestart(t *testing.T) {
 	}
 }
 
+func TestPendingAgentUpdateBlocksReservationsAfterResume(t *testing.T) {
+	f := newFixture(t, demand(100, 1))
+	f.host.updateStatus = host.UpdatePending
+	f.tick()
+	if busy, err := f.scheduler.Active(t.Context(), "linux", 0); err != nil || busy {
+		t.Fatalf("reservation during update: busy=%v, err=%v", busy, err)
+	}
+	f.host.updateStatus = ""
+	f.tick()
+	f.active(100, reserved)
+}
+
 func TestCanceledHeadYieldsToOlderJobFromAnotherOrganization(t *testing.T) {
 	f := newFixture(t, demand(100, 1), demand(200, 2), demand(100, 3))
 	f.tick()
@@ -570,7 +582,7 @@ func TestMacRoutingRequiresAnAccountAndLeavesLinuxAvailable(t *testing.T) {
 		t.Fatal("offline Mac qualified for a new job")
 	}
 	mac.SeenAt = f.now
-	if !mac.ReportFresh(s.now(), s.policy.HostTimeout()) || !s.fits(mac, mapped.Profile, mapped.Installation) {
+	if !mac.ReportFresh(s.now(), s.policy.HostTimeout()) || !s.fits(mac, mapped.Profile, mapped.Installation, s.policy) {
 		t.Fatal("fresh Mac could not take new work after reconnect")
 	}
 }
@@ -651,10 +663,13 @@ func demand(install, job int64) github.Demand {
 }
 
 type testHost struct {
-	record host.HostRecord
-	last   host.Assignment
-	starts int
+	record       host.HostRecord
+	last         host.Assignment
+	starts       int
+	updateStatus string
 }
+
+func (h *testHost) UpdateStatus(host.HostRecord) string { return h.updateStatus }
 
 func (h *testHost) List(context.Context) ([]host.HostRecord, error) {
 	return []host.HostRecord{h.record}, nil

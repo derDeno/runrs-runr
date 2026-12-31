@@ -140,7 +140,7 @@ type setupView struct {
 	Revision, Parallel                      int
 	Apps                                    []setupAppView
 	Hosts                                   map[string]managedHost
-	MacAgentActions                         map[string]string `json:",omitempty"`
+	AgentActions                            map[string]string `json:",omitempty"`
 	Profiles                                map[string]scheduler.Profile
 	Groups                                  map[int64]string
 	SelectedApp                             string
@@ -159,7 +159,7 @@ func setupSection(r *http.Request) string {
 	switch r.PostForm.Get("action") {
 	case "app", "connect", "manifest", "remove-app":
 		return "github"
-	case "host", "bundle", "installer":
+	case "host", "bundle", "installer", "upgrade agent":
 		return "hosts"
 	case "profile":
 		return "profiles"
@@ -204,14 +204,14 @@ func (m *managedServer) view(r *http.Request) setupView {
 		if err != nil {
 			view.Notice, view.NoticeError = "host registry unavailable", true
 		}
-		view.MacAgentActions = make(map[string]string)
+		view.AgentActions = make(map[string]string)
 		for _, item := range hosts {
-			if item.Enrollment != "enrolled" || cfg.Hosts[item.Name].Platform != "darwin-arm64" {
+			if _, configured := cfg.Hosts[item.Name]; !configured || item.Enrollment != "enrolled" {
 				continue
 			}
-			view.MacAgentActions[item.Name] = "upgrade"
+			view.AgentActions[item.Name] = "upgrade"
 			if item.Poll != nil && item.Poll.UpdatePlatform() != "" {
-				view.MacAgentActions[item.Name] = "update"
+				view.AgentActions[item.Name] = "update"
 			}
 		}
 	}
@@ -297,8 +297,8 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 	switch action := r.PostForm.Get("action"); action {
 	case "manifest":
 		return m.beginManifest(w, r)
-	case "bundle", "installer":
-		return m.hostSetup(w, r, action == "installer")
+	case "bundle", "installer", "upgrade agent":
+		return m.hostSetup(w, r, action)
 	case "app":
 		credentials := github.Credentials{
 			Name: value(r, "name"), ClientID: value(r, "client_id"), PrivateKey: value(r, "private_key"), WebhookSecret: value(r, "webhook_secret"),

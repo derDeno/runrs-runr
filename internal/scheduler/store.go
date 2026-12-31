@@ -250,7 +250,7 @@ func (s *Scheduler) Placement(ctx context.Context) (map[github.JobKey]github.Pla
 		item := github.Placement{Reason: "No fresh host meets the profile and resource requirements"}
 		free := false
 		for _, agent := range agents {
-			if agent.ReportFresh(s.now(), policy.HostTimeout()) && fits(agent, job.Profile, job.Installation, s.config, policy) {
+			if agent.ReportFresh(s.now(), policy.HostTimeout()) && s.fits(agent, job.Profile, job.Installation, policy) {
 				item.Hosts = append(item.Hosts, agent.Name)
 				free = free || s.hostHasRoom(agent, job.Profile, reservations, "", policy)
 			}

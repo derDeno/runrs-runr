@@ -35,8 +35,8 @@ func (m *managedServer) upgradeTarget(ctx context.Context, name string) (host.Ho
 		if m.config.AgentOrigin == "" || platform == "" {
 			break
 		}
-		if !policy.DrainingHosts[name] {
-			return empty, "", errors.New("Drain the host under Operations → Hosts before generating the upgrade command.")
+		if !policy.StartsPausedFor(name) {
+			return empty, "", errors.New("Pause Scheduling in the top bar or drain the host under Operations → Hosts.")
 		}
 		if !item.Poll.Idle() {
 			return empty, "", errors.New("host has an unfinished local assignment")
@@ -52,7 +52,7 @@ func (m *managedServer) upgradeTarget(ctx context.Context, name string) (host.Ho
 		}
 		return item, platform, nil
 	}
-	return empty, "", errors.New("upgrade commands require a drained, online host without remote agent updates")
+	return empty, "", errors.New("upgrade commands require an online host without remote agent updates")
 }
 
 func (m *managedServer) issueAgentUpgrade(w http.ResponseWriter, r *http.Request) error {

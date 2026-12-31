@@ -166,7 +166,7 @@ export interface Config extends Page {
   AdminAccess: string
   Apps: App[] | null
   Hosts: Record<string, ManagedHost> | null
-  MacAgentActions?: Record<string, 'upgrade' | 'update'>
+  AgentActions?: Record<string, 'upgrade' | 'update'>
   Host: ManagedHost
   HostName: string
   Profiles: Record<string, { cpus: number; memory_bytes: number; min_free_bytes: number; parallel: number }>

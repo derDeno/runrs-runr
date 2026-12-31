@@ -303,7 +303,7 @@ func TestEnrolledLinuxProfileUpdate(t *testing.T) {
 		r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
 		r.PostForm = map[string][]string{"name": {"lab"}, "revision": {"0"}}
 		w := httptest.NewRecorder()
-		if err := m.hostSetup(w, r, true); err != nil {
+		if err := m.hostSetup(w, r, "installer"); err != nil {
 			t.Fatal(err)
 		}
 		var reply struct {
@@ -341,7 +341,7 @@ func TestEnrolledLinuxProfileUpdate(t *testing.T) {
 	download(revoked, 404)
 
 	// Run the generated script against temporary paths and stub privileged commands.
-	for _, mode := range []string{"success", "wrong-host", "pull-failed", "restart-failed"} {
+	for _, mode := range []string{"success", "wrong-host", "legacy", "pull-failed", "restart-failed", "rollback-failed"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			local := cert
@@ -363,7 +363,21 @@ uname() { if [ "$1" = -m ]; then echo x86_64; else echo Linux; fi; }
 docker() { echo "$*"; [ "$1" != pull ] || [ "$mode" != pull-failed ]; }
 install() { cp "$7" "$8"; }
 sleep() { :; }
-systemctl() { echo "$*"; [ "$1" != is-active ] || [ "$mode" != restart-failed ]; }
+sudo() {
+  [ "$*" = "-u runrs-runr -- /usr/local/bin/runrs-runr-agent -self-update=false -version" ] || return 1
+  [ "$mode" != legacy ]
+}
+systemctl() {
+  echo "$*"
+  [ "$1" != is-active ] || case "$mode" in
+    restart-failed) [ "$(cat "$config")" = old ];;
+    rollback-failed) return 1;;
+  esac
+}
+journalctl() {
+  echo unrelated-log-entry
+  echo '{"msg":"host agent failed","error":"invalid local profile"}'
+}
 mode=$1
 `
 			testScript := strings.NewReplacer("/etc/runrs-runr", ".", "/var/lib/runrs-runr", ".").Replace(script)
@@ -378,8 +392,26 @@ mode=$1
 				t.Fatal(err)
 			}
 			if mode != "success" {
-				if string(data) != "old" || (mode != "restart-failed" && strings.Contains(string(out), "restart ")) {
+				log := string(out)
+				if string(data) != "old" {
 					t.Fatalf("failed update left changes: %s, %s", data, out)
+				}
+				switch mode {
+				case "restart-failed", "rollback-failed":
+					if strings.Count(log, "restart runrs-runr-agent.service") != 2 || !strings.Contains(log, "invalid local profile") || strings.Contains(log, "unrelated-log-entry") {
+						t.Fatalf("missing restart diagnostics or rollback: %s", log)
+					}
+					if strings.Contains(log, "previous configuration is active") != (mode == "restart-failed") ||
+						strings.Contains(log, "still failed to start") != (mode == "rollback-failed") {
+						t.Fatalf("incorrect rollback status: %s", log)
+					}
+				default:
+					if strings.Contains(log, "restart ") {
+						t.Fatalf("unexpected restart: %s", log)
+					}
+					if mode == "legacy" && (strings.Contains(log, "pull ") || !strings.Contains(log, "Generate upgrade command")) {
+						t.Fatalf("expected upgrade instructions before pulling images: %s", log)
+					}
 				}
 				return
 			}

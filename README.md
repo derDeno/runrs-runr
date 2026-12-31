@@ -56,19 +56,19 @@ If an installed host shows **Expired**, select **Invite again** in its row. Repl
 
 New managed Linux and Apple silicon installations enable `-self-update`. This lets a controller administrator install the agent shipped with the running controller's GitHub release. The service keeps its existing privileges, including root on macOS. Leave the flag out of the service arguments to manage binaries locally.
 
-1. In **Operations → Hosts**, select **Drain host** and wait for the host's jobs and reservations to clear.
+1. Turn off **Scheduling** in the top bar to pause new jobs globally, or select **Drain host** in **Operations → Hosts** to pause just one host. Either is sufficient. Wait for the host's jobs and reservations to clear.
 2. Select **Update agent** (download icon) and confirm the host and controller version. The agent fetches the matching archive from GitHub over HTTPS, verifies the release SHA-256 checksum and restarts. No incoming connection to the host is needed.
-3. Wait for **Agent updated** and a fresh report before selecting **Accept new jobs**. A dev release can reuse an earlier agent build, so the version may stay the same. Enrollment, keys, profiles, runner images and caches stay in place.
+3. Wait for **Agent updated** and a fresh report before resuming jobs with the same control. The global switch preserves individual host drain settings. A dev release can reuse an earlier agent build, so the version may stay the same. Enrollment, keys, profiles, runner images and caches stay in place.
 
-The request expires after one minute without delivery. Once delivered, allow up to five minutes for confirmation. Pending requests and their status are held in controller memory. After a controller restart, check the reported build and agent log before retrying. A download can temporarily make a drained host appear offline.
+The request expires after one minute without delivery. Once delivered, allow up to five minutes for confirmation. Pending requests and their status are held in controller memory. After a controller restart, check the reported build and agent log before retrying. A download can temporarily make the host appear offline.
 
 #### Enable remote updates on an existing agent
 
 For an older Linux or Apple silicon agent using the standard service paths, run one command on the host. Future updates only require the controller.
 
-1. In **Operations → Hosts** on the managed controller, select **Drain host**. Keep the agent online and wait for its assignments to clear.
-2. Select **Generate upgrade command** (terminal icon) in that host's row. For an enrolled Mac, the same command is available in **Settings → Host setup**. Copy the command and run it on that host with `sudo` access. Keep it private. The download works once and expires in 15 minutes. Generate a new command if the controller restarts or its configuration changes.
-3. Keep the host drained until a fresh report shows **Update agent** (download icon). Then select **Accept new jobs**.
+1. Turn off **Scheduling** in the top bar or select **Drain host** in **Operations → Hosts**. Keep the agent online and wait for its assignments and reservations to clear.
+2. Select **Generate upgrade command** (terminal icon) in that host's row under **Operations → Hosts** or **Settings → Host setup**. Copy the command and run it on that host with `sudo` access. Keep it private. The download works once and expires in 15 minutes. Generate a new command if the controller restarts or its configuration changes.
+3. Keep new jobs paused until a fresh report shows **Update agent** (download icon). Then resume jobs with the same control you used to pause them.
 
 The script checks the platform, controller CA and enrolled host key with OpenSSL. It downloads the agent from the controller's release, checks its SHA-256 digest, adds `-self-update` to the existing service and restarts it. If the restart check fails, it restores the previous binary and service file. The command leaves enrollment, configuration, runner images, SDKs and caches in place.
 
@@ -88,10 +88,12 @@ The shared limit in **Runner profiles** applies across all hosts. If you request
 1. Turn off **Scheduling** in the top bar and wait for active jobs to finish cleanup.
 2. If two agents already run on the machine, identify the enrollment used by `runrs-runr-agent.service`. Drain the other enrollment and stop its separate service. The update only changes the managed service.
 3. Before applying General or enabling multiple slots per profile, upgrade the controller and [update the Linux agent](#update-an-enrolled-agent-from-the-controller) to the same release. Older agents cannot apply the shared Docker budget. Keep starts paused during the profile update.
-4. Under **Settings → Host setup**, edit the host you are keeping and select its profiles and runner limits. General includes passwordless sudo and a privileged private Docker daemon for every job. Select it only for trusted workflows. Save the host and choose **Generate install command** in the same row.
+4. Under **Settings → Host setup**, edit the host you are keeping and select its profiles and runner limits. General includes passwordless sudo and a privileged private Docker daemon for every job. Select it only for trusted workflows. Save the host and choose **Update runner profiles** (layers icon) in the same row.
 5. Run the one-time **Update runner profiles** command on that host within 15 minutes. Keep starts paused until a fresh report under **Operations → Hosts** shows the expected profiles and runner slots. Then resume starts.
 
-The script uses OpenSSL to check the enrolled host key, verifies the controller CA and pulls the images for all selected profiles. It replaces `/etc/runrs-runr/host-agent.json` with the managed configuration, including the saved resource limits, and restarts the existing systemd service. Local edits are preserved only in `host-agent.json.bak`. If the restart check fails, the script restores the previous configuration. The agent binary, enrollment, keys and caches stay in place. No new approval is needed.
+The script uses OpenSSL to check the enrolled host key and verifies the controller CA. For General, it checks the installed agent for shared Docker budget support before pulling images. It then pulls the selected images, replaces `/etc/runrs-runr/host-agent.json` with the managed configuration and restarts the existing systemd service. Local edits are preserved only in `host-agent.json.bak`. If the restart check fails, the script restores the previous configuration, checks the service again and prints startup errors from the journal when available. The agent binary, enrollment, keys and caches stay in place. No new approval is needed.
+
+If the journal says General requires “trusted Docker and separate daemon resources”, the installed agent predates shared Docker budgets. Keep **Scheduling** off, run **Generate upgrade command** on that host, wait for a fresh report, then generate a new **Update runner profiles** command.
 
 ### Publish the controller
 

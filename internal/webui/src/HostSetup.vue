@@ -21,7 +21,7 @@ const editing = ref<string | undefined>(page.HostName || undefined)
 
 function commandLabel(name: string) {
   return t(
-    page.MacAgentActions?.[name] === 'upgrade' ? 'Generate upgrade command' : 'Generate install command',
+    page.AgentActions?.[name] === 'upgrade' ? 'Generate upgrade command' : 'Generate install command',
   )
 }
 
@@ -42,7 +42,7 @@ function closeEditor() {
     <p>
       {{
         t(
-          'Run the install command on the host. For enrolled Linux hosts, the command applies saved profiles. For an older Mac, drain the host before generating the upgrade command.',
+          'Pause Scheduling or drain the host before upgrading its agent. On Linux, upgrade older agents before applying saved profiles with Update runner profiles.',
         )
       }}
     </p>
@@ -78,7 +78,7 @@ function closeEditor() {
               <form method="post" action="/admin/configuration" class="inline actions">
                 <input type="hidden" name="name" :value="name" />
                 <RouterLink
-                  v-if="page.MacAgentActions?.[name] === 'update'"
+                  v-if="page.AgentActions?.[name] === 'update'"
                   class="button secondary"
                   to="/admin/hosts"
                   :aria-label="t('Update agent in Hosts')"
@@ -89,7 +89,7 @@ function closeEditor() {
                 <ActionButton
                   v-else
                   name="action"
-                  value="installer"
+                  :value="page.AgentActions?.[name] === 'upgrade' ? 'upgrade agent' : 'installer'"
                   aria-haspopup="dialog"
                   :aria-label="commandLabel(name)"
                   :title="commandLabel(name)"
@@ -97,7 +97,17 @@ function closeEditor() {
                   <Icon name="terminal" />
                 </ActionButton>
                 <ActionButton
-                  v-if="!page.MacAgentActions?.[name]"
+                  v-if="page.AgentActions?.[name] && host.Platform !== 'darwin-arm64'"
+                  name="action"
+                  value="installer"
+                  aria-haspopup="dialog"
+                  :aria-label="t('Update runner profiles')"
+                  :title="t('Update runner profiles')"
+                >
+                  <Icon name="layers" />
+                </ActionButton>
+                <ActionButton
+                  v-else-if="!page.AgentActions?.[name]"
                   name="action"
                   value="bundle"
                   :aria-label="t('Download enrollment bundle')"

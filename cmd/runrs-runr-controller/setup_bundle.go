@@ -17,7 +17,7 @@ import (
 
 const dind = host.DefaultDockerImage
 
-func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automatic bool) error {
+func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, action string) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	name := value(r, "name")
@@ -28,6 +28,10 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 	if !exists || m.config.AgentOrigin == "" {
 		return errors.New("save the host and agent address before downloading a bundle")
 	}
+	if action == "upgrade agent" {
+		return m.generateAgentUpgrade(w, r, name, entry.Platform)
+	}
+	automatic := action == "installer"
 	cfg := m.config
 	config := map[string]any{
 		"controller": cfg.AgentOrigin, "ca_file": "host-ca.crt", "enrollment_file": "enrollment.code",
@@ -108,6 +112,13 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, automa
 			pulls = append(pulls, "docker pull "+dind)
 		}
 		config["profiles"] = profiles
+		if fingerprint != "" {
+			check := ""
+			if _, general := profiles["general"]; general {
+				check = linuxGeneralCheck
+			}
+			script = strings.Replace(script, "{{CHECK_AGENT}}", check, 1)
+		}
 		script = strings.ReplaceAll(script, "{{ARCH}}", strings.TrimPrefix(entry.Platform, "linux-"))
 		script = strings.Replace(script, "{{PULLS}}", strings.Join(pulls, "\n"), 1)
 		files = append(files, bundleFile{"runrs-runr-agent.service", linuxService, 0644})
@@ -187,6 +198,14 @@ command -v systemctl >/dev/null
 docker version >/dev/null
 `
 
+// The shared General Docker budget and -self-update shipped together.
+// Probe the binary without starting an agent or requiring remote updates to be enabled.
+const linuxGeneralCheck = `if ! sudo -u runrs-runr -- /usr/local/bin/runrs-runr-agent -self-update=false -version >/dev/null 2>&1; then
+  echo "Could not verify agent support for the General profile's shared Docker budget." >&2
+  echo "In Operations > Hosts, use Generate upgrade command or Update agent first. Then generate a new profile command." >&2
+  exit 1
+fi`
+
 const linuxProfileUpdate = linuxPrerequisites + `config=/etc/runrs-runr/host-agent.json
 state=/var/lib/runrs-runr
 service=runrs-runr-agent.service
@@ -200,16 +219,28 @@ printf '%s' {{CA}} | cmp -s - /etc/runrs-runr/host-ca.crt || { echo "Wrong contr
 openssl x509 -in "$state/host.crt" -noout -pubkey > "$work/pub.pem"
 openssl pkey -pubin -in "$work/pub.pem" -outform DER -out "$work/pub.der"
 echo "{{KEY}}  $work/pub.der" | sha256sum -c - || { echo "Wrong enrolled host." >&2; exit 1; }
+{{CHECK_AGENT}}
 {{PULLS}}
 printf '%s' {{CONFIG}} > "$work/agent.json"
 install -o root -g runrs-runr -m 0640 "$work/agent.json" "$work/new"
 cp -p "$config" "$work/previous"
+restart_agent() {
+  systemctl restart "$service" && sleep 2 && systemctl is-active --quiet "$service"
+}
+since=$(date +%s)
 mv -f "$work/previous" "$config.bak"
 mv -f "$work/new" "$config"
-if ! (systemctl restart "$service" && sleep 2 && systemctl is-active --quiet "$service"); then
+if ! restart_agent; then
   echo "Agent restart failed. Restoring the previous configuration." >&2
   mv -f "$config.bak" "$config"
-  systemctl restart "$service"
+  if restart_agent; then
+    echo "The previous configuration is active. The new profiles were not applied." >&2
+  else
+    echo "Restored the previous configuration, but the agent still failed to start. Keep scheduling paused." >&2
+  fi
+  journalctl -u "$service" --since "@$since" -n 40 --no-pager -o cat 2>/dev/null |
+    grep -F '"msg":"host agent failed"' >&2 || true
+  echo "Check the service log with: sudo journalctl -u $service --since @$since --no-pager" >&2
   exit 1
 fi
 echo "Agent restarted. Check the reported profiles under Operations > Hosts before resuming job starts."

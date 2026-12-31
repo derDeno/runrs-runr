@@ -41,6 +41,7 @@ type inventory interface {
 type relay interface {
 	Command(context.Context, string, int64, host.Assignment) error
 	Clear(string, string)
+	UpdateStatus(host.HostRecord) string
 }
 
 type Scheduler struct {
@@ -167,7 +168,7 @@ func (s *Scheduler) selectJobExcept(queue []github.Demand, active []reservation,
 			continue
 		}
 		for _, agent := range hosts {
-			if s.fits(agent, job.Profile, job.Installation) && s.hostHasRoom(agent, job.Profile, active, own, s.policy) {
+			if s.fits(agent, job.Profile, job.Installation, s.policy) && s.hostHasRoom(agent, job.Profile, active, own, s.policy) {
 				return job, agent, true
 			}
 		}
@@ -214,10 +215,10 @@ func (s *Scheduler) prepare(ctx context.Context, r reservation, agent host.HostR
 	if done(status) {
 		return s.finish(ctx, r, status.Reason)
 	}
-	if s.policy.StartsPaused || s.policy.DrainingHosts[r.host] || s.policy.Installation(r.installation) != control.Active {
+	if s.policy.StartsPausedFor(r.host) || s.policy.Installation(r.installation) != control.Active {
 		return s.save(ctx, r, canceling, "Operator paused this assignment before launch")
 	}
-	if s.now().Sub(r.changed) >= preparationTimeout || !s.fits(agent, r.profile, r.installation) {
+	if s.now().Sub(r.changed) >= preparationTimeout || !s.fits(agent, r.profile, r.installation, s.policy) {
 		return s.save(ctx, r, canceling, "Host preparation expired or resources changed")
 	}
 	if status.Phase != host.Prepared {
@@ -286,7 +287,7 @@ func (s *Scheduler) ready(ctx context.Context, r reservation) (bool, error) {
 	}
 	current := findHost(hosts, r.host)
 	return current.ReportFresh(s.now(), currentPolicy.HostTimeout()) && current.Generation == r.generation &&
-		s.fits(current, r.profile, r.installation) &&
+		s.fits(current, r.profile, r.installation, s.policy) &&
 		statusOf(current, r.id).Phase == host.Prepared && s.now().Sub(r.changed) < preparationTimeout, nil
 }
 
@@ -366,7 +367,7 @@ func (s *Scheduler) monitor(ctx context.Context, r reservation, status host.Stat
 	}
 	if status.Phase == host.Prepared || status.Phase == "" {
 		if !s.sent[r.id] || s.now().Sub(r.changed) >= preparationTimeout ||
-			s.policy.StartsPaused || s.policy.DrainingHosts[r.host] || s.policy.Installation(r.installation) != control.Active {
+			s.policy.StartsPausedFor(r.host) || s.policy.Installation(r.installation) != control.Active {
 			s.relay.Clear(r.host, r.id)
 			return s.save(ctx, r, canceling, "Runner launch was not confirmed or is paused")
 		}
@@ -451,15 +452,15 @@ func smallest(values ...uint64) uint64 {
 	return result
 }
 
-func (s *Scheduler) fits(agent host.HostRecord, profile string, installation int64) bool {
-	return fits(agent, profile, installation, s.config, s.policy)
-}
-
-func fits(agent host.HostRecord, profile string, installation int64, config Config, policy control.Snapshot) bool {
-	budget, ok := config.Profiles[profile]
+func (s *Scheduler) fits(agent host.HostRecord, profile string, installation int64, policy control.Snapshot) bool {
+	budget, ok := s.config.Profiles[profile]
 	_, enabledByOperator := policy.HostProfiles[agent.Name][profile]
 	if !ok || agent.Poll == nil || policy.DrainingHosts[agent.Name] ||
-		(!slices.Contains(config.Hosts[agent.Name], profile) && !enabledByOperator) {
+		(!slices.Contains(s.config.Hosts[agent.Name], profile) && !enabledByOperator) {
+		return false
+	}
+	// Global scheduling can resume while this host is still updating.
+	if s.relay.UpdateStatus(agent) == host.UpdatePending {
 		return false
 	}
 	hostLimits, profileLimits, localLimits := policy.Hosts[agent.Name], policy.Profiles[profile], policy.HostProfiles[agent.Name][profile]

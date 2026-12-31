@@ -348,20 +348,31 @@ func TestManagementSessionAndWriteProtection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	change("accept jobs", 200)
 	report(0, `[{"id":"job","phase":"prepared"}]`)
 	change("update agent", 400)
 	report(7200, "[]")
 	change("update agent", 400)
 	report(0, "[]")
-	change("accept jobs", 200)
+	change("resume", 200)
 	change("update agent", 400)
-	change("drain", 200)
+	change("pause", 200)
 	change("update agent", 200)
+	snapshot, err = store.Read(ctx)
+	if err != nil || !snapshot.StartsPaused || snapshot.DrainingHosts["linux-02"] {
+		t.Fatalf("global pause should suffice without draining the host: %+v, %v", snapshot, err)
+	}
 	change("update agent", 400)
 	change("accept jobs", 400)
 	if lookups != 1 || !strings.Contains(request("GET", "/api/admin/hosts", "", nil, cookie).Body.String(), host.UpdatePending) {
 		t.Fatalf("expected one queued agent update, got %d release lookups", lookups)
 	}
+	// A fresh relay has no pending update. A host drain alone is still sufficient.
+	server.Relay = host.NewController(hosts, nil)
+	change("resume", 200)
+	change("drain", 200)
+	change("update agent", 200)
+	change("accept jobs", 400)
 	if got := request("POST", "/api/logout", origin, form, cookie).Code; got != 200 {
 		t.Fatalf("logout failed: %d", got)
 	}

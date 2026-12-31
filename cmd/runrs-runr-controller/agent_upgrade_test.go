@@ -116,7 +116,42 @@ func TestOneTimeAgentUpgrade(t *testing.T) {
 	token = issue(true)
 	drain(false)
 	get(token, 404)
-	drain(true)
+	pause := func(on bool) {
+		t.Helper()
+		if err := policy.Change(ctx, control.Audit{Actor: "admin", Action: "scheduling"}, func(s *control.Settings) error {
+			s.StartsPaused = on
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pause(true)
+	get(issue(true), 200)
+	m.config.Hosts["lab"] = managedHost{Platform: "linux-amd64", Profiles: []string{"general", "android"}}
+	view := httptest.NewRequest("GET", "/api/admin/configuration?section=hosts", nil)
+	if got := m.view(view).AgentActions["lab"]; got != "upgrade" {
+		t.Fatalf("expected upgrade command for enrolled Linux agent, got %q", got)
+	}
+	setup := httptest.NewRequest("POST", "/api/admin/configuration", nil)
+	setup.PostForm = map[string][]string{"name": {"lab"}, "revision": {"0"}, "action": {"upgrade agent"}}
+	response := httptest.NewRecorder()
+	if err := m.change(response, setup); err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		AgentUpgrade, ProfileUpdate bool
+		InstallCommand              string
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || !result.AgentUpgrade || result.ProfileUpdate {
+		t.Fatalf("expected a Linux agent-only upgrade, got %v", err)
+	}
+	_, rest, _ := strings.Cut(result.InstallCommand, "Authorization: Bearer ")
+	setupToken, _, _ := strings.Cut(rest, "'")
+	get(setupToken, 200)
+	token = issue(true)
+	pause(false)
+	get(token, 404)
+	pause(true)
 	token = issue(true)
 	busy = true
 	issue(false)
@@ -202,14 +237,14 @@ func TestHostSetupUpgradesEnrolledMac(t *testing.T) {
 		return w, m.change(w, r)
 	}
 	view := httptest.NewRequest("GET", "/api/admin/configuration?section=hosts", nil)
-	if got := m.view(view).MacAgentActions["mac"]; got != "upgrade" {
+	if got := m.view(view).AgentActions["mac"]; got != "upgrade" {
 		t.Fatalf("expected upgrade command for enrolled Mac, got %q", got)
 	}
-	if _, err := command("installer"); err == nil || !strings.Contains(err.Error(), "Drain") {
-		t.Fatalf("expected drain instructions, got %v", err)
+	if _, err := command("installer"); err == nil || !strings.Contains(err.Error(), "Scheduling") {
+		t.Fatalf("expected scheduling instructions, got %v", err)
 	}
-	if err := policy.Change(ctx, control.Audit{Actor: "admin", Action: "drain"}, func(s *control.Settings) error {
-		s.DrainingHosts = map[string]bool{"mac": true}
+	if err := policy.Change(ctx, control.Audit{Actor: "admin", Action: "pause"}, func(s *control.Settings) error {
+		s.StartsPaused = true
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -243,7 +278,7 @@ func TestHostSetupUpgradesEnrolledMac(t *testing.T) {
 	if _, err := db.Exec(`UPDATE hosts SET report='{"version":2,"resources":{"os":"darwin","arch":"arm64"},"inventory":{"update":{}}}'`); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.view(view).MacAgentActions["mac"]; got != "update" {
+	if got := m.view(view).AgentActions["mac"]; got != "update" {
 		t.Fatalf("expected remote updates for upgraded Mac, got %q", got)
 	}
 	if _, err := command("installer"); err == nil || !strings.Contains(err.Error(), "Update agent") {

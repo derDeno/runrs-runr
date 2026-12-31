@@ -160,6 +160,8 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	case "pause", "resume":
+		s.hostChanges.Lock()
+		defer s.hostChanges.Unlock()
 		paused := action == "pause"
 		err = s.Store.Change(ctx, audit, func(state *control.Settings) error {
 			state.StartsPaused = paused
@@ -336,8 +338,11 @@ func (s *Server) changeHost(r *http.Request, audit control.Audit) (string, error
 		}
 		if audit.Action == "update agent" {
 			if s.Relay == nil || s.AgentRelease == nil || !item.ReportFresh(time.Now(), state.HostTimeout()) ||
-				item.Poll.UpdatePlatform() == "" || !state.DrainingHosts[name] {
-				return "", errors.New("agent updates require a drained, online host with self-updates enabled")
+				item.Poll.UpdatePlatform() == "" {
+				return "", errors.New("agent updates require an online host with self-updates enabled")
+			}
+			if !state.StartsPausedFor(name) {
+				return "", errors.New("Pause Scheduling in the top bar or drain the host under Operations → Hosts.")
 			}
 		} else if item.Enrollment == "enrolled" && !state.DrainingHosts[name] {
 			return "", errors.New("drain the host before revoking its access")

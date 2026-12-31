@@ -65,6 +65,10 @@ func reportTimeout(seconds int) time.Duration {
 func (s Settings) HostTimeout() time.Duration   { return reportTimeout(s.HostSeconds) }
 func (s Settings) RunnerTimeout() time.Duration { return reportTimeout(s.RunnerSeconds) }
 
+func (s Settings) StartsPausedFor(name string) bool {
+	return s.StartsPaused || s.DrainingHosts[name]
+}
+
 // Both timers use the same agent report. A runner cannot outlast its host.
 func (s Settings) EffectiveRunnerTimeout() time.Duration {
 	return min(s.HostTimeout(), s.RunnerTimeout())

@@ -15,7 +15,7 @@ const ui = useUI()
     <p>
       {{
         t(
-          'Run this command on the drained host. It installs the agent, enables remote updates and restarts the service. Enrollment and runner settings stay in place.',
+          'Keep new jobs paused while you run this command on the host. It installs the agent, enables remote updates and restarts the service. Enrollment and runner settings stay in place.',
         )
       }}
     </p>

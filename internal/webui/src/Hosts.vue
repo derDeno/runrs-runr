@@ -7,7 +7,7 @@ import ActionButton from './ActionButton.vue'
 import AgentUpgradeDialog from './AgentUpgradeDialog.vue'
 import CopyableCode from './CopyableCode.vue'
 import { useUI, t } from './store'
-import type { Admin } from './api'
+import type { Admin, Host } from './api'
 import Icon from './Icon.vue'
 import HostReportDialog from './HostReportDialog.vue'
 import OnlineBadge from './OnlineBadge.vue'
@@ -27,6 +27,10 @@ const awaitingApproval = computed(() =>
 watch(selected, (host) => {
   if (!host?.report && host?.enrollment !== 'pending approval') selectedName.value = ''
 })
+
+function startsPaused(host: Host) {
+  return page.Paused || host.Draining
+}
 
 function closeInvitation() {
   inviting.value = undefined
@@ -101,13 +105,13 @@ function openApproval(name: string) {
               <small v-else-if="host.CanUpgradeAgent">
                 {{
                   t(
-                    host.Draining
+                    startsPaused(host)
                       ? 'Run the one-time upgrade command to enable remote updates.'
-                      : 'Drain the host to generate an upgrade command.',
+                      : 'Pause Scheduling or drain this host.',
                   )
                 }}
               </small>
-              <small v-else-if="host.Draining && host.Fresh && !host.report?.inventory?.update">
+              <small v-else-if="startsPaused(host) && host.Fresh && !host.report?.inventory?.update">
                 {{ t('Remote agent updates unavailable') }}
               </small>
             </td>
@@ -191,9 +195,9 @@ function openApproval(name: string) {
                   "
                   name="action"
                   value="update agent"
-                  :disabled="!host.Draining"
+                  :disabled="!startsPaused(host)"
                   :aria-label="t('Update agent')"
-                  :title="t(host.Draining ? 'Update agent' : 'Drain the host before updating the agent.')"
+                  :title="t(startsPaused(host) ? 'Update agent' : 'Pause Scheduling or drain this host.')"
                   :data-confirm="
                     t('Install the agent from this controller release and restart it?') +
                     ` (${host.name}, ${page.ControllerBuild.version})`
@@ -205,14 +209,14 @@ function openApproval(name: string) {
                   v-else-if="host.CanUpgradeAgent"
                   name="action"
                   value="upgrade agent"
-                  :disabled="!host.Draining"
+                  :disabled="!startsPaused(host)"
                   aria-haspopup="dialog"
                   :aria-label="t('Generate upgrade command')"
                   :title="
                     t(
-                      host.Draining
+                      startsPaused(host)
                         ? 'Generate upgrade command'
-                        : 'Drain the host before updating the agent.',
+                        : 'Pause Scheduling or drain this host.',
                     )
                   "
                 >

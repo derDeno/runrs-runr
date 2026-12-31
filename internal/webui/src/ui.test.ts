@@ -346,13 +346,13 @@ it('offers the one-time Mac upgrade in Host setup until the agent supports remot
     ...base,
     Title: 'Host setup',
     Hosts: { lab: { Platform: 'darwin-arm64' }, current: { Platform: 'darwin-arm64' } },
-    MacAgentActions: { lab: 'upgrade', current: 'update' },
+    AgentActions: { lab: 'upgrade', current: 'update' },
     Revision: 7,
   })
   expect(get('button[value=bundle]')).toBeNull()
   expect(get('tbody a[aria-label="Update agent in Hosts"]').getAttribute('href')).toBe('/admin/hosts')
-  expect(root.querySelectorAll('button[value=installer]')).toHaveLength(1)
-  const button = get('button[value=installer]')
+  expect(get('button[value=installer]')).toBeNull()
+  const button = get('button[value="upgrade agent"]')
   expect(button.title).toBe('Generate upgrade command')
   fetch.mockResolvedValueOnce(
     json({ InstallCommand: 'upgrade-mac', HostName: 'lab', Release: 'v1.2.3', AgentUpgrade: true }),
@@ -361,7 +361,7 @@ it('offers the one-time Mac upgrade in Host setup until the agent supports remot
   await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe('upgrade-mac'))
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
     name: 'lab',
-    action: 'installer',
+    action: 'upgrade agent',
     revision: '7',
     csrf: 'token',
   })
@@ -374,12 +374,41 @@ it('offers the one-time Mac upgrade in Host setup until the agent supports remot
   expect(get('[role=dialog] h2').textContent).toBe('Agent für Remote-Updates einrichten (lab)')
 })
 
+it('offers a separate agent upgrade before applying Linux profiles in Host setup', async () => {
+  const { fetch } = await open('/admin/configuration?section=hosts', {
+    ...base,
+    Title: 'Host setup',
+    Hosts: { lab: { Platform: 'linux-amd64', Profiles: ['general', 'android'] } },
+    AgentActions: { lab: 'upgrade' },
+    Revision: 7,
+  })
+  expect(get('button[value=bundle]')).toBeNull()
+  expect(get('button[value=installer]').title).toBe('Update runner profiles')
+  const button = get('button[value="upgrade agent"]')
+  expect(button.title).toBe('Generate upgrade command')
+  fetch.mockResolvedValueOnce(
+    json({ InstallCommand: 'upgrade-linux', HostName: 'lab', Release: 'v1.2.3', AgentUpgrade: true }),
+  )
+  button.click()
+  await vi.waitFor(() => expect(get('[role=dialog] code')?.textContent).toBe('upgrade-linux'))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    name: 'lab',
+    action: 'upgrade agent',
+    revision: '7',
+    csrf: 'token',
+  })
+})
+
 it('explains how to apply saved profiles without another host approval', async () => {
   const { fetch } = await open('/admin/configuration?section=hosts', {
     ...base,
     Title: 'Host setup',
     Hosts: { lab: { Platform: 'linux-amd64', Profiles: ['general', 'android'] } },
+    AgentActions: { lab: 'update' },
   })
+  expect(get('tbody a[aria-label="Update agent in Hosts"]').getAttribute('href')).toBe('/admin/hosts')
+  expect(get('button[value="upgrade agent"]')).toBeNull()
+  expect(get('button[value=installer]').title).toBe('Update runner profiles')
   useUI().preference('lang', 'de')
   fetch.mockResolvedValueOnce(
     json({ InstallCommand: 'update-lab', HostName: 'lab', Release: '', ProfileUpdate: true }),
@@ -703,6 +732,39 @@ it('asks for confirmation before revoking host access via the trash icon', async
   })
 })
 
+it('uses the top bar pause for both agent actions without changing individual host drains', async () => {
+  mockLiveUpdates()
+  const host = { enrollment: 'enrolled', Fresh: true, Draining: false }
+  const { fetch } = await open('/admin/hosts', {
+    ...base,
+    Title: 'Hosts',
+    Pilot: true,
+    Paused: false,
+    HasHosts: true,
+    ControllerBuild: { version: '1.2.3' },
+    Hosts: [
+      { ...host, name: 'mac', CanUpgradeAgent: true, report: { resources: { os: 'darwin' } } },
+      { ...host, name: 'linux', report: { resources: {}, inventory: { agent: {}, update: {} } } },
+    ],
+  })
+  const toggle = get('header [role=switch]')
+  const upgrade = get('button[value="upgrade agent"]') as HTMLButtonElement
+  const update = get('button[value="update agent"]') as HTMLButtonElement
+  expect(upgrade.disabled && update.disabled).toBe(true)
+  fetch.mockResolvedValueOnce(json({ Paused: true }))
+  toggle.click()
+  await vi.waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+  expect(upgrade.disabled || update.disabled).toBe(false)
+  expect(upgrade.title).toBe('Generate upgrade command')
+  expect(update.title).toBe('Update agent')
+  expect(root.querySelectorAll('button[value=drain]')).toHaveLength(2)
+  expect(get('button[value=revoke]')).toBeNull()
+  fetch.mockResolvedValueOnce(json({ Paused: false }))
+  toggle.click()
+  await vi.waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+  expect(upgrade.disabled && update.disabled).toBe(true)
+})
+
 it('generates a one-time upgrade command for a drained legacy agent', async () => {
   const { update } = mockLiveUpdates()
   const host = {
@@ -743,7 +805,7 @@ it('generates a one-time upgrade command for a drained legacy agent', async () =
   expect(root.textContent).not.toContain('one-time-secret')
 })
 
-it('updates only a drained, online, opted-in agent and shows live progress', async () => {
+it('updates an individually drained, online, opted-in agent and shows live progress', async () => {
   const { update } = mockLiveUpdates()
   const host = {
     name: 'alpha',
