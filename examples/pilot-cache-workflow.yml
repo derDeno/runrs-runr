@@ -1,0 +1,54 @@
+name: Public cache pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Public source to test
+        type: choice
+        options: [playwright, npm, apt, pypi, node]
+        required: true
+      mirror:
+        description: Use the private download origin configured in RUNRS_CACHE_ORIGIN
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        profile: [rr-general, rr-linux-setup]
+    runs-on:
+      group: rr-pilot
+      labels: ${{ matrix.profile }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        if: inputs.source == 'npm' || inputs.source == 'playwright'
+        with:
+          node-version: '22.14.0'
+          package-manager-cache: false
+      - uses: actions/setup-python@v6
+        if: inputs.source == 'pypi'
+        with:
+          python-version: '3.13'
+      - name: Run isolated public download probe
+        env:
+          SOURCE: ${{ inputs.source }}
+          MIRROR: ${{ inputs.mirror }}
+          ENDPOINT: ${{ vars.RUNRS_CACHE_ORIGIN }}
+          PILOT_SUDO: sudo
+        run: |
+          unset RUNRS_CACHE_ORIGIN
+          if [ "$MIRROR" = true ]; then
+            export RUNRS_CACHE_ORIGIN="${ENDPOINT:?Set the private download origin first}"
+          fi
+          time sh examples/cache-pilot/probe.sh "$SOURCE"

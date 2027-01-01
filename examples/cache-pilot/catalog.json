@@ -1,0 +1,6 @@
+{
+  "npm": {"is-number": "", "@types/estree": ""},
+  "apt": {"noble": ""},
+  "pypi": {"idna": "", "charset-normalizer": ""},
+  "node": {"22.14.0": ""}
+}
