@@ -1,6 +1,8 @@
 # runrs-runr
 runrs-runr — A self-hosted controller for on-demand GitHub Actions runners across multiple organizations.
 
+Start with [Linux profiles](#universal-linux-profiles) for new jobs. For existing jobs, see the [local wiki page](docs/wiki/Linux-runner-migration.md) and [migration checklist](docs/profilmigration.md). General and Android remain available. No retirement date has been set.
+
 ## Published images
 
 | GHCR image | Linux platforms |
@@ -112,7 +114,7 @@ For direct HTTPS outside Docker, use `-managed -public-https-listen=:443` with p
 
 ## Identify deployed versions
 
-Published binaries and OCI labels use full versions such as `0.2.1` on both branches. The controller (including hostctl and statectl), host agent, Linux runner base, General and Android each have their own version. The Git revision is recorded separately. The GitHub Actions runner inside the images and native archives keeps its upstream version.
+Published binaries and OCI labels use full versions such as `0.2.1` on both branches. The controller (including hostctl and statectl), host agent, optional central cache, Linux runner base, General and Android each have their own version. The Git revision is recorded separately. The GitHub Actions runner inside the images and native archives keeps its upstream version.
 
 For version `0.2.0`, a dev build publishes `:0.2.0` and `:dev`. A stable release publishes `:0.2.0` and `:latest`. Once a stable release owns `:0.2.0`, a dev rebuild of that version updates `:dev` and leaves the stable tag in place. To pin an exact build, use a digest or a revision tag such as `:0.2.0-g123456789abc` for dev or `:0.2.0-g123456789abc-stable` for stable. The controller automatically selects a compatible Linux runner digest for new host bundles.
 
@@ -143,7 +145,7 @@ Merge the tested `dev` history into `main` with a merge commit or fast-forward s
 
 Each changed component receives one bump per push, using the highest severity of the commits that changed its files. Use `fix:` for patches, `feat:` for minor versions, and `!` before the colon or a `BREAKING CHANGE:` footer for major versions. Unmarked code changes default to patch. For example, a `feat(controller):` commit touching only the web UI advances the controller from `0.1.2` to `0.2.0` and leaves the agent and runner versions alone. A shared host protocol change affects both controller and agent. Documentation and test changes alone leave all component versions unchanged.
 
-A push to `dev` checks changes against each image's last published source revision and the last usable native prerelease. The Controller, Linux base, General and Android builds publish their own `dev` and immutable tags independently. Changes to the Linux runner base rebuild all three Linux runner profiles. Native controller programs, host agents and upstream runner archives are built independently. The native release is assembled when all selected archives are ready. Manual builds on `dev` and stable releases on `main` build the full set.
+A push to `dev` checks changes against each image's last published source revision and the last usable native prerelease. The controller, cache, Linux base, General and Android builds publish their own `dev` and immutable tags independently. Changes to the Linux runner base rebuild the Linux, General and Android images. Native controller programs, host agents and upstream runner archives are built independently. The native release is assembled when all selected archives are ready. Manual builds on `dev` and stable releases on `main` build the full set.
 
 The agent and controller already negotiate the host protocol. Linux runner containers have a separate contract for the launch interface between the agent and the image. [The runner contract](internal/host/runner_contract) has one value shared by code and CI. A runner image index and its platform images declare it. Update that value when the launch interface changes incompatibly.
 
@@ -244,7 +246,7 @@ Upgrade the controller and agent together for host polling protocol v2. Pilot sc
 
 1. Use one private test repository in each organization. Configure each pilot runner group with selected repositories, allow exactly that organization's test repository, and leave public repository access disabled. Keep workflow changes and dispatch permissions under trusted operators. Use a manually dispatched job that targets the pilot group and requires no repository token permissions. [Runner group settings](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)
 2. Fill in the installation IDs, repository IDs and group IDs in `config/github.json`. The app needs repository `Actions: read`, the `Workflow job` webhook subscription, and organization `Self-hosted runners: write`. Copy [the pilot example](examples/pilot.json) to `config/pilot.json` and set the approved installations, enrolled host names, per-profile budgets, and an idle timeout. Set up the webhook HTTPS route and the host listener certificate before dispatching jobs. [GitHub JIT configuration](https://docs.github.com/en/rest/actions/self-hosted-runners#create-configuration-for-a-just-in-time-runner-for-an-organization)
-3. Use a single shared General slot for the first run. The job should target the pilot group and the dedicated label `rr-general`. The controller checks the group's repository list and the returned runner labels before sending any JIT configuration. Set `RUNRS_RUNR_HOST_BIND` to the controller's private interface address if agents connect from another host.
+3. Use a single shared Linux slot for the first run. The [manual workflow](examples/pilot-workflow.yml) targets `rr-pilot` and `rr-linux` and verifies that the job has neither sudo access nor a Docker socket. Match the group name to your pilot group. Use the [single-profile agent](examples/host-agent.json) and [scheduler](examples/pilot.json) together. Changing only the workflow can leave jobs waiting. The controller checks the group's repository list and the returned runner labels before sending any JIT configuration. Set `RUNRS_RUNR_HOST_BIND` to the controller's private interface address if agents connect from another host.
 
    ```sh
    docker compose -p runrs-runr-github -f compose.github.yaml -f compose.pilot.yaml up --build -d --wait
@@ -289,6 +291,16 @@ The two new profiles require an updated agent and a Linux image with the univers
 
 **Trust boundary.** Only enable Setup, Docker or General when all repositories allowed to target that runner group are trusted. A workflow can choose any enabled label available to its group. Docker jobs use a privileged private daemon and share the job's CPU and RAM limits. Keep untrusted workflows on separate infrastructure.
 
+## Optional central cache
+
+### Optional Playwright cache
+
+The [pilot guide](docs/universelle-runner-und-cache.md#pilotbetrieb-für-phase-3) covers TLS, the separate controller API and recovery. The cache is off by default. To build it locally, run `docker buildx bake cache` and set `RUNRS_CACHE_IMAGE=runrs-runr-cache:local`. Enable the `cache` profile in `compose.controller.yaml` only after configuring the certificate, management token and private network.
+
+In **Settings → Central cache**, enter the runner-facing HTTPS origin and select **Preferred** on the pilot hosts. Update the agent first, then apply the host profile update and check the reported origin. The agent sets `PLAYWRIGHT_DOWNLOAD_HOST` only after a successful health check. Project-level environment variables can override it. Install Playwright's system dependencies separately. The cache does not handle private registries, Docker builds or separate job containers.
+
+For opt-in npm, Ubuntu APT, PyPI and Node.js downloads, see the [source configuration and pilot measurements](docs/cache-pilot.md). Each source requires an explicit catalog entry and workflow configuration. Leave private registries and project credentials out of these probes.
+
 ## Prepare Linux client images
 
 Run the matching `pull` command on the Docker host that runs the native agent. Enable one or more profiles per host.
@@ -305,6 +317,8 @@ Linux and General support amd64 and arm64. Use Android on Linux amd64. Setup, Do
 
 ## General and Android profiles
 
+See the [local migration guide](docs/profilmigration.md) for profile selection, prerequisites and rollback. The manual [General comparison](examples/pilot-general-migration.yml) and [Flutter Android check](examples/pilot-android-migration.yml) are examples only.
+
 To build the images from source, run the following on a Linux Docker host and use the resulting tags in the agent settings. The Android image targets Linux x64 and accepts the Android SDK licenses during the build.
 
 ```sh
@@ -314,7 +328,7 @@ docker build -f images/linux/android.Dockerfile -t runrs-runr-android:2.339.1-fl
 docker pull docker:29.10.2-dind
 ```
 
-Use `runs-on: rr-general` for trusted Linux workflows that need package installation, Docker builds, Compose, Buildx or service containers. The runner starts as `runner` with passwordless `sudo` inside the job container. Changes to installed packages last for one job. The runner uses containers on a shared Linux host, so it has a different isolation model and tool inventory from GitHub's `ubuntu-latest` VM.
+Keep `rr-general` for existing trusted workflows that depend on the preinstalled toolchain. For new jobs, select `rr-linux` for user-level setup, `rr-linux-setup` for system packages or `rr-linux-docker` for Docker builds, Compose and services. Keep Flutter Android builds on `rr-android` until the project passes the [APK and licensing checks](docs/profilmigration.md#android-vor-der-umstellung-prüfen). The runner starts as `runner` with passwordless `sudo` inside the job container. Changes to installed packages last for one job. The runner uses containers on a shared Linux host, so it has a different isolation model and tool inventory from GitHub's `ubuntu-latest` VM.
 
 General includes Node.js 24.12.0, npm, Python, FFmpeg, Playwright Chromium 1.62.1, Docker CLI with Compose and Buildx, GitHub CLI, jq, build-essential, rsync, wget, zip and unzip. Match the repository's Playwright lockfile to the installed browser. The agent reports the full job CPU limit in `RUNRS_RUNR_CPUS`. For example, use `npm run test:e2e -- --workers="$RUNRS_RUNR_CPUS"` and reduce the worker count if other services need CPU at the same time.
 

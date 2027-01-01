@@ -1,6 +1,31 @@
 # Universelle Runner und zentraler Cache
 
-**Stand nach Phase 2** Die [universellen Linux-Profile](../README.md#universal-linux-profiles) teilen sich ein Image. Der Controller liefert für bestehende Profile weiterhin kompatible Bundles. Für die neuen Profile zuerst Agent und Controller aktualisieren und die Profile am Host freigeben. Der zentrale Cache ist weiterhin geplant.
+[Lokale Prüfung aller sechs Phasen](lokale-abnahme.md) mit Nachweisen, offenen Pilotaufgaben und Grenzen der Tests.
+
+**Phase 6 lokal vorbereitet.** [Wiki-Entwurf](wiki/Linux-runner-migration.md), [Übergangsfrist und Freigabecheck](profilmigration.md#phase-6--übergang-und-spätere-ausmusterung) sowie das [Einstiegsbeispiel](../examples/pilot-workflow.yml) liegen im Branch. Es wurde keine Abschaltung angekündigt und kein Image entfernt.
+
+**Phase 5 lokal vorbereitet.** Der [Profilvergleich mit Beispiel-Workflows und Rückweg](profilmigration.md) deckt General und die Vorprüfung für Android ab. Die Abnahme mit einer Projekt-APK und die Umstellung externer Repositories stehen aus. Beide bisherigen Profile bleiben aktiv.
+
+**Phase 4 im lokalen Pilotbetrieb.** Die [universellen Linux-Profile](../README.md#universal-linux-profiles) teilen sich ein Image. Zusätzlich zu Playwright wurden npm, Ubuntu APT, PyPI und Node.js einzeln in Linux-Containern geprüft. [Konfiguration, Messwerte und offene Abnahmen](cache-pilot.md) dokumentieren den Stand. Die Freigabe auf zwei eigenständigen Hosts und die Veröffentlichung stehen aus.
+
+### Pilotbetrieb für Phase 3
+
+1. Einen privaten DNS-Namen für Downloads und einen Namen für die Verwaltung festlegen. Das Zertifikat muss beide Namen abdecken. `tls.crt` mit Zertifikatskette und `tls.key` im Verzeichnis `RUNRS_CACHE_TLS` für die Container-UID 65532 lesbar ablegen. Controller, Agent und Runner müssen der CA vertrauen. Den Verwaltungsport 9443 nur im privaten Controller-Netz betreiben. Den Downloadport 8443 auf eine private Adresse binden und per Firewall auf die Runner-Netze einschränken. Downloads erfordern keinen Token.
+2. Die folgenden Beispielwerte anpassen. Einen zufälligen, dauerhaften Token mit mindestens 32 Zeichen im Secret-Store hinterlegen und beim Start als `RUNRS_CACHE_TOKEN` bereitstellen. Für den lokalen Build `docker buildx bake cache` ausführen und zusätzlich `RUNRS_CACHE_IMAGE=runrs-runr-cache:local` exportieren. Der Controller muss ebenfalls aus einem Stand mit Cache-Unterstützung stammen.
+
+   ```sh
+   export RUNRS_CACHE_BIND=10.10.0.5
+   export RUNRS_CACHE_TLS=/srv/runrs/cache-tls
+   export RUNRS_CACHE_ADMIN_NAME=cache-admin.example.net
+   export RUNRS_CACHE_ADMIN=https://cache-admin.example.net:9443
+   docker compose -f compose.controller.yaml --profile cache up -d --wait
+   ```
+
+3. Unter **Einstellungen → Zentraler Cache** als Download-Adresse z. B. `https://cache.example.net:8443` ohne Pfad speichern. Den globalen Standard zunächst ausschalten. Zwei Linux-Hosts auf **Bevorzugt** setzen, pausieren und leerlaufen lassen. Agent aktualisieren, aktuellen Bericht abwarten, Profil-Update anwenden und die gemeldete Adresse prüfen. Erst dann wieder freigeben. Ein nicht erreichbarer Cache beim Start führt zum Direktbezug. Während eines Jobs erfolgt keine automatische Umschaltung.
+4. Zum Vorladen den exakten Pfad aus der Installationsausgabe der Projektversion übernehmen, etwa `builds/chromium/1169/chromium-linux.zip`. Browser, Headless Shell und FFmpeg sind eigene Archive. Der Adapter akzeptiert ausschließlich feste Linux-Versionen und Revisionen. Veränderliche Paketlisten und Aliasse bleiben gesperrt. Der Dienst benötigt ausgehendes HTTPS über IPv4. SHA-256 schützt die lokale Kopie. Für die Herkunft prüft der Dienst TLS und verfügbare Digest-Header.
+5. Mit leeren lokalen Browserverzeichnissen auf beiden Hosts dieselbe Playwright-Version installieren. Die externen Bytes dürfen beim zweiten Lauf nicht steigen. Bei langsamer Quelle ggf. `PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT` im Workflow erhöhen, da der Dienst erst nach vollständiger Prüfung antwortet. Betriebssystempakete separat installieren.
+6. Das Speicherbudget gilt für veröffentlichte Inhalte. Platz für SQLite und temporäre Downloads zusätzlich einplanen, maximal Parallelität mal Dateilimit für gleichzeitige Downloads. Der Dienst ist für eine Instanz je Volume ausgelegt. Limits und Bestandsindex liegen in `cache-data`. Zähler der Übersicht und Aufgabenstatus beginnen nach einem Neustart neu.
+7. Das Controller-Backup enthält Download-Adresse, Host-Ausnahmen und Pin-Wünsche. Token, TLS-Dateien und Compose-Einstellungen separat sichern. Nach Verlust des Cache-Volumes die Limits prüfen und die gespeicherten Pfade erneut mit **Nach der Prüfung anpinnen** vorladen. Das setzt voraus, dass die Quelle weiterhin verfügbar ist. Eine Bereinigung im Controller betrifft nur L2.
 
 ## Ziel und erster Nachweis
 
