@@ -51,6 +51,11 @@ jobs:
         run: |
           build_args=()
           case "$TARGET" in
+            cache)
+              suffix=-cache
+              build_args+=(--set "cache.args.RUNRS_RUNR_VERSION=$BUILD_VERSION"
+                           --set "cache.args.RUNRS_RUNR_REVISION=$GITHUB_SHA")
+              ;;
             controller)
               suffix=-controller
               build_args+=(--set "controller.args.RUNRS_RUNR_VERSION=$BUILD_VERSION"

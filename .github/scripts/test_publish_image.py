@@ -41,6 +41,10 @@ class ImageTags(unittest.TestCase):
         self.assertEqual(self.publish(owner="stable"), ["dev", "0.2.0-g123456789abc"])
         self.assertEqual(self.publish(head="newer"), [])
 
+    def test_cache_has_no_runner_contract(self):
+        self.assertEqual(self.publish(target="cache"), ["dev", "0.2.0", "0.2.0-g123456789abc"])
+        self.assertEqual(self.publish(owner="stable", target="cache"), ["dev", "0.2.0-g123456789abc"])
+
     def test_runner_keeps_contract_alias(self):
         tags = self.publish(owner="dev", target="general")
         self.assertEqual(tags[0], "dev")

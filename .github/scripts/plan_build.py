@@ -9,6 +9,7 @@ from functools import cache
 
 
 IMAGES = {
+    "cache": "-cache",
     "controller": "-controller",
     "linux-runner-base": "-linux",
     "general": "-general",
@@ -30,7 +31,7 @@ AGENT_ONLY = (
     "cmd/agent/", "internal/simulation/agent.go", "internal/host/agent_",
     "internal/host/budget_linux.go", "internal/host/cache.go", "internal/host/docker_linux.go",
     "internal/host/native_unix.go", "internal/host/update_unix.go",
-    "internal/host/tasks.sql", "internal/host/002_profile_cache.sql",
+    "internal/host/sandbox_linux.go", "internal/host/tasks.sql", "internal/host/002_profile_cache.sql",
 )
 
 
@@ -45,7 +46,8 @@ def snapshot(revision):
         return None, {}
     tag = tags.splitlines()[0]
     versions = json.loads(command("git", "tag", "--list", tag, "--format=%(contents)"))
-    if set(versions) != {*IMAGES, "agent", "release"} or tag != "builds/v" + versions["release"]:
+    expected = {*IMAGES, "agent", "release"}
+    if set(versions) not in (expected, expected - {"cache"}) or tag != "builds/v" + versions["release"]:
         raise ValueError(f"Invalid component snapshot in {tag}")
     return command("git", "rev-parse", f"{tag}^{{commit}}"), versions
 
@@ -110,6 +112,12 @@ def components(path):
         return set()
     if path in ("Dockerfile", ".dockerignore") or path.startswith(CONTROLLER_ONLY):
         return {"controller"}
+    if path.startswith(("cmd/runrs-runr-cache/", "internal/cache/")):
+        return {"cache"}
+    if path.startswith("internal/cacheapi/"):
+        return {"cache", "controller"}
+    if path in ("go.mod", "go.sum") or path.startswith("internal/buildinfo/"):
+        return {"controller", "agent", "cache"}
     if path.startswith(AGENT_ONLY):
         return {"agent"}
     if path == "images/linux/general.Dockerfile":
@@ -117,9 +125,9 @@ def components(path):
     if path == "images/linux/android.Dockerfile":
         return {"android"}
     if path.startswith("images/linux/"):
-        return set(IMAGES) - {"controller"}
+        return {"linux-runner-base", "general", "android"}
     if path in ("internal/host/runner_contract", "VERSION"):
-        return set(IMAGES) | {"agent"}
+        return (set(IMAGES) - {"cache"}) | {"agent"}
     if path == "docker-bake.hcl":
         return set(IMAGES)
     if path.startswith(("cmd/", "internal/")) or path in ("go.mod", "go.sum"):
@@ -189,7 +197,7 @@ def main():
     if "controller" in images or native:
         native.add("controller")
     # A controller image contains native programs and keeps the Go test gate.
-    go_tests |= "controller" in images or bool(native & {"controller", "agent"})
+    go_tests |= "cache" in images or "controller" in images or bool(native & {"controller", "agent"})
     for target in IMAGES:
         print(f"{target}={str(target in images).lower()}")
     print(f"native={json.dumps(sorted(native), separators=(',', ':'))}")

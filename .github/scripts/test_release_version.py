@@ -33,11 +33,14 @@ class VersionRules(unittest.TestCase):
             ("internal/host/controller.go", {"controller"}),
             ("cmd/agent/main.go", {"agent"}),
             ("internal/host/agent_darwin.go", {"agent"}),
+            ("internal/host/sandbox_linux.go", {"agent"}),
             ("internal/host/docker_linux.go", {"agent"}),
             ("internal/host/protocol.go", {"controller", "agent"}),
             ("images/linux/general.Dockerfile", {"general"}),
             ("images/linux/entrypoint.sh", {"linux-runner-base", "general", "android"}),
-            ("internal/host/runner_contract", set(COMPONENTS)),
+            ("internal/host/runner_contract", set(COMPONENTS) - {"cache"}),
+            ("internal/cache/store.go", {"cache"}),
+            ("internal/cacheapi/types.go", {"controller", "cache"}),
             ("internal/webui/src/ui.test.ts", set()),
             ("internal/host/host_linux_test.go", set()),
             ("README.md", set()),
@@ -93,10 +96,22 @@ class PushVersions(unittest.TestCase):
         self.assertEqual(values["release-tag"], f"runrs-runr-{versions['release']}-dev-g{env['GITHUB_SHA'][:12]}")
         return versions
 
+    def test_cache_migration(self):
+        old = self.commit("cmd/agent/main.go", "fix: agent")
+        versions = self.push(self.start)
+        self.assertNotIn("cache", versions)
+        first = self.commit("cmd/runrs-runr-cache/main.go", "feat: cache")
+        current = self.push(old)
+        self.assertEqual(current, versions | {"cache": "0.1.0", "release": "0.2.0"})
+        self.assertEqual(self.push(old), current)
+        self.commit("internal/cache/store.go", "fix: store")
+        self.assertEqual(self.push(first)["cache"], "0.1.1")
+        self.assertEqual(affected({"internal/cache/store.go"}), ({"cache"}, set(), True))
+
     def test_pushes_and_retries(self):
         first = self.commit("internal/admin/server.go", "feat: add settings")
         initial = self.push(self.start)
-        self.assertEqual(initial, dict.fromkeys(COMPONENTS, "0.1.0") | {"controller": "0.2.0", "release": "0.2.0"})
+        self.assertEqual(initial, dict.fromkeys(set(COMPONENTS) - {"cache"}, "0.1.0") | {"controller": "0.2.0", "release": "0.2.0"})
         self.assertEqual(self.push(self.start), initial)
         self.assertEqual(self.push(first, "workflow_dispatch"), initial)
         self.commit("cmd/agent/main.go", "fix: polling")
@@ -105,6 +120,9 @@ class PushVersions(unittest.TestCase):
         updated = self.push(first)
         self.assertEqual(updated, initial | {"agent": "0.1.1", "android": "1.0.0", "release": "1.0.0"})
         self.commit("README.md", "feat!: docs")
+        self.commit("docs/wiki/Linux-runner-migration.md", "docs: migration guide")
+        self.commit("examples/host-agent.json", "docs: use Linux in the pilot")
+        self.commit("examples/pilot-workflow.yml", "docs: verify pilot privileges")
         self.commit("internal/host/cache_test.go", "add tests")
         self.assertEqual(self.push(second), updated)
         self.assertEqual(self.git("tag").splitlines(), ["builds/v0.2.0", "builds/v1.0.0"])
@@ -120,8 +138,10 @@ class PushVersions(unittest.TestCase):
             self.assertEqual(result[target], "0.1.1")
 
     def test_stable_reuses_snapshot_after_merge(self):
-        dev = self.commit("cmd/agent/main.go", "feat(agent): add diagnostics")
+        self.commit("cmd/agent/main.go", "feat(agent): add diagnostics")
+        dev = self.commit("internal/cache/store.go", "feat: cache")
         versions = self.push(self.start)
+        self.assertEqual(versions["cache"], "0.1.0")
         self.git("checkout", "-qb", "stable-test", self.start)
         self.git("merge", "--no-ff", "-qm", "Merge dev", dev)
         env = dict(GITHUB_REF_NAME="main", GITHUB_EVENT_NAME="workflow_dispatch",

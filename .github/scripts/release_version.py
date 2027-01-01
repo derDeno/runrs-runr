@@ -64,7 +64,10 @@ def next_versions(previous, base, revision):
     # A distribution groups native archives and may change independently
     # of the controller (for example on an agent-only push).
     levels["release"] = max(PATCH, *levels.values())
-    return {key: bump(previous[key], level) for key, level in levels.items()}
+    versions = {key: bump(previous[key], level) for key, level in levels.items() if key in previous}
+    if "cache" in images and "cache" not in previous:
+        versions["cache"] = "0.1.0"
+    return versions
 
 
 def record(revision, versions):
@@ -118,6 +121,7 @@ def main():
             base = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["before"]
             seed = Path("VERSION").read_text(encoding="utf-8").strip()
             previous = dict.fromkeys((*COMPONENTS, "release"), seed)
+            previous.pop("cache")
         for value in previous.values():
             version_tuple(value)
         versions = next_versions(previous, base, revision)

@@ -38,3 +38,9 @@ target "android" {
     runner-base = "target:linux-runner-base"
   }
 }
+
+target "cache" {
+  dockerfile = "cmd/runrs-runr-cache/Dockerfile"
+  platforms = ["linux/amd64", "linux/arm64"]
+  tags = ["runrs-runr-cache:local"]
+}

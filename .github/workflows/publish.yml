@@ -28,6 +28,7 @@ jobs:
     outputs:
       versions: ${{ steps.version.outputs.versions }}
       release-tag: ${{ steps.version.outputs.release-tag }}
+      cache: ${{ steps.plan.outputs.cache }}
       controller: ${{ steps.plan.outputs.controller }}
       linux-runner-base: ${{ steps.plan.outputs.linux-runner-base }}
       general: ${{ steps.plan.outputs.general }}
@@ -164,6 +165,23 @@ jobs:
       release-tag: ${{ needs.version.outputs.release-tag }}
       versions: ${{ needs.version.outputs.versions }}
 
+  cache_image:
+    needs: [version, go_test]
+    if: >-
+      !cancelled() && needs.version.result == 'success'
+      && (needs.go_test.result == 'success' || needs.go_test.result == 'skipped')
+      && needs.version.outputs.cache == 'true'
+    concurrency:
+      group: publish-cache-${{ github.ref }}
+    uses: ./.github/workflows/build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      target: cache
+      release-tag: ${{ needs.version.outputs.release-tag }}
+      versions: ${{ needs.version.outputs.versions }}
+
   linux_image:
     needs: version
     if: needs.version.outputs.linux-runner-base == 'true'
@@ -220,7 +238,7 @@ jobs:
       previous-native: ${{ needs.version.outputs.previous-native }}
 
   stable_release:
-    needs: [version, native, go_test, controller_image, linux_image, general_image, android_image]
+    needs: [version, native, go_test, controller_image, cache_image, linux_image, general_image, android_image]
     if: github.ref_name == 'main'
     uses: ./.github/workflows/publish-native.yml
     permissions:
@@ -260,18 +278,18 @@ jobs:
           VERSIONS: ${{ needs.version.outputs.versions }}
           PUBLISHED_NOW: ${{ needs.stable_release.outputs.published-now }}
         run: |
-          for target in linux-runner-base general android controller; do
+          for target in linux-runner-base general android cache controller; do
             version=$(jq -er --arg target "$target" '.[$target]' <<<"$VERSIONS")
             BUILD_VERSION="$version" bash .github/scripts/publish_image.sh "$target"
           done
 
   cleanup:
     name: Delete temporary workflow artifacts
-    needs: [version, go_test, native, controller_image, linux_image, general_image, android_image, dev_release, stable_release, stable_publish]
+    needs: [version, go_test, native, controller_image, cache_image, linux_image, general_image, android_image, dev_release, stable_release, stable_publish]
     if: >-
       !cancelled() && needs.version.result == 'success' && !contains(needs.*.result, 'failure')
       && (needs.native.result == 'success' || needs.controller_image.result == 'success'
-        || needs.linux_image.result == 'success' || needs.general_image.result == 'success' || needs.android_image.result == 'success')
+        || needs.cache_image.result == 'success' || needs.linux_image.result == 'success' || needs.general_image.result == 'success' || needs.android_image.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

@@ -3,19 +3,20 @@ set -euo pipefail
 
 target=$1
 case "$target" in
+  cache) suffix=-cache; platforms=(amd64 arm64) ;;
   controller) suffix=-controller; platforms=(amd64 arm64) ;;
   linux-runner-base) suffix=-linux; platforms=(amd64 arm64) ;;
   general) suffix=-general; platforms=(amd64 arm64) ;;
   android) suffix=-android; platforms=(amd64) ;;
   *) printf 'Unknown image target: %s\n' "$target" >&2; exit 1 ;;
 esac
-image="ghcr.io/${GITHUB_REPOSITORY,,}$suffix"
+image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')$suffix"
 [[ "$BUILD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 VERSION_TAG="$BUILD_VERSION-g${GITHUB_SHA:0:12}"
 annotations=(--annotation "index:org.opencontainers.image.revision=$GITHUB_SHA"
              --annotation "index:org.opencontainers.image.version=$BUILD_VERSION")
 contract=""
-if [[ "$target" != controller ]]; then
+if [[ "$target" == linux-runner-base || "$target" == general || "$target" == android ]]; then
   contract=$(cat internal/host/runner_contract)
   [[ "$contract" =~ ^[1-9][0-9]*$ ]]
   annotations+=(--annotation "index:io.runrs-runr.runner.contract=$contract")
