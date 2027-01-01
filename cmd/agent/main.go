@@ -24,9 +24,10 @@ func main() {
 	selfUpdate := flag.Bool("self-update", false, "allow the controller to install agent releases in the private state directory")
 	nativeJob := flag.String("native-job", "", "internal native worker assignment")
 	version := flag.Bool("version", false, "print build version and exit")
+	checkCache := flag.Bool("check-playwright-cache", false, "check Playwright cache support and exit")
 	checkLinux := flag.Bool("check-universal-linux", false, "check universal Linux profile support and exit")
 	flag.Parse()
-	if *checkLinux {
+	if *checkLinux || *checkCache {
 		if runtime.GOOS != "linux" {
 			os.Exit(1)
 		}

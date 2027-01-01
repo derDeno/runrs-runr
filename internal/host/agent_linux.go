@@ -76,6 +76,7 @@ func (d *docker) report(ctx context.Context, profiles map[string]Profile) (Resou
 		}
 		d.lastInventory = time.Now()
 	}
+	snapshot.cacheFallback = d.cacheFallback
 	snapshot.runnerBuilds = d.runnerBuilds
 	snapshot.filterLinuxProfiles(profiles)
 	return snapshot, err
@@ -118,6 +119,9 @@ func loadAgent(path string) (agentConfig, error) {
 		return config, errors.New("invalid Linux parallel limit or cache helper image")
 	}
 	for name, profile := range config.Profiles {
+		if profile.PlaywrightCache != "" && !ValidCacheOrigin(profile.PlaywrightCache) {
+			return config, errors.New("invalid Playwright cache origin")
+		}
 		if !identifier.MatchString(name) || !imageName.MatchString(profile.Image) || profile.CPUs < 1 ||
 			profile.MemoryBytes < 6<<20 || profile.MinFreeBytes == 0 || profile.Parallel < 0 || profile.Parallel > config.Parallel {
 			return config, fmt.Errorf("invalid local profile %q", name)

@@ -15,6 +15,9 @@ const inventoryHeaderLimit = 8192
 const inventoryInterval = 30 * time.Second
 
 type Inventory struct {
+	CacheSupported bool                   `json:"cache_supported,omitempty"`
+	CacheOrigin    string                 `json:"cache_origin,omitempty"`
+	CacheFallback  bool                   `json:"cache_fallback,omitempty"`
 	UniversalLinux bool                   `json:"universal_linux,omitempty"`
 	Agent          buildinfo.Info         `json:"agent"`
 	Update         *UpdateReport          `json:"update,omitempty"`

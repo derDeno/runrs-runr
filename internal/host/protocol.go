@@ -43,6 +43,7 @@ type Resources struct {
 	Installations  []int64           `json:"installations,omitempty"`
 	Toolchains     map[string]string `json:"toolchains,omitempty"`
 	ToolchainError string            `json:"toolchain_error,omitempty"`
+	cacheFallback  bool
 	runnerBuilds   map[string]RunnerBuild
 }
 

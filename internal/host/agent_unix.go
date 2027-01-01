@@ -240,7 +240,13 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 	}
 	var response Reply
 	report := Poll{Version: Version, Resources: snapshot, Statuses: statuses,
-		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds, UniversalLinux: snapshot.OS == "linux"}}
+		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds, UniversalLinux: snapshot.OS == "linux", CacheSupported: snapshot.OS == "linux", CacheFallback: snapshot.cacheFallback}}
+	for _, p := range exec.profiles {
+		if p.PlaywrightCache != "" {
+			report.Inventory.CacheOrigin = p.PlaywrightCache
+			break
+		}
+	}
 	if updater != nil {
 		report.Inventory.Update = &updater.report
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 )
 
 type docker struct {
+	cacheFallback               bool
 	socket, host, data, gcImage string
 	lastInventory               time.Time
 	runnerBuilds                map[string]RunnerBuild
@@ -122,7 +124,24 @@ func runnerSecurityArgs(profile Profile, build RunnerBuild) []string {
 	return args
 }
 
-func (d docker) Create(ctx context.Context, id string, profile Profile) (container, error) {
+func cacheAvailable(ctx context.Context, origin string) bool {
+	if !ValidCacheOrigin(origin) {
+		return false
+	}
+	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, "GET", origin+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return res.StatusCode == 200
+}
+
+func (d *docker) Create(ctx context.Context, id string, profile Profile) (container, error) {
 	execution := profile.Linux()
 	var build RunnerBuild
 	if profile.RunnerContract != "" || execution.Sudo || profile.RequireUniversal {
@@ -140,6 +159,12 @@ func (d docker) Create(ctx context.Context, id string, profile Profile) (contain
 	args := []string{"container", "create", "--pull", "never", "--interactive", "--init",
 		"--log-driver", "none", "--name", d.name(id)}
 	args = append(args, runnerSecurityArgs(profile, build)...)
+	if profile.PlaywrightCache != "" {
+		d.cacheFallback = !cacheAvailable(ctx, profile.PlaywrightCache)
+		if !d.cacheFallback {
+			args = append(args, "--env", "PLAYWRIGHT_DOWNLOAD_HOST="+profile.PlaywrightCache+"/playwright")
+		}
+	}
 	image := profile.Image
 	if execution.Docker || execution.Sudo {
 		args = append(args, "--platform", nativeLinuxPlatform)

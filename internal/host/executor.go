@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,6 +27,11 @@ const (
 	MinDockerMemory    = 256 << 20
 )
 
+func ValidCacheOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && len(raw) <= 512 && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && raw == "https://"+u.Host
+}
+
 type Profile struct {
 	Parallel       int    `json:"parallel,omitempty"`
 	Image          string `json:"image"`
@@ -41,6 +47,7 @@ type Profile struct {
 	DockerMilliCPU   int             `json:"docker_millicpus,omitempty"`
 	Execution        *LinuxExecution `json:"execution,omitempty"`
 	RequireUniversal bool            `json:"require_universal,omitempty"`
+	PlaywrightCache  string          `json:"playwright_cache,omitempty"`
 	sandbox          string
 }
 
