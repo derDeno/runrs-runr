@@ -183,6 +183,15 @@ func (d docker) waitForEngine(ctx context.Context, inner container) error {
 		if d.inner(ctx, inner, "info", "--format", "{{.ServerVersion}}").Run() == nil {
 			return nil
 		}
+		// A failed info probe is normal during startup. A stopped engine
+		// cannot recover on its own and would consume the cleanup deadline.
+		state, err := d.command(ctx, "container", "inspect", "--format", "{{.State.Status}}", inner.ID).Output()
+		if err == nil {
+			switch strings.TrimSpace(string(state)) {
+			case "exited", "dead":
+				return errors.New("assignment Docker daemon exited during startup")
+			}
+		}
 		pause(ctx, 200*time.Millisecond)
 	}
 	return errors.New("assignment Docker daemon did not become ready")

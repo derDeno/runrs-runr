@@ -367,3 +367,20 @@ func TestAndroidCacheLinksUseFreshToolHomes(t *testing.T) {
 		t.Fatal("workspace cleanup erased a persistent cache")
 	}
 }
+
+func TestManagedGeneralEngineExit(t *testing.T) {
+	ctx, d, p := generalFixture(t)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := d.command(ctx, "container", "create", "--network", "none", "--pull", "never",
+		"--entrypoint", "false", p.DockerImage).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimSpace(string(out))
+	defer d.command(context.Background(), "container", "rm", "-fv", id).Run()
+	err = d.waitForEngine(ctx, container{ID: id, State: "created"})
+	if err == nil || !strings.Contains(err.Error(), "exited during startup") || ctx.Err() != nil {
+		t.Fatalf("expected early startup failure, got %v", err)
+	}
+}
