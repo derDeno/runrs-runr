@@ -1,0 +1,12 @@
+{
+  "name": "runrs-profile-pilot",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test node.test.cjs",
+    "browser": "node --test browser.test.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

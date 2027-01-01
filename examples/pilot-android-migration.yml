@@ -1,0 +1,45 @@
+name: Flutter Android migration check
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Test rr-linux-setup with the approved SDK bundle
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  debug-apk:
+    runs-on:
+      group: rr-pilot
+      labels: ${{ inputs.candidate && 'rr-linux-setup' || 'rr-android' }}
+    timeout-minutes: 60
+    env:
+      PROFILE: ${{ inputs.candidate && 'rr-linux-setup' || 'rr-android' }}
+      RUNRS_ANDROID_LICENSES_APPROVED: ${{ vars.RUNRS_ANDROID_LICENSES_APPROVED }}
+    steps:
+      - name: Require an approved Linux x64 pilot
+        run: |
+          test "$RUNNER_OS" = Linux && test "$RUNNER_ARCH" = X64 || exit 1
+          test "$RUNRS_ANDROID_LICENSES_APPROVED" = true || exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: project
+        name: Read the project JDK version
+        run: |
+          version=$(jq -er '.jdk | select(test("^[0-9]+$"))' examples/profile-migration/android.json)
+          echo "jdk=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        if: inputs.candidate
+        with:
+          distribution: temurin
+          java-version: ${{ steps.project.outputs.jdk }}
+      - name: Check the project and build a debug APK
+        env:
+          RUNRS_ANDROID_SDK_URL: ${{ vars.RUNRS_ANDROID_SDK_URL }}
+          RUNRS_ANDROID_SDK_SHA256: ${{ vars.RUNRS_ANDROID_SDK_SHA256 }}
+        run: sh examples/profile-migration/android.sh apk "$PROFILE"

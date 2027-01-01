@@ -1,0 +1,45 @@
+name: Compare General and universal Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      legacy:
+        description: Run the same probes on rr-general for comparison
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        include:
+          - job: node
+            candidate: rr-linux
+          - job: setup
+            candidate: rr-linux-setup
+          - job: docker
+            candidate: rr-linux-docker
+    runs-on:
+      group: rr-pilot
+      labels: ${{ inputs.legacy && 'rr-general' || matrix.candidate }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        if: matrix.job != 'docker'
+        with:
+          node-version-file: examples/profile-migration/.node-version
+          package-manager-cache: false
+      - name: Test the selected execution profile
+        working-directory: examples/profile-migration
+        env:
+          PROFILE: ${{ inputs.legacy && 'rr-general' || matrix.candidate }}
+          PROBE: ${{ matrix.job }}
+        run: sh general.sh "$PROFILE" "$PROBE"

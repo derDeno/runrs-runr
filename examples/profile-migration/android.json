@@ -1,0 +1,12 @@
+{
+  "flutter": "3.50.1",
+  "flutterLinuxX64Sha256": "4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678",
+  "jdk": "21",
+  "compileSdk": "36",
+  "buildTools": "36.0.0",
+  "ndk": "28.2.13676358",
+  "cmake": "3.22.1",
+  "gradle": "9.5.0",
+  "gradleDistribution": "all",
+  "gradleSha256": "a3c4ba4aca8f0075688b9c5b18939fd28e8cb4357c227da5c1d9f38343791439"
+}
