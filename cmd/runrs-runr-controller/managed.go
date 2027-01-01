@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/pool"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
 	"github.com/derDeno/runrs-runr/internal/sqlite"
 	"github.com/derDeno/runrs-runr/internal/state"
@@ -60,6 +62,9 @@ func (h managedHost) profileSlots(name string, defaultSlots int) int {
 }
 
 type managedConfig struct {
+	Providers                               map[string]vmProvider `json:",omitempty"`
+	InfraRevision                           int
+	Pools                                   pool.Catalog `json:",omitempty"`
 	CacheOrigin                             string
 	CachePreferred                          bool
 	CacheHosts                              map[string]string
@@ -97,6 +102,9 @@ func defaultConfig() managedConfig {
 func loadManagedConfig(raw []byte) (managedConfig, error) {
 	cfg := managedConfig{Profiles: defaultConfig().Profiles}
 	err := json.Unmarshal(raw, &cfg)
+	if err == nil {
+		err = cfg.validatePools()
+	}
 	return cfg, err
 }
 
@@ -133,6 +141,13 @@ func (cfg managedConfig) runtimeSettings() (github.Settings, scheduler.Config, e
 			pilot.ProfileSlots[name][profile] = h.profileSlots(profile, cfg.Parallel)
 		}
 	}
+	for name := range cfg.Pools {
+		item, _ := cfg.Pools.Current(name)
+		if item.Kind == "proxmox" || item.Enabled && item.Budget != (pool.Budget{}) {
+			labels["vm-"+name] = item.Label
+			pilot.VMOnly = len(cfg.Hosts) == 0
+		}
+	}
 	for _, app := range cfg.Apps {
 		apps = append(apps, app.ManagedApp)
 		for _, install := range app.Installations {
@@ -145,6 +160,7 @@ func (cfg managedConfig) runtimeSettings() (github.Settings, scheduler.Config, e
 
 type managedRuntime struct {
 	runtime
+	clones       *pool.Clones
 	agents       http.Handler
 	agentTLS     *tls.Config
 	publicOrigin *url.URL
@@ -165,6 +181,11 @@ type managedServer struct {
 	active   atomic.Pointer[managedRuntime]
 	deadline time.Time
 
+	vmMu       sync.Mutex
+	vmIO       bool
+	guests     map[string]*webGuest
+	guestPort  guestListener
+	scaling    map[string]bool
 	manifestMu sync.Mutex
 	manifests  map[string]manifestRequest
 	installers sync.Map // One-time bearer token to pendingInstaller.
@@ -231,7 +252,16 @@ func runManaged(ctx context.Context, address, publicHTTPS, data string, log *slo
 	default:
 		return err
 	}
+	scaleCtx, stopScaling := context.WithCancel(ctx)
+	finished := make(chan struct{})
+	go func() { defer close(finished); server.runScaling(scaleCtx) }()
 	defer func() {
+		stopScaling()
+		<-finished
+		for _, g := range server.guests {
+			g.cancel()
+			<-g.done
+		}
 		if active := server.active.Load(); active != nil {
 			active.close()
 		}
@@ -260,6 +290,7 @@ func runManaged(ctx context.Context, address, publicHTTPS, data string, log *slo
 }
 
 func (m *managedServer) open(cfg managedConfig) (*managedRuntime, error) {
+	clones := m.poolRuntime(cfg)
 	settings, pilot, err := cfg.runtimeSettings()
 	if err != nil {
 		return nil, err
@@ -273,11 +304,11 @@ func (m *managedServer) open(cfg managedConfig) (*managedRuntime, error) {
 		Origin: cfg.adminOrigin(), Logger: m.log, Managed: true, Access: m.access,
 		Authenticate: cfg.authenticate, Configure: http.HandlerFunc(m.configure),
 		AgentUpgrade: m.issueAgentUpgrade,
-	})
+	}, clones)
 	if err != nil {
 		return nil, err
 	}
-	managed := &managedRuntime{runtime: active, agents: relay.Handler()}
+	managed := &managedRuntime{runtime: active, agents: relay.Handler(), clones: clones}
 	if cfg.WebhookOrigin != "" {
 		managed.publicOrigin, _ = url.Parse(cfg.WebhookOrigin)
 	}
@@ -291,6 +322,23 @@ func (m *managedServer) open(cfg managedConfig) (*managedRuntime, error) {
 // apply runs with m.mu held. Changes wait for assignments to drain before replacing
 // clients and host relay state, and the previous configuration remains loadable on failure.
 func (m *managedServer) apply(ctx context.Context, next managedConfig, action string) error {
+	for _, g := range m.guests {
+		if !g.finished() {
+			return errVMBusy
+		}
+	}
+	if m.vmIO || len(m.scaling) > 0 {
+		return errVMBusy
+	}
+	for name, history := range m.config.Pools {
+		versions := next.Pools[name]
+		if len(versions) < len(history) || !slices.Equal(history, versions[:len(history)]) {
+			return errors.New("invalid VM pool configuration")
+		}
+	}
+	if err := next.validatePools(); err != nil {
+		return err
+	}
 	if err := m.mayConfigure(ctx); err != nil {
 		return err
 	}

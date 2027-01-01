@@ -155,9 +155,11 @@ interface App {
   Name: string
   Slug: string
   HookURL: string
-  Installations: { id: number; organization: string; repositories: Repo[] | null }[] | null
+  Installations:
+    { id: number; organization: string; runner_group_id: number; repositories: Repo[] | null }[] | null
 }
 export interface Config extends Page {
+  Infrastructure?: Infrastructure
   Revision: number
   Parallel: number
   AdminOrigin: string
@@ -179,4 +181,93 @@ export interface Config extends Page {
   RunnerGroups: { ID: number; Name: string }[] | null
   Target?: string
   Manifest?: string
+}
+
+export interface VMProvider {
+  CheckedAt: string
+  Permissions: { Privilege: string; Paths: string[] }[] | null
+  Name: string
+  Endpoint: string
+  TokenID: string
+  ACLTokenID?: string
+  Scope: string
+  Version: string
+  Node: string
+  Storage: string
+  ResourcePool: string
+  Bridge: string
+  VLAN: number
+  VMID: number
+  LastVMID?: number
+  TemplateID: number
+  DiskGiB: number
+  Arch: string
+  AgentVersion: string
+  RunnerVersion: string
+  Revision: number
+  Approved: boolean
+  Locked: boolean
+  Checked: boolean
+  CustomCA: boolean
+  Digest: string
+  TemplateGiB: number
+}
+export interface VMPool {
+  Automatic?: boolean
+  VMIDEnd?: number
+  IdleSeconds?: number
+  Kind: string
+  Connection: { ID: string; ClusterScope: string }
+  Node: string
+  Storage: string
+  ResourcePool: string
+  TemplateRevision: string
+  Resources: { CPUs: number; MemoryMiB: number; DiskGiB: number; Network: string }
+  Installation: number
+  RunnerGroupID: number
+  Label: string
+  MinReady: number
+  MaxInstances: number
+  MaxCreating: number
+  CloneSeconds: number
+  Enabled: boolean
+  Draining: boolean
+  ProviderRevision: number
+  VLAN: number
+  VMID: number
+  TemplateID: number
+  InstanceID: string
+}
+export interface VMInstance {
+  AccessPending?: boolean
+  Progress?: string
+  CloneMS?: number | null
+  StartMS?: number | null
+  JITMS?: number | null
+  DeleteMS?: number | null
+  PendingMS?: number | null
+  ID: string
+  Pool: string
+  Provider: string
+  Node: string
+  ExternalID: string
+  State: string
+  Task: string
+  Assignment: string
+  Phase: string
+  Generation: number
+  Job: number
+  Runner: number
+  Created: number
+  Seen: number
+  Consumed: boolean
+  Pending: boolean
+}
+export interface Infrastructure {
+  Revision: number
+  Providers: Record<string, VMProvider>
+  Pools: Record<string, VMPool>
+  Versions: Record<string, number>
+  Instances: VMInstance[] | null
+  RestoreLocked: boolean
 }

@@ -267,6 +267,7 @@ func prepareRestoredState(ctx context.Context, staging string, hasHosts bool) er
 	defer operator.Close()
 	err = operator.Change(ctx, control.Audit{Actor: "statectl", Action: "restore", Detail: "New starts paused; waiting for fresh host reports"}, func(settings *control.Settings) error {
 		settings.StartsPaused = true
+		settings.ProviderRestoreLock = true
 		return nil
 	})
 	if err != nil || !hasHosts {

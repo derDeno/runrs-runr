@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/derDeno/runrs-runr/internal/bootstrap/guest"
 	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/host"
 )
@@ -19,6 +21,14 @@ func TestOfflineRestorePausesStartsAndInvalidatesReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, err := hosts.Invite(ctx, "pending-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := guest.New("aaaaaaaa-2222-3333-4444-555555555555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := hosts.BindGuest(ctx, "pilot", 1, "plan", id, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +74,7 @@ func TestOfflineRestorePausesStartsAndInvalidatesReports(t *testing.T) {
 	}
 	defer policy.Close()
 	settings, err := policy.Read(ctx)
-	if err != nil || !settings.StartsPaused {
+	if err != nil || !settings.StartsPaused || !settings.ProviderRestoreLock {
 		t.Fatalf("restore did not pause new starts: %+v, %v", settings, err)
 	}
 	registry, err := host.OpenRegistry(ctx, filepath.Join(destination, "hosts.db"))
@@ -72,6 +82,12 @@ func TestOfflineRestorePausesStartsAndInvalidatesReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer registry.Close()
+	if active, err := registry.GuestActive(ctx, binding); err != nil || active {
+		t.Fatal("restored guest still active", err)
+	}
+	if _, err := registry.BindGuest(ctx, "pilot", 1, "plan", id, time.Now().Add(time.Minute)); err == nil {
+		t.Fatal("restored guest could enroll again")
+	}
 	records, err := registry.List(ctx)
 	if err != nil || len(records) != 2 || records[0].Name != "enrolled-host" || records[0].Enrollment != "enrolled" ||
 		records[0].Poll != nil || !records[0].SeenAt.IsZero() || records[1].Enrollment != "expired" {

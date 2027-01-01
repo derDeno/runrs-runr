@@ -1,0 +1,29 @@
+[Unit]
+Description=Runrs Runr one-shot Linux guest
+Wants=network-online.target qemu-guest-agent.service
+After=network-online.target qemu-guest-agent.service
+
+[Service]
+Type=exec
+User=rrguest
+Group=rrguest
+WorkingDirectory=/opt/runrs-runr/runner
+RuntimeDirectory=runrs-runr
+RuntimeDirectoryMode=0700
+LoadCredential=vm-uuid:/sys/class/dmi/id/product_uuid
+ExecStart=/usr/local/bin/runrs-runr-agent -native-guest -controller https://bootstrap.example.org:9443 -guest-ca /etc/runrs-runr/bootstrap-ca.pem
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/runrs-runr
+ProtectHome=yes
+LimitCORE=0
+KillMode=mixed
+TimeoutStopSec=15s
+RuntimeMaxSec=6h
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

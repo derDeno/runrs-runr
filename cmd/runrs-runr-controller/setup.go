@@ -18,6 +18,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/admin"
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/pool"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
 	"github.com/derDeno/runrs-runr/internal/webui"
 )
@@ -137,6 +138,8 @@ type linuxProfileView struct {
 }
 
 type setupView struct {
+	Infrastructure *vmView      `json:",omitempty"`
+	Pools          pool.Catalog `json:",omitempty"`
 	webui.Page
 	webui.Scheduling
 	AdminOrigin, AgentOrigin, WebhookOrigin string
@@ -161,6 +164,9 @@ func setupSection(r *http.Request) string {
 	if r.URL.Query().Has("app") || r.URL.Query().Get("action") == "manifest" || r.URL.Query().Has("code") {
 		return "github"
 	}
+	if strings.HasPrefix(r.PostForm.Get("action"), "infra-") {
+		return "infrastructure"
+	}
 	switch r.PostForm.Get("action") {
 	case "app", "connect", "manifest", "remove-app":
 		return "github"
@@ -172,7 +178,7 @@ func setupSection(r *http.Request) string {
 		return "network"
 	}
 	switch section := r.URL.Query().Get("section"); section {
-	case "github", "hosts", "profiles", "verify":
+	case "github", "hosts", "profiles", "verify", "infrastructure":
 		return section
 	}
 	return "network"
@@ -182,13 +188,19 @@ func (m *managedServer) view(r *http.Request) setupView {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	cfg := m.config
-	title := map[string]string{"network": "Network", "github": "GitHub Apps", "hosts": "Host setup", "profiles": "Runner profiles", "verify": "Test workflow"}[setupSection(r)]
+	title := map[string]string{"infrastructure": "Infrastructure", "network": "Network", "github": "GitHub Apps", "hosts": "Host setup", "profiles": "Runner profiles", "verify": "Test workflow"}[setupSection(r)]
 	view := setupView{
 		Page:     webui.New(r, title, admin.CSRF(r), true),
 		Revision: m.revision, AdminOrigin: cfg.AdminOrigin,
 		AgentOrigin: cfg.AgentOrigin, WebhookOrigin: cfg.WebhookOrigin,
 		Hosts: cfg.Hosts, Profiles: cfg.Profiles, Parallel: cfg.Parallel, Groups: cfg.Groups,
 		LinuxProfiles: make(map[string]linuxProfileView),
+	}
+	if setupSection(r) == "infrastructure" {
+		view.Infrastructure = m.infrastructure(r.Context())
+	}
+	if r.URL.Query().Get("action") == "vm-pools" {
+		view.Pools = cfg.Pools
 	}
 	for name, spec := range linuxProfiles {
 		execution := spec.local.Linux()
@@ -307,6 +319,9 @@ func (m *managedServer) inspect(r *http.Request, name string, view *setupView) e
 }
 
 func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
+	if strings.HasPrefix(value(r, "action"), "infra-") {
+		return m.infrastructureChange(w, r)
+	}
 	redirect := "/admin/configuration?section=" + setupSection(r) + "&notice=saved"
 	switch action := r.PostForm.Get("action"); action {
 	case "manifest":
@@ -334,6 +349,8 @@ func (m *managedServer) change(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		switch action {
+		case "vm-pool":
+			err = updatePool(r, &next)
 		case "network":
 			err = updateNetwork(r, &next)
 		case "remove-app":

@@ -21,10 +21,13 @@ import (
 //go:embed hosts.sql
 var hostsSchema string
 
+//go:embed 002_guest_identities.sql
+var guestSchema string
+
 type Registry struct{ db *sql.DB }
 
 func OpenRegistry(ctx context.Context, path string) (*Registry, error) {
-	db, err := sqlite.Open(ctx, path, hostsSchema)
+	db, err := sqlite.Open(ctx, path, hostsSchema, guestSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +38,7 @@ func (r *Registry) Close() error { return r.db.Close() }
 
 func (r *Registry) InvalidateReports(ctx context.Context) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE hosts SET report = NULL, last_seen = NULL, code_hash = NULL,
-		deadline = CASE WHEN serial = '' THEN 0 ELSE deadline END`)
+		deadline = CASE WHEN serial = '' THEN 0 ELSE deadline END; UPDATE guest_identities SET revoked=1`)
 	return err
 }
 
@@ -326,25 +329,6 @@ func peer(r *http.Request) *x509.Certificate {
 		return r.TLS.PeerCertificates[0]
 	}
 	return nil
-}
-
-func validAssignment(a Assignment) bool {
-	if !identifier.MatchString(a.ID) || !identifier.MatchString(a.Profile) {
-		return false
-	}
-	switch a.action() {
-	case Prepare, Cancel, Stop:
-		return a.JIT == ""
-	case Start:
-	default:
-		return false
-	}
-	if len(a.JIT) == 0 || len(a.JIT) > 64<<10 {
-		return false
-	}
-	_, err := base64.StdEncoding.Strict().DecodeString(a.JIT)
-	// DecodeString ignores ASCII line breaks. The Runner bootstrap is line based.
-	return err == nil && !containsNewline(a.JIT)
 }
 
 func (c *Controller) enroll(w http.ResponseWriter, r *http.Request) {

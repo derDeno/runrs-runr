@@ -8,6 +8,7 @@ import SettingsDialog from './SettingsDialog.vue'
 import Icon from './Icon.vue'
 import { t } from './store'
 import type { Config } from './api'
+import Infrastructure from './Infrastructure.vue'
 import Network from './Network.vue'
 import GitHubApps from './GitHubApps.vue'
 import HostSetup from './HostSetup.vue'
@@ -39,7 +40,13 @@ jobs:
 }
 </script>
 <template>
-  <Network v-if="page.Title === 'Network'" :page="page" />
+  <Infrastructure
+    v-if="page.Title === 'Infrastructure' && page.Infrastructure"
+    :page="page"
+    :data="page.Infrastructure"
+    @refresh="$emit('refresh')"
+  />
+  <Network v-else-if="page.Title === 'Network'" :page="page" />
   <GitHubApps v-else-if="page.Title === 'GitHub Apps'" :page="page" />
   <HostSetup v-else-if="page.Title === 'Host setup'" :page="page" />
 

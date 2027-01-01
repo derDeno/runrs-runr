@@ -26,6 +26,21 @@ var hostProfilesSchema string
 //go:embed 005_runner_slots.sql
 var runnerSlotsSchema string
 
+//go:embed 006_vm_clones.sql
+var vmClonesSchema string
+
+//go:embed 007_clone_plan.sql
+var clonePlanSchema string
+
+//go:embed 008_pilot_identity.sql
+var pilotIdentitySchema string
+
+//go:embed 009_vm_idle.sql
+var vmIdleSchema string
+
+//go:embed 010_guest_access.sql
+var guestAccessSchema string
+
 type phase string
 
 const (
@@ -72,12 +87,24 @@ func (s *Scheduler) reservations(ctx context.Context, history bool) ([]reservati
 }
 
 func (s *Scheduler) reserve(ctx context.Context, agent host.HostRecord, job github.Demand) error {
+	return s.reserveDemand(ctx, agent, job, 0)
+}
+
+func (s *Scheduler) reserveDemand(ctx context.Context, agent host.HostRecord, job github.Demand, queued int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var occupied int
+	if queued > 0 {
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM reservations WHERE profile=? AND installation=? AND phase NOT IN ('closed','canceling','draining') AND actual_job=0", job.Profile, job.Installation).Scan(&occupied); err != nil {
+			return err
+		}
+		if occupied >= queued {
+			return nil
+		}
+	}
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM reservations WHERE profile = ? AND phase != 'closed'", job.Profile).
 		Scan(&occupied); err != nil {
 		return err

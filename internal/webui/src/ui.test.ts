@@ -1840,3 +1840,253 @@ it.each([
   expect(body).toMatchObject({ action: 'purge', all: '', include: '', preview: 'checked', revision: '7' })
   expect(body).not.toHaveProperty('purgePackage')
 })
+
+const infraPage = {
+  ...base,
+  Title: 'Infrastructure',
+  Revision: 4,
+  Profiles: { linux: {} },
+  Apps: [
+    {
+      Installations: [
+        {
+          id: 100,
+          organization: 'test-org',
+          runner_group_id: 10,
+          repositories: [{ id: 3, name: 'private' }],
+        },
+      ],
+    },
+  ],
+  Infrastructure: {
+    Revision: 3,
+    Versions: {},
+    Pools: {},
+    Providers: {
+      lab: {
+        Name: 'lab',
+        Endpoint: 'https://pve.example.org',
+        Scope: 'test',
+        TokenID: 'runner@pve!lab',
+        ACLTokenID: 'acl@pve!lab',
+        Revision: 1,
+        Node: 'n1',
+        Bridge: 'vmbr1',
+        DiskGiB: 32,
+        TemplateID: 900,
+        Approved: true,
+        Checked: true,
+      },
+      other: {
+        Name: 'other',
+        Node: 'n2',
+        Bridge: 'vmbr2',
+        DiskGiB: 48,
+        TemplateID: 901,
+        Approved: true,
+        Checked: true,
+      },
+      locked: { Name: 'locked', Locked: true, Approved: true },
+    },
+  },
+}
+it('edits providers in both languages without preloading a secret', async () => {
+  await open('/admin/configuration?section=infrastructure', infraPage)
+  expect(get('h1').textContent).toBe('Infrastructure')
+  get('button[aria-label="Edit"]').click()
+  await nextTick()
+  const secret = get('input[name=token]') as HTMLInputElement
+  expect(secret.type).toBe('password')
+  expect(secret.value).toBe('')
+  const acl = get('input[name=acl_token]') as HTMLInputElement
+  expect(acl.type).toBe('password')
+  expect(acl.value).toBe('')
+  expect((get('input[name=acl_token_id]') as HTMLInputElement).value).toBe('acl@pve!lab')
+  expect((get('input[name=scope]') as HTMLInputElement).readOnly).toBe(true)
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('h1').textContent).toBe('Infrastruktur')
+  expect(get('[role=dialog]').textContent).toContain('Anbieter speichern')
+  expect(get('[role=dialog]').textContent).toContain('Automatischer Gastdateizugriff')
+})
+it('updates the approved placement and disk limit on provider change', async () => {
+  await open('/admin/configuration?section=infrastructure&tab=pools', infraPage)
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  const select = get('select[name=provider]') as HTMLSelectElement
+  expect(select.options.length).toBe(2)
+  expect((get('input[name=disk]') as HTMLInputElement).max).toBe('32')
+  select.value = 'other'
+  select.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect((get('input[name=disk]') as HTMLInputElement).max).toBe('48')
+  expect(get('[role=dialog]').textContent).toContain('vmbr2')
+  const label = get('input[name=label]') as HTMLInputElement
+  label.value = 'rr-linux'
+  label.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(get('[role=alert]').textContent).toContain('already in use')
+})
+it('confirms provider locks with the original revisions and handles an expired session', async () => {
+  const { fetch, router } = await open('/admin/configuration?section=infrastructure', infraPage)
+  get('button[value=infra-provider-lock]').click()
+  await nextTick()
+  expect(get('#confirmation-question').textContent).toContain('pause its pools')
+  expect(fetch).toHaveBeenCalledTimes(1)
+  fetch.mockResolvedValueOnce(json({}, 401))
+  fetch.mockResolvedValueOnce(json({ Title: 'Sign in' }))
+  get('[aria-describedby=confirmation-question] .items button').click()
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/login'))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    action: 'infra-provider-lock',
+    name: 'lab',
+    version: '1',
+    infra_revision: '3',
+    revision: '4',
+    csrf: 'token',
+  })
+})
+
+it('sends a bounded preview and shows a stale configuration error without activating', async () => {
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=pools', infraPage)
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  const name = get('[role=dialog] input[name=name]') as HTMLInputElement
+  name.value = 'small'
+  fetch.mockResolvedValueOnce(
+    json(
+      {
+        ...infraPage,
+        Notice: 'The provider, pool or instance has changed. Reload this page.',
+        NoticeError: true,
+      },
+      400,
+    ),
+  )
+  get('[role=dialog] button[value=infra-preview]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    action: 'infra-preview',
+    name: 'small',
+    installation: '100',
+    group: '10',
+    provider: 'lab',
+    version: '0',
+    infra_revision: '3',
+    min_ready: '0',
+    max_instances: '1',
+    max_creating: '1',
+    csrf: 'token',
+  })
+  await vi.waitFor(() => expect(useUI().notice?.error).toBe(true))
+  expect(get('[role=dialog]')).toBeTruthy()
+  expect(get('button[value=infra-activate]')).toBeNull()
+})
+
+it('requires explicit confirmation before cloning', async () => {
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=pools', {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Versions: { small: 2 },
+      Pools: {
+        small: {
+          Kind: 'proxmox',
+          InstanceID: 'vm-abc',
+          ProviderRevision: 1,
+          VMID: 301,
+          Enabled: true,
+          Connection: { ID: 'lab' },
+          Resources: { CPUs: 4, MemoryMiB: 4096, DiskGiB: 32 },
+        },
+      },
+    },
+  })
+  get('button[value=infra-machine]').click()
+  await nextTick()
+  expect(get('#confirmation-question').textContent).toContain('real full clone')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('shows only measured VM durations and the age of an open task', async () => {
+  await open('/admin/configuration?section=infrastructure&tab=instances', {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Instances: [
+        {
+          ID: 'vm-timed',
+          Pool: 'linux',
+          State: 'running',
+          Created: 1,
+          CloneMS: 2500,
+          StartMS: null,
+          JITMS: 0,
+          PendingMS: 800,
+        },
+      ],
+    },
+  })
+  const row = get('#vm-timed').textContent
+  expect(row).toContain('Clone duration 2.5 s')
+  expect(row).toContain('Open task age 800 ms')
+  expect(row).toContain('JIT registration 0 ms')
+  expect(row).not.toContain('Start duration')
+})
+
+it('bounds automatic provisioning by the selected provider range', async () => {
+  const providers = infraPage.Infrastructure.Providers
+  await open('/admin/configuration?section=infrastructure&tab=pools', {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Providers: {
+        ...providers,
+        lab: { ...providers.lab, VMID: 301, LastVMID: 303 },
+        other: { ...providers.other, VMID: 501 },
+      },
+    },
+  })
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  get('input[name=automatic]').click()
+  await nextTick()
+  expect(get('input[name=max_instances]').getAttribute('max')).toBe('3')
+  expect(get('input[name=idle_seconds]')).toBeTruthy()
+  const provider = get('select[name=provider]') as HTMLSelectElement
+  provider.value = 'other'
+  provider.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(get('input[name=max_creating]').getAttribute('max')).toBe('1')
+})
+it('confirms automatic disposal before activating a real pool', async () => {
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=pools', {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Versions: { small: 2 },
+      Pools: {
+        small: {
+          Automatic: true,
+          VMIDEnd: 305,
+          Kind: 'proxmox',
+          InstanceID: 'seed',
+          ProviderRevision: 1,
+          VMID: 301,
+          Enabled: false,
+          Connection: { ID: 'lab' },
+          Resources: { CPUs: 4, MemoryMiB: 4096, DiskGiB: 32 },
+          MaxInstances: 3,
+          MaxCreating: 2,
+          MinReady: 1,
+          IdleSeconds: 120,
+        },
+      },
+    },
+  })
+  expect(get('section').textContent).toContain('12 vCPU')
+  get('button[value=infra-activate]').click()
+  await nextTick()
+  expect(get('#confirmation-question').textContent).toContain('permanent disposal')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})

@@ -14,6 +14,19 @@ type workflowRun struct {
 	Attempt int   `json:"run_attempt"`
 }
 
+// RefreshPilot performs a final read for short-lived guests that may finish
+// between two observer polls. It never uses the registration token.
+func (o *Observer) RefreshPilot(ctx context.Context, id int64) error {
+	for _, app := range o.settings.Apps {
+		for _, installation := range app.Installations {
+			if installation.ID == id {
+				return o.syncInstallation(ctx, newAPI(app, installation, false))
+			}
+		}
+	}
+	return errors.New("unknown pilot installation")
+}
+
 func (o *Observer) syncLoop(ctx context.Context, client *api) {
 	var consecutiveFailures int
 	for ctx.Err() == nil {

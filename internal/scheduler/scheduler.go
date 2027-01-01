@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/derDeno/runrs-runr/internal/control"
@@ -45,20 +46,29 @@ type relay interface {
 }
 
 type Scheduler struct {
-	db       *sql.DB
-	config   Config
-	github   gitHub
-	hosts    inventory
-	relay    relay
-	log      *slog.Logger
-	now      func() time.Time
-	sent     map[string]bool
-	backoff  map[int64]time.Time
-	operator *control.Store
-	policy   control.Snapshot
+	db        *sql.DB
+	config    Config
+	github    gitHub
+	hosts     inventory
+	relay     relay
+	log       *slog.Logger
+	now       func() time.Time
+	sent      map[string]bool
+	backoff   map[int64]time.Time
+	guestGate func(context.Context) error
+	operator  *control.Store
+	policy    control.Snapshot
 }
 
 func (s *Scheduler) SetOperator(store *control.Store) { s.operator = store }
+
+// OpenStore also supports VM reconciliation without any permanent runner hosts.
+func OpenStore(ctx context.Context, path string) (*sql.DB, error) {
+	return sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema, vmClonesSchema, clonePlanSchema, pilotIdentitySchema, vmIdleSchema, guestAccessSchema)
+}
+
+// Store is shared by reservations and VM provisioning. Scheduler owns its lifetime.
+func (s *Scheduler) Store() *sql.DB { return s.db }
 
 func Open(ctx context.Context, path string, config Config, gh *github.Pilot, hosts *host.Registry,
 	relay *host.Controller, log *slog.Logger) (*Scheduler, error) {
@@ -69,7 +79,7 @@ func open(ctx context.Context, path string, config Config, gh gitHub, hosts inve
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
-	db, err := sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema)
+	db, err := OpenStore(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +121,10 @@ func (s *Scheduler) tick(ctx context.Context) error {
 		return err
 	}
 	for _, current := range active {
+		// Guest reservations are driven exclusively by their authenticated stream.
+		if strings.HasPrefix(current.host, "vm:") {
+			continue
+		}
 		work, cancel := context.WithTimeout(ctx, 25*time.Second)
 		err := s.advance(work, current, findHost(hosts, current.host))
 		cancel()
@@ -118,7 +132,7 @@ func (s *Scheduler) tick(ctx context.Context) error {
 			s.log.Warn("pilot assignment delayed", "assignment_id", current.id, "error", err)
 		}
 	}
-	if s.policy.StartsPaused {
+	if s.policy.StartsPaused || s.config.VMOnly {
 		return nil
 	}
 	// Reread reports and reservations after the external calls above.
@@ -277,6 +291,16 @@ func (s *Scheduler) prepare(ctx context.Context, r reservation, agent host.HostR
 }
 
 func (s *Scheduler) ready(ctx context.Context, r reservation) (bool, error) {
+	if s.guestGate != nil {
+		if r.phase == registered {
+			if err := s.github.VerifyGroup(ctx, r.installation); err != nil {
+				return false, err
+			}
+		}
+		if err := s.guestGate(ctx); err != nil {
+			return false, err
+		}
+	}
 	currentPolicy, err := s.operator.Read(ctx)
 	if err != nil || currentPolicy.Revision != s.policy.Revision {
 		return false, err
@@ -470,7 +494,10 @@ func (s *Scheduler) fits(agent host.HostRecord, profile string, installation int
 	res := agent.Poll.Resources
 	primaryDisk := res.DockerRoot
 	platform := res.OS == "linux"
-	if profile == "macos" {
+	if s.guestGate != nil {
+		primaryDisk = res.WorkRoot
+		platform = platform && slices.Contains(res.Installations, installation)
+	} else if profile == "macos" {
 		primaryDisk = res.WorkRoot
 		platform = res.OS == "darwin" && res.ToolchainError == "" && slices.Contains(res.Installations, installation)
 	}

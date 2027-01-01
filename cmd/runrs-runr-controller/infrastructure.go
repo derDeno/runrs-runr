@@ -1,0 +1,635 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/derDeno/runrs-runr/internal/pool"
+	"github.com/derDeno/runrs-runr/internal/provider"
+	"github.com/derDeno/runrs-runr/internal/provider/proxmox"
+	"github.com/derDeno/runrs-runr/internal/webui"
+)
+
+var (
+	errVMProvider = errors.New("Check and approve the current provider and template first.")
+	errVMConflict = errors.New("The provider, pool or instance has changed. Reload this page.")
+	errVMInvalid  = errors.New("Check the placement, hardware, routing and pilot limits.")
+	errVMBusy     = errors.New("Finish the current guest session and dispose of the VM before editing.")
+	errVMCheck    = errors.New("Proxmox verification failed. Check TLS, token, template, VMID and placement.")
+	errVMRole     = errors.New("Check the ACL token and the dedicated RunrsGuestRead role.")
+	errVMRights   = errors.New("The Proxmox token lacks required permissions.")
+	errVMRoute    = errors.New("Choose a connected installation with a private runner group and a unique label.")
+	vmSegment     = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+)
+
+// Only this projection can reach the browser. The token lives outside setup.db.
+type vmDetails struct {
+	ACLTokenID                                          string
+	Name, Endpoint, TokenID, Scope, Version             string
+	Node, Storage, Bridge, ResourcePool                 string
+	Arch, RunnerVersion, AgentVersion                   string
+	VMID, LastVMID, TemplateID, VLAN, DiskGiB, Revision int
+	Locked, Checked, Approved, CustomCA                 bool
+	Permissions                                         []proxmox.Permission
+	CheckedAt                                           string
+	Digest                                              string
+	TemplateGiB                                         int64
+}
+
+type vmProvider struct {
+	vmDetails
+	SecretRef, ACLSecretRef, CA string
+}
+
+type vmInstance struct {
+	AccessPending                                                        bool
+	Progress                                                             string
+	CloneMS, StartMS, JITMS, DeleteMS, PendingMS                         *int64
+	ID, Pool, Provider, Node, ExternalID, State, Task, Assignment, Phase string
+	Generation, Job, Runner, Created, Seen                               int64
+	Consumed, Pending                                                    bool
+}
+
+type vmView struct {
+	Revision  int
+	Providers map[string]vmDetails
+	Pools     map[string]pool.Config
+	Versions  map[string]int
+	Instances []vmInstance
+
+	RestoreLocked bool
+}
+
+func (m *managedServer) infrastructure(ctx context.Context) *vmView {
+	v := &vmView{Revision: m.config.InfraRevision, Providers: map[string]vmDetails{}, Pools: map[string]pool.Config{}, Versions: map[string]int{}}
+	for name, p := range m.config.Providers {
+		v.Providers[name] = p.vmDetails
+	}
+	for name, history := range m.config.Pools {
+		v.Pools[name] = history[len(history)-1]
+		v.Versions[name] = len(history)
+	}
+	policy, err := m.policy.Read(ctx)
+	v.RestoreLocked = err != nil || policy.ProviderRestoreLock
+
+	if a := m.active.Load(); a != nil && a.clones != nil {
+		rows, err := a.clones.DB.QueryContext(ctx, `SELECT i.instance_id,i.pool_id,i.provider_id,i.node,i.external_id,i.state,i.generation,i.consumed_at IS NOT NULL,
+ o.started_at,coalesce(i.last_seen,0),coalesce(op.action,''),op.request_id IS NOT NULL,coalesce(r.id,''),coalesce(r.phase,''),coalesce(r.runner_id,0),coalesce(r.actual_job,0),
+ CASE WHEN o.result='verified' THEN o.finished_at-o.started_at END,
+ (SELECT finished_at-started_at FROM vm_operations WHERE instance_id=i.instance_id AND action='pilot-start' AND result='verified' ORDER BY started_at DESC LIMIT 1),
+ (SELECT min(CASE WHEN phase='registered' THEN at END)-min(CASE WHEN phase='requesting' THEN at END)
+ FROM assignment_history WHERE assignment_id=r.id),
+ (SELECT finished_at-started_at FROM vm_operations WHERE instance_id=i.instance_id AND action='pilot-delete' AND result='verified' ORDER BY started_at DESC LIMIT 1),
+ max(0,?-op.started_at),EXISTS(SELECT 1 FROM vm_guest_access WHERE instance_id=i.instance_id)
+ FROM vm_instances i JOIN vm_operations o ON i.instance_id=o.instance_id AND o.action IN ('clone','pilot-clone')
+ LEFT JOIN vm_operations op ON op.instance_id=i.instance_id AND op.result IS NULL
+ LEFT JOIN reservations r ON r.host='vm:'||i.instance_id AND r.generation=i.generation
+ ORDER BY i.state='deleted',o.started_at DESC LIMIT 200`, time.Now().UnixMilli())
+		if err != nil {
+			v.RestoreLocked = true
+			return v
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var i vmInstance
+			if rows.Scan(&i.ID, &i.Pool, &i.Provider, &i.Node, &i.ExternalID, &i.State, &i.Generation, &i.Consumed, &i.Created, &i.Seen, &i.Task, &i.Pending, &i.Assignment, &i.Phase, &i.Runner, &i.Job, &i.CloneMS, &i.StartMS, &i.JITMS, &i.DeleteMS, &i.PendingMS, &i.AccessPending) != nil {
+				v.RestoreLocked = true
+				break
+			}
+			if current, ok := m.config.Pools.Current(i.Pool); ok && current.Kind == "proxmox" && (current.InstanceID == i.ID || current.Automatic) {
+				i.Provider = current.Connection.ID
+			}
+			if g := m.guests[i.ID]; g != nil {
+				i.Progress = g.status()
+				i.Seen = max(i.Seen, g.seen.Load())
+			}
+			v.Instances = append(v.Instances, i)
+		}
+		if rows.Err() != nil {
+			v.RestoreLocked = true
+		}
+	}
+	return v
+}
+
+func (p vmProvider) matches(c pool.Config) bool {
+	return p.Name == c.Connection.ID && p.Scope == c.Connection.ClusterScope && p.Approved &&
+		p.Checked && !p.Locked && p.Revision == c.ProviderRevision && p.Digest == c.TemplateRevision &&
+		p.TemplateID == c.TemplateID && p.VMID == c.VMID && c.LastVMID() <= max(p.VMID, p.LastVMID) && p.Node == c.Node && p.Storage == c.Storage &&
+		p.ResourcePool == c.ResourcePool && p.Bridge == c.Resources.Network && p.VLAN == c.VLAN &&
+		int64(c.Resources.DiskGiB) >= p.TemplateGiB && c.Resources.DiskGiB <= p.DiskGiB
+}
+
+func (p vmProvider) client(root string) (*proxmox.Client, error) {
+	if !setupName.MatchString(strings.ToLower(p.SecretRef)) || filepath.Base(p.SecretRef) != p.SecretRef {
+		return nil, errVMCheck
+	}
+	token, err := os.ReadFile(filepath.Join(root, "provider-secrets", p.SecretRef))
+	if err != nil {
+		return nil, errors.New("Re-enter the provider token on this controller.")
+	}
+	c, err := proxmox.New(p.Endpoint, p.TokenID, string(token), byteOrNil(p.CA))
+	if err != nil {
+		return nil, errVMCheck
+	}
+	return c, nil
+}
+
+func (p vmProvider) aclClient(root string) (*proxmox.Client, error) {
+	p.TokenID, p.SecretRef = p.ACLTokenID, p.ACLSecretRef
+	return p.client(root)
+}
+
+func byteOrNil(s string) []byte {
+	if s == "" {
+		return nil
+	}
+	return []byte(s)
+}
+
+func (p vmProvider) plan(c pool.Config) pveConfig {
+	last := p.VMID
+	if c.Automatic {
+		last = c.LastVMID()
+	}
+	return pveConfig{Target: proxmox.Target{Node: p.Node, Storage: p.Storage,
+		Bridge: p.Bridge, Pool: p.ResourcePool, TemplateID: p.TemplateID, VMID: p.VMID,
+		VLAN: p.VLAN, Cores: c.Resources.CPUs, MemoryMiB: c.Resources.MemoryMiB,
+		DiskGiB: int64(c.Resources.DiskGiB)},
+		Pilot: proxmox.Pilot{Owner: "runrs", InstanceID: c.InstanceID, FirstVMID: p.VMID, LastVMID: last, ClusterScope: p.Scope, TestedVersion: p.Version}}
+}
+
+// vmMu serializes infrastructure commands. Release the general configuration
+// lock during network calls so that agent reports and other reads keep flowing.
+func (m *managedServer) externalVMCall(work func() error) error {
+	m.vmIO = true
+	m.mu.Unlock()
+	defer func() { m.mu.Lock(); m.vmIO = false }()
+	return work()
+}
+
+func (m *managedServer) checkVM(ctx context.Context, p vmProvider, c pool.Config) (proxmox.Preview, error) {
+	client, err := p.client(m.data)
+	if err != nil {
+		return proxmox.Preview{}, err
+	}
+	defer client.Close()
+	cfg := p.plan(c)
+	var plan proxmox.Preview
+	err = m.externalVMCall(func() error {
+		if p.ACLTokenID != "" {
+			manager, err := p.aclClient(m.data)
+			if err != nil {
+				return err
+			}
+			defer manager.Close()
+			access, err := proxmox.NewGuestACL(manager, client, cfg.Target.VMID)
+			if err != nil {
+				return err
+			}
+			if err = access.CheckRole(ctx); err != nil {
+				return errVMRole
+			}
+		}
+		var checkErr error
+		plan, checkErr = client.Preview(ctx, cfg.Target, cfg.Pilot)
+		return checkErr
+	})
+	if errors.Is(err, errVMRole) {
+		return plan, err
+	}
+	if errors.Is(err, provider.ErrPermission) {
+		return plan, errVMRights
+	}
+	if errors.Is(err, provider.ErrCapacity) {
+		return plan, errors.New("Insufficient free storage on the selected node.")
+	}
+	if err != nil {
+		return plan, errVMCheck
+	}
+	return plan, nil
+}
+
+func numberField(r *http.Request, key string) int {
+	n, err := strconv.Atoi(value(r, key))
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+func (m *managedServer) saveProvider(r *http.Request, next *managedConfig, name string) error {
+	old := next.Providers[name]
+	p := vmProvider{vmDetails: vmDetails{Name: name, Endpoint: value(r, "endpoint"),
+		TokenID: value(r, "token_id"), Scope: value(r, "scope"), Version: value(r, "pve_version"),
+		Node: value(r, "node"), Storage: value(r, "storage"), ResourcePool: value(r, "resource_pool"),
+		Bridge: value(r, "bridge"), VLAN: numberField(r, "vlan"), TemplateID: numberField(r, "template_id"),
+		VMID: numberField(r, "vmid"), DiskGiB: numberField(r, "disk_limit"), Arch: value(r, "arch"),
+		RunnerVersion: value(r, "runner_version"), AgentVersion: value(r, "agent_version"),
+		Revision: old.Revision + 1}}
+	for _, s := range []string{p.Scope, p.Node, p.Storage, p.ResourcePool, p.Bridge, p.Version, p.AgentVersion, p.RunnerVersion} {
+		if !vmSegment.MatchString(s) {
+			return errVMInvalid
+		}
+	}
+	if value(r, "last_vmid") != "" {
+		p.LastVMID = numberField(r, "last_vmid")
+		if p.LastVMID < p.VMID || p.LastVMID > 999999999 || p.LastVMID-p.VMID >= 16 || (p.TemplateID >= p.VMID && p.TemplateID <= p.LastVMID) {
+			return errVMInvalid
+		}
+	}
+	if p.VMID < 100 || p.VMID > 999999999 || p.TemplateID < 100 || p.TemplateID > 999999999 ||
+		p.TemplateID == p.VMID || p.VLAN < 0 || p.VLAN > 4094 || p.DiskGiB < 1 || p.DiskGiB > 65536 ||
+		p.Arch != "amd64" && p.Arch != "arm64" {
+		return errVMInvalid
+	}
+	if old.Name != "" && (old.Scope != p.Scope || old.Locked) {
+		return errVMConflict
+	}
+	for poolName, history := range next.Pools {
+		last := history[len(history)-1]
+		if last.Connection.ID == name && (last.Enabled || last.Kind != "proxmox" || m.livePool(r.Context(), poolName)) {
+			return errVMBusy
+		}
+	}
+	p.CA = value(r, "ca")
+	if p.CA == "" && value(r, "system_ca") != "yes" {
+		p.CA = old.CA
+	}
+	if strings.Contains(p.CA, "PRIVATE KEY") {
+		return errVMInvalid
+	}
+	p.CustomCA = p.CA != ""
+	p.ACLTokenID = value(r, "acl_token_id")
+	aclSecret := value(r, "acl_token")
+	if p.ACLTokenID == p.TokenID || p.ACLTokenID == "" && aclSecret != "" {
+		return errVMRole
+	}
+	if p.ACLTokenID != "" {
+		if aclSecret == "" {
+			if old.ACLSecretRef == "" || p.ACLTokenID != old.ACLTokenID || p.Endpoint != old.Endpoint || p.TokenID != old.TokenID || p.CA != old.CA {
+				return errVMRole
+			}
+			p.ACLSecretRef = old.ACLSecretRef
+		} else {
+			c, err := proxmox.New(p.Endpoint, p.ACLTokenID, aclSecret, byteOrNil(p.CA))
+			if err != nil {
+				return errVMRole
+			}
+			c.Close()
+		}
+	}
+	secret := value(r, "token")
+	if secret == "" {
+		if old.SecretRef == "" || p.Endpoint != old.Endpoint || p.TokenID != old.TokenID || p.CA != old.CA {
+			return errors.New("Enter a new token when changing the endpoint, token ID or CA.")
+		}
+		p.SecretRef = old.SecretRef
+		c, err := p.client(m.data)
+		if err != nil {
+			return err
+		}
+		c.Close()
+	} else {
+		c, err := proxmox.New(p.Endpoint, p.TokenID, secret, byteOrNil(p.CA))
+		if err != nil {
+			return errVMCheck
+		}
+		c.Close()
+		dir := filepath.Join(m.data, "provider-secrets")
+		if os.MkdirAll(dir, 0700) != nil {
+			return errVMCheck
+		}
+		p.SecretRef = rand.Text()
+		if err := os.WriteFile(filepath.Join(dir, p.SecretRef), []byte(secret), 0600); err != nil {
+			return errVMCheck
+		}
+	}
+	if aclSecret != "" {
+		p.ACLSecretRef = rand.Text()
+		if err := os.WriteFile(filepath.Join(m.data, "provider-secrets", p.ACLSecretRef), []byte(aclSecret), 0600); err != nil {
+			m.discardProviderSecrets(p, old)
+			return errVMCheck
+		}
+	}
+	if next.Providers == nil {
+		next.Providers = map[string]vmProvider{}
+	}
+	next.Providers[name] = p
+	return nil
+}
+
+func (m *managedServer) discardProviderSecrets(drop, keep vmProvider) {
+	for _, ref := range []string{drop.SecretRef, drop.ACLSecretRef} {
+		if ref != "" && ref != keep.SecretRef && ref != keep.ACLSecretRef && setupName.MatchString(strings.ToLower(ref)) {
+			os.Remove(filepath.Join(m.data, "provider-secrets", ref))
+		}
+	}
+}
+
+func (m *managedServer) livePool(ctx context.Context, id string) bool {
+	if id == "" {
+		return false
+	}
+	a := m.active.Load()
+	if a == nil || a.clones == nil {
+		return true
+	}
+	var live bool
+	err := a.clones.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM vm_instances WHERE pool_id=? AND state!='deleted')", id).Scan(&live)
+	return err != nil || live
+}
+
+func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name string) error {
+	p := next.Providers[value(r, "provider")]
+	old, exists := next.Pools.Current(name)
+	if exists && (old.Kind != "proxmox" || old.Enabled || m.livePool(r.Context(), name)) {
+		return errVMBusy
+	}
+	cfg := pool.Config{Version: 1, Kind: "proxmox", Connection: provider.Connection{ID: p.Name,
+		ClusterScope: p.Scope}, Node: p.Node, Storage: p.Storage, ResourcePool: p.ResourcePool,
+		TemplateRevision: p.Digest, ProviderRevision: p.Revision, TemplateID: p.TemplateID,
+		VMID: p.VMID, VLAN: p.VLAN,
+		Resources:    provider.Resources{Network: p.Bridge, CPUs: numberField(r, "cores"), MemoryMiB: numberField(r, "memory"), DiskGiB: numberField(r, "disk")},
+		Installation: int64(numberField(r, "installation")), RunnerGroupID: int64(numberField(r, "group")),
+		Label: value(r, "label"), MaxInstances: numberField(r, "max_instances"),
+		MaxCreating: numberField(r, "max_creating"), MinReady: numberField(r, "min_ready"),
+		CloneSeconds: numberField(r, "clone_seconds"), InstanceID: "vm-" + strings.ToLower(rand.Text())}
+	if value(r, "automatic") == "yes" {
+		cfg.Automatic = true
+		cfg.VMIDEnd = max(p.VMID, p.LastVMID)
+		cfg.IdleSeconds = numberField(r, "idle_seconds")
+	}
+	if !cfg.ValidLimits() {
+		return errVMInvalid
+	}
+	if !p.matches(cfg) {
+		return errVMProvider
+	}
+	if !strings.HasPrefix(cfg.Label, "rr-") || !setupName.MatchString(cfg.Label) ||
+		!setupName.MatchString("vm-"+name) || cfg.Resources.CPUs < 1 || cfg.Resources.CPUs > 256 ||
+		cfg.Resources.MemoryMiB < 512 || cfg.Resources.MemoryMiB > 1048576 || cfg.CloneSeconds < 1 ||
+		cfg.CloneSeconds > 3600 {
+		return errVMInvalid
+	}
+	if err := next.routeAllowed(name, cfg); err != nil {
+		return err
+	}
+	plan, err := m.checkVM(r.Context(), p, cfg)
+	if err != nil {
+		return err
+	}
+	if plan.Template.Digest != p.Digest {
+		return errVMProvider
+	}
+	cfg.Approval = plan.Approval()
+	if next.Pools == nil {
+		next.Pools = pool.Catalog{}
+	}
+	next.Pools[name] = append(next.Pools[name], cfg)
+	return nil
+}
+
+func (c managedConfig) routeAllowed(name string, cfg pool.Config) error {
+	for profile := range c.Profiles {
+		if strings.EqualFold("rr-"+profile, cfg.Label) || "vm-"+name == profile {
+			return errVMRoute
+		}
+	}
+	for other, versions := range c.Pools {
+		o := versions[len(versions)-1]
+		if other == name {
+			continue
+		}
+		if strings.EqualFold(o.Label, cfg.Label) || o.Kind == "proxmox" && o.Connection.ClusterScope == cfg.Connection.ClusterScope && o.VMID <= cfg.LastVMID() && cfg.VMID <= o.LastVMID() {
+			return errVMRoute
+		}
+	}
+	for _, app := range c.Apps {
+		for _, i := range app.Installations {
+			if i.ID == cfg.Installation && i.ID > 0 && i.RunnerGroupID == cfg.RunnerGroupID && i.RunnerGroupID > 0 && len(i.Repositories) > 0 {
+				return nil
+			}
+		}
+	}
+	return errVMRoute
+}
+
+func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Request) error {
+	if !m.vmMu.TryLock() {
+		return errVMBusy
+	}
+	defer m.vmMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	action, name := value(r, "action"), value(r, "name")
+	if action == "infra-ca" {
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		w.Header().Set("Content-Disposition", `attachment; filename="bootstrap-ca.pem"`)
+		_, err := w.Write(m.config.CACert)
+		return err
+	}
+	if !setupName.MatchString(name) || numberField(r, "infra_revision") != m.config.InfraRevision {
+		return errVMConflict
+	}
+	next, err := m.copyConfig(revision(r))
+	if err != nil {
+		return err
+	}
+	page := "providers"
+	p := next.Providers[name]
+	item, exists := next.Pools.Current(name)
+	version := len(next.Pools[name])
+	if strings.HasPrefix(action, "infra-provider") {
+		version = p.Revision
+	}
+	if numberField(r, "version") != version {
+		return errVMConflict
+	}
+	allowed := " action name revision version infra_revision csrf "
+	switch action {
+	case "infra-provider":
+		allowed += "endpoint token_id token acl_token_id acl_token scope pve_version node storage resource_pool bridge vlan template_id vmid last_vmid disk_limit arch runner_version agent_version ca system_ca "
+	case "infra-preview":
+		allowed += "provider installation group label cores memory disk max_instances max_creating min_ready automatic idle_seconds clone_seconds "
+	case "infra-machine":
+		allowed += "operation instance "
+	}
+	for key, vals := range r.PostForm {
+		if key == "" || strings.ContainsAny(key, " \t\r\n") || !strings.Contains(allowed, " "+key+" ") || len(vals) != 1 {
+			return errVMInvalid
+		}
+	}
+	stateOnly := false
+	switch action {
+	case "infra-provider":
+		err = m.saveProvider(r, &next, name)
+	case "infra-provider-check", "infra-provider-approve":
+		if p.Name == "" || p.Locked {
+			return errVMProvider
+		}
+		if action == "infra-provider-approve" && !p.Checked {
+			return errVMProvider
+		}
+		plan, checkErr := m.checkVM(r.Context(), p, pool.Config{InstanceID: "probe", Resources: provider.Resources{DiskGiB: p.DiskGiB}})
+		if checkErr != nil {
+			return checkErr
+		}
+		if p.Checked && p.Digest != plan.Template.Digest {
+			return errors.New("Template changed. Save the provider again and repeat verification.")
+		}
+		p.Checked = true
+		p.Permissions = plan.Permissions
+		p.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+		p.Digest = plan.Template.Digest
+		p.TemplateGiB = (plan.Template.DiskBytes + (1 << 30) - 1) >> 30
+		if action == "infra-provider-approve" {
+			p.Approved = true
+		}
+		next.Providers[name] = p
+		page = "templates"
+	case "infra-provider-lock", "infra-provider-unlock":
+		if p.Name == "" || p.Locked == (action == "infra-provider-lock") {
+			return errVMConflict
+		}
+		p.Locked = !p.Locked
+		next.Providers[name] = p
+		for id, history := range next.Pools {
+			pool := history[len(history)-1]
+			if pool.Kind == "proxmox" && pool.Connection.ID == name && pool.Enabled {
+				pool.Enabled = false
+				next.Pools[id] = append(history, pool)
+			}
+		}
+		stateOnly = true
+	case "infra-preview":
+		page = "pools"
+		err = m.saveWebPool(r, &next, name)
+	case "infra-activate", "infra-pause", "infra-drain":
+		page = "pools"
+		if !exists || item.Kind != "proxmox" {
+			return errVMConflict
+		}
+		if action == "infra-activate" {
+			if item.Enabled {
+				return errVMConflict
+			}
+			target := next.Providers[item.Connection.ID]
+			if !target.matches(item) {
+				return errVMProvider
+			}
+			if err := next.routeAllowed(name, item); err != nil {
+				return err
+			}
+			policy, err := m.policy.Read(r.Context())
+			if err != nil || policy.ProviderRestoreLock || policy.Installation(item.Installation) != "active" {
+				return errVMRoute
+			}
+			if enabled, explicit := policy.PilotEnabled[item.Installation]; explicit && !enabled {
+				return errVMRoute
+			}
+			active := m.active.Load()
+			if active == nil || active.observer == nil {
+				return errVMRoute
+			}
+			gh, err := active.observer.Pilot([]int64{item.Installation}, []string{"vm-" + name})
+			if err != nil || m.externalVMCall(func() error { return gh.VerifyGroup(r.Context(), item.Installation) }) != nil {
+				return errVMRoute
+			}
+			if !m.livePool(r.Context(), name) {
+				plan, err := m.checkVM(r.Context(), target, item)
+				if err != nil {
+					return err
+				}
+				if plan.Approval() != item.Approval {
+					return errVMConflict
+				}
+			}
+		} else if !item.Enabled && !item.Draining && action != "infra-drain" {
+			return errVMConflict
+		}
+		item.Enabled = action == "infra-activate"
+		item.Draining = action == "infra-drain"
+		next.Pools[name] = append(next.Pools[name], item)
+		stateOnly = true
+	case "infra-machine":
+		if item.Automatic {
+			if item.Draining && value(r, "operation") != "cancel" {
+				return errVMConflict
+			}
+			if value(r, "operation") == "clone" || (item.Enabled || m.scaling[name]) && value(r, "operation") != "cancel" {
+				return errVMConflict
+			}
+			a := m.active.Load()
+			if a == nil || a.clones == nil {
+				return errVMConflict
+			}
+			_, item, err = boundInstance(r.Context(), a.clones, next.Providers[item.Connection.ID], name, item, value(r, "instance"))
+			if err != nil {
+				return err
+			}
+		}
+		if !exists || item.Kind != "proxmox" || item.InstanceID != value(r, "instance") {
+			return errVMConflict
+		}
+		if err := m.machineAction(r.Context(), name, item, value(r, "operation")); err != nil {
+			return err
+		}
+		webui.Navigate(w, "/admin/configuration?section=infrastructure&tab=instances&notice=saved")
+		return nil
+	default:
+		return errVMInvalid
+	}
+	if err != nil {
+		return err
+	}
+	// Cache configuration can be saved while a provider call is in flight.
+	if m.revision != revision(r) {
+		return errVMConflict
+	}
+	next.InfraRevision++
+	if stateOnly {
+		// State transitions never change credentials, labels or the simulator catalog.
+		// In particular, pausing cannot wait for an active assignment to finish.
+		if err = next.validatePools(); err == nil {
+			var raw []byte
+			raw, err = json.Marshal(next)
+			if err == nil {
+				_, err = m.db.ExecContext(r.Context(), "UPDATE managed_config SET body=? WHERE id=1", raw)
+			}
+			if err == nil {
+				m.config = next
+				m.revision++
+				for _, g := range m.guests {
+					current, _ := next.Pools.Current(g.pool)
+					if !current.Enabled {
+						g.blocked.Store(true)
+					}
+				}
+			}
+		}
+	} else {
+		err = m.apply(r.Context(), next, action)
+	}
+	if action == "infra-provider" {
+		if err != nil {
+			m.discardProviderSecrets(next.Providers[name], p)
+		} else {
+			m.discardProviderSecrets(p, next.Providers[name])
+		}
+	}
+	if err != nil {
+		return err
+	}
+	webui.Navigate(w, "/admin/configuration?section=infrastructure&tab="+page+"&notice=saved")
+	return nil
+}

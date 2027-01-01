@@ -22,12 +22,15 @@ NATIVE = {
 }
 SHA = re.compile(r"[a-f0-9]{40}")
 CONTROLLER_ONLY = (
+    "internal/host/guest_identity.go", "internal/host/002_guest_identities.sql",
     "cmd/runrs-runr-controller/", "cmd/hostctl/", "cmd/statectl/",
+    "internal/provider/", "internal/pool/",
     "internal/webui/", "internal/admin/", "internal/control/", "internal/github/", "internal/scheduler/", "internal/state/",
     "internal/host/controller.go", "internal/host/hosts.sql", "internal/host/managed_pki.go",
     "internal/simulation/controller.go",
 )
 AGENT_ONLY = (
+    "internal/bootstrap/guest/", "examples/runrs-runr-guest.service",
     "cmd/agent/", "internal/simulation/agent.go", "internal/host/agent_",
     "internal/host/budget_linux.go", "internal/host/cache.go", "internal/host/docker_linux.go",
     "internal/host/native_unix.go", "internal/host/update_unix.go",

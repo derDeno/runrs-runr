@@ -1,5 +1,7 @@
 # Universelle Runner und zentraler Cache
 
+Der [Folgeplan für native Runner in VM-Pools](native-runner-und-vm-pools.md) beschreibt den geplanten Übergang mit Proxmox VE als erstem Provider. Die hier beschriebenen Container-Profile bleiben während der Migration verfügbar.
+
 [Lokale Prüfung aller sechs Phasen](lokale-abnahme.md) mit Nachweisen, offenen Pilotaufgaben und Grenzen der Tests.
 
 **Phase 6 lokal vorbereitet.** [Wiki-Entwurf](wiki/Linux-runner-migration.md), [Übergangsfrist und Freigabecheck](profilmigration.md#phase-6--übergang-und-spätere-ausmusterung) sowie das [Einstiegsbeispiel](../examples/pilot-workflow.yml) liegen im Branch. Es wurde keine Abschaltung angekündigt und kein Image entfernt.

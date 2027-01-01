@@ -49,7 +49,13 @@ const conclusions = new Map([
           </td>
           <td data-label="Host">
             <div>
-              {{ job.Host || '—' }}
+              <RouterLink
+                v-if="page.Managed && job.Host?.startsWith('vm:')"
+                :to="'/admin/configuration?section=infrastructure&tab=instances#' + job.Host.slice(3)"
+              >
+                {{ job.Host }}
+              </RouterLink>
+              <span v-else>{{ job.Host || '—' }}</span>
               <small v-if="job.Waiting.Hosts?.length" class="items">
                 <span>{{ t('Eligible hosts') }}</span>
                 <span v-for="host in job.Waiting.Hosts" :key="host">{{ host }}</span>

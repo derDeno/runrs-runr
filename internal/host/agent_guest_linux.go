@@ -1,0 +1,159 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/derDeno/runrs-runr/internal/bootstrap/guest"
+	"github.com/derDeno/runrs-runr/internal/buildinfo"
+)
+
+const guestDir = "/opt/runrs-runr/runner"
+
+func RunNativeGuest(ctx context.Context, origin, ca string) error {
+	raw, err := os.ReadFile("/proc/self/status")
+	groups, groupErr := os.Getgroups()
+	if err != nil || groupErr != nil || os.Geteuid() == 0 || !strings.Contains(string(raw), "\nNoNewPrivs:\t1\n") || !strings.Contains(string(raw), "\nCapEff:\t0000000000000000\n") {
+		return errors.New("native guest requires an unprivileged service with NoNewPrivileges")
+	}
+	for _, group := range groups {
+		if group != os.Getegid() {
+			return errors.New("unexpected supplementary group")
+		}
+	}
+	for _, path := range []string{"/var/run/docker.sock", "/run/podman/podman.sock", filepath.Join(guestDir, ".runner"), filepath.Join(guestDir, ".credentials"), filepath.Join(guestDir, "_work")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return errors.New("native guest requires a clean runner without container sockets")
+		}
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := guestCommand(probe, guestDir, "--version")
+	version, err := cmd.Output()
+	if err != nil || len(version) > 128 || strings.TrimSpace(string(version)) == "" {
+		return errors.New("runner version check failed")
+	}
+	manifest := GuestManifest{OS: runtime.GOOS, Arch: runtime.GOARCH, AgentVersion: buildinfo.Current().Version, RunnerVersion: strings.TrimSpace(string(version)), RunnerDir: guestDir}
+	return guest.Native(ctx, origin, ca, func(c net.Conn) error { return runGuestSession(ctx, c, manifest) })
+}
+
+func guestCommand(ctx context.Context, dir, arg string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, "bin", "Runner.Listener"), arg)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + filepath.Dir(dir), "LANG=C.UTF-8"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	return cmd
+}
+
+type guestProcess struct {
+	cmd  *exec.Cmd
+	done chan int
+}
+
+func (p *guestProcess) stop() int {
+	pid := p.cmd.Process.Pid
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	select {
+	case code := <-p.done:
+		return code
+	case <-time.After(5 * time.Second):
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		return <-p.done
+	}
+}
+
+func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) error {
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	stream := NewGuestStream(c)
+	report := GuestReport{Manifest: manifest}
+	var process *guestProcess
+	defer func() {
+		if process != nil {
+			process.stop()
+		}
+	}()
+	var profile string
+	for {
+		if process != nil {
+			select {
+			case report.ExitCode = <-process.done:
+				process = nil
+				report.Phase = Exited
+			default:
+			}
+		}
+		res, err := resources(nil, manifest.RunnerDir)
+		if err != nil {
+			return err
+		}
+		report.CPUs, report.FreeRAM, report.TotalRAM, report.FreeDisk = res.CPUs, res.FreeRAM, res.TotalRAM, res.Disks[0].FreeBytes
+		if err := stream.Send(report); err != nil {
+			return err
+		}
+		var reply GuestReply
+		if err := stream.Receive(&reply, 40*time.Second); err != nil {
+			return err
+		}
+		if reply.Finished {
+			if report.Phase != Exited || reply.Assignment != nil {
+				return errors.New("unexpected guest completion")
+			}
+			if report.ExitCode != 0 {
+				return errors.New("native runner exited unsuccessfully")
+			}
+			return nil
+		}
+		if a := reply.Assignment; a != nil {
+			if !a.Valid() || report.ID != "" && (report.ID != a.ID || profile != a.Profile) {
+				return errors.New("invalid guest assignment")
+			}
+			switch a.Action {
+			case Prepare:
+				if report.ID != "" {
+					return errors.New("duplicate preparation")
+				}
+				report.ID, report.Phase, profile = a.ID, Prepared, a.Profile
+			case Start:
+				if report.Phase != Prepared {
+					return errors.New("unexpected runner launch")
+				}
+				cmd := guestCommand(context.Background(), manifest.RunnerDir, "run")
+				cmd.Env = append(cmd.Env, "ACTIONS_RUNNER_INPUT_JITCONFIG="+a.JIT)
+				if err := cmd.Start(); err != nil {
+					report.Phase, report.ExitCode = Exited, 125
+					continue
+				}
+				cmd.Env = nil
+				done := make(chan int, 1)
+				process = &guestProcess{cmd, done}
+				go func() { done <- nativeExitCode(cmd.Wait()) }()
+				report.Phase = Running
+			case Cancel, Stop:
+				if report.ID == "" {
+					report.ID, profile = a.ID, a.Profile
+				}
+				if process != nil {
+					process.stop()
+					process = nil
+				}
+				report.Phase, report.ExitCode = Exited, 143
+			default:
+				return errors.New("unknown guest command")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}

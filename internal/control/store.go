@@ -38,16 +38,17 @@ type Limits struct {
 const DefaultReportTimeout = 15 * time.Second
 
 type Settings struct {
-	HostSeconds   int                          `json:"host_timeout_seconds,omitempty"`
-	RunnerSeconds int                          `json:"runner_timeout_seconds,omitempty"`
-	StartsPaused  bool                         `json:"starts_paused,omitempty"`
-	Installations map[int64]string             `json:"installations,omitempty"`
-	PilotEnabled  map[int64]bool               `json:"pilot_enabled,omitempty"`
-	ExcludedRepos map[string]bool              `json:"excluded_repos,omitempty"`
-	DrainingHosts map[string]bool              `json:"draining_hosts,omitempty"`
-	Hosts         map[string]Limits            `json:"hosts,omitempty"`
-	Profiles      map[string]Limits            `json:"profiles,omitempty"`
-	HostProfiles  map[string]map[string]Limits `json:"host_profiles,omitempty"`
+	ProviderRestoreLock bool                         `json:"provider_restore_lock,omitempty"`
+	HostSeconds         int                          `json:"host_timeout_seconds,omitempty"`
+	RunnerSeconds       int                          `json:"runner_timeout_seconds,omitempty"`
+	StartsPaused        bool                         `json:"starts_paused,omitempty"`
+	Installations       map[int64]string             `json:"installations,omitempty"`
+	PilotEnabled        map[int64]bool               `json:"pilot_enabled,omitempty"`
+	ExcludedRepos       map[string]bool              `json:"excluded_repos,omitempty"`
+	DrainingHosts       map[string]bool              `json:"draining_hosts,omitempty"`
+	Hosts               map[string]Limits            `json:"hosts,omitempty"`
+	Profiles            map[string]Limits            `json:"profiles,omitempty"`
+	HostProfiles        map[string]map[string]Limits `json:"host_profiles,omitempty"`
 }
 
 type Snapshot struct {

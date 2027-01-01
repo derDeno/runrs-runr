@@ -22,6 +22,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/diagnostics"
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/pool"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
 	"github.com/derDeno/runrs-runr/internal/simulation"
 	"github.com/derDeno/runrs-runr/internal/state"
@@ -29,6 +30,15 @@ import (
 
 func main() {
 	managed := flag.Bool("managed", false, "configure the controller from the web interface")
+	pveCheck := flag.String("proxmox-check", "", "check one Proxmox target from a JSON file and exit (read-only)")
+	pvePreview := flag.String("proxmox-preview", "", "preview one Proxmox full clone from JSON and exit (read-only)")
+	pveClone := flag.String("proxmox-clone", "", "submit one explicitly approved full clone from JSON")
+	pveStatus := flag.String("proxmox-status", "", "follow a journaled clone using the same JSON file")
+	pveActions := map[string]*string{}
+	for _, action := range []string{"configure", "resize", "start", "identify", "run", "reconcile", "stop", "force-stop", "delete"} {
+		pveActions[action] = flag.String("proxmox-"+action, "", action+" a verified pilot VM using the approved JSON plan")
+	}
+	approval := flag.String("approve-plan", "", "exact approval hash from -proxmox-preview")
 	addr := flag.String("listen", "127.0.0.1:8080", "private HTTP listen address")
 	publicHTTPS := flag.String("public-https-listen", "", "managed HTTPS listen address using Let's Encrypt (accepts its subscriber agreement)")
 	adminOrigin := flag.String("admin-origin", "", "private HTTPS origin of the administration interface")
@@ -50,6 +60,33 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	modes := map[string]string{"check": *pveCheck, "preview": *pvePreview, "clone": *pveClone, "status": *pveStatus}
+	for action, file := range pveActions {
+		modes[action] = *file
+	}
+	var mode, path string
+	for key, file := range modes {
+		if file == "" {
+			continue
+		}
+		if mode != "" {
+			fmt.Fprintln(os.Stderr, "select one Proxmox command")
+			os.Exit(2)
+		}
+		mode, path = key, file
+	}
+	if mode != "" || *approval != "" {
+		write := mode == "clone" || pveActions[mode] != nil
+		if mode == "" || write != (*approval != "") || *managed || flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "use -approve-plan for each Proxmox write and run separately from managed mode")
+			os.Exit(2)
+		}
+		if err := runProxmox(ctx, mode, path, *data, *approval, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	var err error
 	if *managed {
 		if *githubConfig != "" || *pilotConfig != "" || *hostAddr != "" || *adminOrigin != "" {
@@ -154,7 +191,7 @@ func runObserver(ctx context.Context, adminAddr, adminOrigin, webhookAddr, data,
 			return err
 		}
 	}
-	active, err := openRuntime(ctx, data, settings, pilot, registry, relay, admin.Options{Origin: adminOrigin, Logger: logger})
+	active, err := openRuntime(ctx, data, settings, pilot, registry, relay, admin.Options{Origin: adminOrigin, Logger: logger}, nil)
 	if err != nil {
 		return err
 	}
@@ -166,6 +203,7 @@ func runObserver(ctx context.Context, adminAddr, adminOrigin, webhookAddr, data,
 }
 
 type runtime struct {
+	observer           *github.Observer
 	admin, webhooks    http.Handler
 	hasActive          func(context.Context) (bool, error)
 	hostActive         func(context.Context, string, int64) (bool, error)
@@ -173,7 +211,7 @@ type runtime struct {
 }
 
 func openRuntime(ctx context.Context, data string, settings github.Settings, conf scheduler.Config,
-	registry *host.Registry, relay *host.Controller, options admin.Options) (_ runtime, result error) {
+	registry *host.Registry, relay *host.Controller, options admin.Options, clones *pool.Clones) (_ runtime, result error) {
 	logger := options.Logger
 	observer, err := github.Open(ctx, filepath.Join(data, "github.db"), settings, logger)
 	if err != nil {
@@ -191,7 +229,7 @@ func openRuntime(ctx context.Context, data string, settings github.Settings, con
 		release, err := resolveHostRelease(ctx, buildinfo.Current(), platform)
 		return host.AgentUpdate{Tag: release.tag, Digest: release.agent.Digest}, err
 	}
-	active := runtime{webhooks: observer.WebhookHandler()}
+	active := runtime{observer: observer, webhooks: observer.WebhookHandler()}
 	var workers sync.WaitGroup
 	var planner *scheduler.Scheduler
 	var cancel context.CancelFunc
@@ -209,6 +247,8 @@ func openRuntime(ctx context.Context, data string, settings github.Settings, con
 		active.stop()
 		if planner != nil {
 			_ = planner.Close()
+		} else if clones != nil && clones.DB != nil {
+			_ = clones.DB.Close()
 		}
 		_ = observer.Close()
 		_ = operator.Close()
@@ -218,7 +258,7 @@ func openRuntime(ctx context.Context, data string, settings github.Settings, con
 			active.close()
 		}
 	}()
-	if len(conf.Installations) > 0 && len(conf.Hosts) > 0 {
+	if len(conf.Installations) > 0 && (len(conf.Hosts) > 0 || conf.VMOnly) {
 		pilot, err := observer.Pilot(conf.Installations, conf.ProfileNames())
 		if err != nil {
 			return runtime{}, err
@@ -262,6 +302,16 @@ func openRuntime(ctx context.Context, data string, settings github.Settings, con
 		observer.SetAssignmentView(planner.View)
 		observer.SetPlacementView(planner.Placement)
 	}
+	if clones != nil {
+		if planner != nil {
+			clones.DB = planner.Store()
+		} else {
+			clones.DB, err = scheduler.OpenStore(ctx, filepath.Join(data, "pilot.db"))
+			if err != nil {
+				return runtime{}, err
+			}
+		}
+	}
 	private, err := admin.New(options)
 	if err != nil {
 		return runtime{}, err
@@ -270,7 +320,10 @@ func openRuntime(ctx context.Context, data string, settings github.Settings, con
 	active.start = func() {
 		var background context.Context
 		background, cancel = context.WithCancel(ctx)
-		if planner != nil {
+		if clones != nil {
+			workers.Go(func() { reconcilePools(background, clones, logger, observer, operator) })
+		}
+		if planner != nil && !conf.VMOnly {
 			workers.Go(func() { planner.Run(background) })
 		}
 		workers.Go(func() { observer.Background(background) })

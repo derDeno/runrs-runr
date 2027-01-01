@@ -446,3 +446,10 @@ section > .row > .items {align-items: center}
   .metrics {grid-template-columns: 1fr}
   .metrics a {display: flex; justify-content: space-between; font-size: .93rem; padding: .5rem 1rem}
 }
+
+.vm-tabs {gap: .35rem; margin-block: 1rem}
+.vm-tabs a {padding: .5rem .85rem; border-radius: 7px; color: var(--muted)}
+.vm-tabs a.selected {background: var(--tint); color: var(--brand); font-weight: 650}
+.vm-tabs + section li {overflow-wrap: anywhere}
+.vm-tabs + section li > .row {margin-top: .5rem}
+.vm-tabs + section li:target {border-inline-start: 3px solid var(--brand); padding-inline-start: .8rem}

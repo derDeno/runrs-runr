@@ -158,7 +158,16 @@ const activeFilters = Object.values(filters).filter(Boolean).length
         <tbody>
           <tr v-for="item in page.Assignments" :key="item.ID">
             <td>{{ item.Organization }}</td>
-            <td :data-label="'Host / ' + t('Profile')">{{ item.Host }} / {{ item.Profile }}</td>
+            <td :data-label="'Host / ' + t('Profile')">
+              <RouterLink
+                v-if="page.Managed && item.Host?.startsWith('vm:')"
+                :to="'/admin/configuration?section=infrastructure&tab=instances#' + item.Host.slice(3)"
+              >
+                {{ item.Host }}
+              </RouterLink>
+              <span v-else>{{ item.Host }}</span>
+              / {{ item.Profile }}
+            </td>
             <td :data-label="t('Runner status')">
               <OnlineBadge
                 v-if="item.Phase !== 'closed'"

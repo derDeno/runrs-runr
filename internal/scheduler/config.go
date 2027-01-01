@@ -29,6 +29,7 @@ type Config struct {
 	ParallelPerHost int                       `json:"parallel_per_host"`
 	HostSlots       map[string]int            `json:"host_slots,omitempty"`
 	ProfileSlots    map[string]map[string]int `json:"profile_slots,omitempty"`
+	VMOnly          bool                      `json:"-"`
 	idle            time.Duration
 }
 
@@ -62,7 +63,7 @@ func Load(path string) (Config, error) {
 }
 
 func (c *Config) validate() error {
-	if len(c.Installations) == 0 || len(c.Hosts) == 0 || len(c.Profiles) == 0 {
+	if len(c.Installations) == 0 || (len(c.Hosts) == 0 && !c.VMOnly) || len(c.Profiles) == 0 {
 		return errors.New("pilot needs installations, hosts, and profiles")
 	}
 	if c.ParallelPerHost == 0 {

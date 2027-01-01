@@ -214,6 +214,7 @@ export function useController() {
         ui.page = { ...ui.page, Paused: data.Paused }
         ui.notice = undefined
       }
+      if (!res.ok && data.Infrastructure && body.get('action') === 'infra-machine') ui.page = data
       if (data.InstallCommand) ui.installer = data
       if (data.Invitation) {
         ui.invitation = { host: body.get('target')!, Invitation: data.Invitation, Command: data.Command }

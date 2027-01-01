@@ -97,6 +97,7 @@ func (p Page) Settings() []Link {
 			Link{"Network", "/admin/configuration", "globe", "Controller and agent addresses"},
 			Link{"GitHub Apps", "/admin/configuration?section=github", "box", "Register apps and connect organizations"},
 			Link{"Host setup", "/admin/configuration?section=hosts", "server", "Platforms and enrollment bundles"},
+			Link{"Infrastructure", "/admin/configuration?section=infrastructure", "layers", "Proxmox providers, templates and runner pools"},
 			Link{"Runner profiles", "/admin/configuration?section=profiles", "layers", "CPU, memory and disk budgets"},
 			Link{"Central cache", "/admin/cache", "box", "Public packages and browser downloads"},
 			Link{"Test workflow", "/admin/configuration?section=verify", "play", "Check your first GitHub Actions job"})

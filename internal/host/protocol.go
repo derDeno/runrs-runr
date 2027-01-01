@@ -3,6 +3,7 @@ package host
 
 import (
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -204,4 +205,25 @@ func send(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func validAssignment(a Assignment) bool { return a.Valid() }
+
+func (a Assignment) Valid() bool {
+	if !identifier.MatchString(a.ID) || !identifier.MatchString(a.Profile) {
+		return false
+	}
+	switch a.action() {
+	case Prepare, Cancel, Stop:
+		return a.JIT == ""
+	case Start:
+	default:
+		return false
+	}
+	if len(a.JIT) == 0 || len(a.JIT) > 64<<10 {
+		return false
+	}
+	_, err := base64.StdEncoding.Strict().DecodeString(a.JIT)
+	// DecodeString ignores ASCII line breaks. The Runner bootstrap is line based.
+	return err == nil && !containsNewline(a.JIT)
 }
