@@ -1,10 +1,10 @@
 {
   "installations": [1001, 1002],
   "hosts": {
-    "linux-01": ["general"]
+    "linux-01": ["linux"]
   },
   "profiles": {
-    "general": {
+    "linux": {
       "parallel": 1,
       "cpus": 1,
       "memory_bytes": 1073741824,

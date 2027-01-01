@@ -4,10 +4,8 @@
   "enrollment_file": "enrollment.code",
   "docker_socket": "/var/run/docker.sock",
   "profiles": {
-    "general": {
-      "image": "ghcr.io/derdeno/runrs-runr-general:dev",
-      "cache_kind": "general",
-      "cache_version": "node24-py312-docker29",
+    "linux": {
+      "image": "ghcr.io/derdeno/runrs-runr-linux:dev",
       "cpus": 1,
       "memory_bytes": 1073741824,
       "min_free_bytes": 4294967296

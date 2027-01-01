@@ -9,10 +9,17 @@ jobs:
   verify:
     runs-on:
       group: rr-pilot
-      labels: rr-general
+      labels: rr-linux
     timeout-minutes: 5
     steps:
       - name: Confirm runner assignment
         run: |
           printf 'Running on %s (%s)\n' "$RUNNER_NAME" "$RUNNER_OS"
+          test "$RUNNER_OS" = Linux
+          test "$(id -un)" = runner
+          grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
+          if sudo -n true 2>/dev/null; then exit 1; fi
+          test -z "${DOCKER_HOST:-}"
+          test ! -S /var/run/docker.sock
+          test ! -S /rr-engine/docker.sock
           sleep 45
