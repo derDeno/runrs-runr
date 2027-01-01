@@ -60,6 +60,10 @@ func (h managedHost) profileSlots(name string, defaultSlots int) int {
 }
 
 type managedConfig struct {
+	CacheOrigin                             string
+	CachePreferred                          bool
+	CacheHosts                              map[string]string
+	CachePins                               map[string]string
 	Salt, Password                          []byte
 	CACert, CAKey                           []byte
 	AdminOrigin, AgentOrigin, WebhookOrigin string
@@ -346,7 +350,7 @@ func (m *managedServer) serveRequest(w http.ResponseWriter, r *http.Request, age
 	// Configuration has its own write lock and shares administrator sessions with
 	// the active runtime. Normal requests hold the read lock for their duration.
 	// Streams stop when their runtime closes, without blocking configuration writes.
-	if !agent && (r.URL.Path == "/api/admin/configuration" || r.URL.Path == "/api/events") {
+	if !agent && (r.URL.Path == "/api/admin/configuration" || r.URL.Path == "/api/admin/cache" || r.URL.Path == "/api/events") {
 		if active := m.active.Load(); active != nil {
 			active.admin.ServeHTTP(w, r)
 			return

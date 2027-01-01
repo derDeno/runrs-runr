@@ -185,7 +185,12 @@ export function useController() {
     const current = request!
     ui.busy = true
     try {
-      const res = await fetch('/api' + url.pathname, { method: 'POST', body, signal: current.signal })
+      const res = await fetch(
+        '/api' +
+          url.pathname +
+          (url.pathname === '/admin/cache' ? new URL(route.fullPath, location.origin).search : ''),
+        { method: 'POST', body, signal: current.signal },
+      )
       if (current.signal.aborted) return
       if (res.status === 401 && route.path !== '/login') return void router.replace('/login')
       const file = res.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)
@@ -213,7 +218,7 @@ export function useController() {
       if (data.Invitation) {
         ui.invitation = { host: body.get('target')!, Invitation: data.Invitation, Command: data.Command }
       }
-      if (data.Manifest || data.Expired) ui.page = data
+      if ((url.pathname === '/admin/cache' && data.Title) || data.Manifest || data.Expired) ui.page = data
     } catch {
       if (!current.signal.aborted) ui.notify('Request failed.', true)
     } finally {

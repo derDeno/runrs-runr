@@ -241,6 +241,10 @@ func (m *managedServer) view(r *http.Request) setupView {
 }
 
 func (m *managedServer) configure(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/admin/cache" {
+		m.cachePage(w, r)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)

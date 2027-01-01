@@ -1742,3 +1742,101 @@ it('preserves the sign-in form on failure and avoids a page reload on success', 
   expect(router.currentRoute.value.path).toBe('/admin')
   expect(fetch.mock.calls[1][0]).toBe('/api/login')
 })
+
+it.each([
+  ['en', 'Delete this archive?'],
+  ['de', 'Dieses Archiv löschen?'],
+])('confirms cache deletion in %s', async (lang, question) => {
+  document.cookie = 'rr_lang=' + lang + '; Path=/'
+  const { fetch } = await open('/admin/cache', {
+    ...base,
+    Title: 'Central cache',
+    Revision: 2,
+    Hosts: {},
+    Available: true,
+    Compatible: true,
+    Status: { Limits: {}, Used: 0, Free: 0, External: 0 },
+    Result: {},
+    Objects: { Items: [{ ID: 'id', Path: 'archive.zip', Size: 256 }] },
+  })
+  get('button[value=delete]').click()
+  await nextTick()
+  expect(get('[role=dialog] p').textContent).toContain(question)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  fetch.mockResolvedValueOnce(json({ Notice: 'Cache request accepted' }))
+  get('[role=dialog] .items button').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(fetch.mock.calls[1][0]).toBe('/api/admin/cache')
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    csrf: 'token',
+    id: 'id',
+    action: 'delete',
+    revision: '2',
+  })
+})
+
+it('keeps cache changes and navigation within the selected source', async () => {
+  const { fetch } = await open('/admin/cache?source=npm', {
+    ...base,
+    Title: 'Central cache',
+    Revision: 3,
+    Source: 'npm',
+    Hosts: {},
+    Available: true,
+    Compatible: true,
+    Status: { Sources: ['playwright', 'npm'], Limits: {}, Used: 0, Free: 0, External: 0 },
+    Result: {},
+    Objects: { Items: [] },
+  })
+  expect(get('section [aria-current=page]').textContent).toContain('npm')
+  expect(get('section a').getAttribute('href')).toBe('/admin/cache?source=playwright')
+  expect(get('input[name=origin]')).toBeNull()
+  expect((get('input[name=source]') as HTMLInputElement).value).toBe('npm')
+  fetch.mockResolvedValueOnce(json({ Notice: 'Cache request accepted' }))
+  get('button[value=preview]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(fetch.mock.calls[1][0]).toBe('/api/admin/cache?source=npm')
+})
+
+it.each([
+  ['en', 'All configured sources'],
+  ['de', 'Alle konfigurierten Quellen'],
+])('confirms the previewed global scope in %s even when the selection changes', async (lang, scopeName) => {
+  document.cookie = 'rr_lang=' + lang + '; Path=/'
+  const { fetch } = await open('/admin/cache?source=npm', {
+    ...base,
+    Title: 'Central cache',
+    Revision: 7,
+    Source: 'npm',
+    Hosts: {},
+    Available: true,
+    Compatible: true,
+    AllSources: true,
+    IncludePins: true,
+    Status: {
+      ScopedPurge: true,
+      Sources: ['playwright', 'npm'],
+      Limits: {},
+      Used: 0,
+      Free: 0,
+      External: 0,
+    },
+    Result: { Preview: 'checked', Count: 2, Bytes: 22 },
+    Objects: { Items: [] },
+  })
+  const scope = get('button[value=preview]').closest('form')!.querySelector('select')!
+  scope.value = 'package'
+  scope.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(get('input[name=purgePackage]')).toBeTruthy()
+  get('button[value=purge]').click()
+  await nextTick()
+  expect(get('[role=dialog] p').textContent).toContain(scopeName)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  fetch.mockResolvedValueOnce(json({ Notice: 'Cache request accepted' }))
+  get('[role=dialog] .items button').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  const body = Object.fromEntries(fetch.mock.calls[1][1].body)
+  expect(body).toMatchObject({ action: 'purge', all: '', include: '', preview: 'checked', revision: '7' })
+  expect(body).not.toHaveProperty('purgePackage')
+})

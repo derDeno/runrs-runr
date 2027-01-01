@@ -366,6 +366,29 @@ func TestEnrolledLinuxProfileUpdate(t *testing.T) {
 			strings.Index(update, "docker image inspect") > strings.Index(update, `mv -f "$work/new"`) {
 			t.Fatal("agent or image compatibility checks missing before the configuration change")
 		}
+		if strings.Contains(update, "playwright_cache") {
+			t.Fatal("unexpected cache field in legacy bundle")
+		}
+		m.config.CachePreferred, m.config.CacheOrigin = true, "https://cache.test:8443"
+		defer func() { m.config.CachePreferred, m.config.CacheOrigin = false, "" }()
+		if err := m.hostSetup(httptest.NewRecorder(), edit, "installer"); err == nil || !strings.Contains(err.Error(), "cache capability") {
+			t.Fatalf("expected cache capability check: %v", err)
+		}
+		report.Inventory.CacheSupported = true
+		raw, err = json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec("UPDATE hosts SET report=?, last_seen=unixepoch() WHERE name='lab'", raw); err != nil {
+			t.Fatal(err)
+		}
+		cached := download(issue(), 200)
+		if strings.Count(cached, `"playwright_cache": "https://cache.test:8443"`) != 3 || !strings.Contains(cached, "-check-playwright-cache") {
+			t.Fatal("missing cache profile or local capability probe")
+		}
+		if err := exec.Command("sh", "-n", "-c", cached).Run(); err != nil {
+			t.Fatal(err)
+		}
 	})
 	stale, revoked := issue(), issue()
 	m.revision++

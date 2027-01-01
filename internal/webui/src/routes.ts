@@ -1,3 +1,4 @@
+import Cache from './Cache.vue'
 import Auth from './Auth.vue'
 import Dashboard from './Dashboard.vue'
 import Admin from './Admin.vue'
@@ -12,6 +13,7 @@ export const routes = [
     path,
     component: Admin,
   })),
+  { path: '/admin/cache', component: Cache },
   { path: '/admin/hosts', component: Hosts },
   { path: '/admin/agents', redirect: '/admin/hosts' },
   { path: '/admin/runner', component: History },

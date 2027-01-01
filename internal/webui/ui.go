@@ -98,6 +98,7 @@ func (p Page) Settings() []Link {
 			Link{"GitHub Apps", "/admin/configuration?section=github", "box", "Register apps and connect organizations"},
 			Link{"Host setup", "/admin/configuration?section=hosts", "server", "Platforms and enrollment bundles"},
 			Link{"Runner profiles", "/admin/configuration?section=profiles", "layers", "CPU, memory and disk budgets"},
+			Link{"Central cache", "/admin/cache", "box", "Public packages and browser downloads"},
 			Link{"Test workflow", "/admin/configuration?section=verify", "play", "Check your first GitHub Actions job"})
 	}
 	return links

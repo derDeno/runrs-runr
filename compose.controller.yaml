@@ -3,6 +3,9 @@ name: runrs-runr
 services:
   runrs-runr-controller:
     image: ${RUNRS_RUNR_CONTROLLER_IMAGE:-ghcr.io/derdeno/runrs-runr-controller:${RUNRS_RUNR_TAG:-dev}}
+    environment:
+      RUNRS_CACHE_ADMIN: ${RUNRS_CACHE_ADMIN:-}
+      RUNRS_CACHE_TOKEN: ${RUNRS_CACHE_TOKEN:-}
     restart: unless-stopped
     command: ["-managed", "-listen=0.0.0.0:8080", "-data=/state"]
     ports:
@@ -20,5 +23,28 @@ services:
       timeout: 1s
       retries: 10
 
+  runrs-runr-cache:
+    profiles: [cache]
+    networks:
+      default:
+        aliases: ["${RUNRS_CACHE_ADMIN_NAME:-runrs-runr-cache}"]
+    image: ${RUNRS_CACHE_IMAGE:-ghcr.io/derdeno/runrs-runr-cache:${RUNRS_RUNR_TAG:-dev}}
+    restart: unless-stopped
+    environment:
+      RUNRS_CACHE_TOKEN: ${RUNRS_CACHE_TOKEN:-}
+      RUNRS_CACHE_CATALOG: ${RUNRS_CACHE_CATALOG:-}
+      RUNRS_CACHE_ORIGIN: ${RUNRS_CACHE_ORIGIN:-}
+    volumes:
+      - cache-data:/data
+      - ${RUNRS_CACHE_TLS:-./cache-tls}:/tls:ro
+    ports:
+      - "${RUNRS_CACHE_BIND:-127.0.0.1}:8443:8443"
+    healthcheck:
+      test: ["CMD", "wget", "--no-check-certificate", "-q", "-O", "/dev/null", "https://127.0.0.1:8443/livez"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
 volumes:
+  cache-data:
   controller-state:

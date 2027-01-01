@@ -120,6 +120,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/events", s.protected(http.HandlerFunc(s.events)))
 	mux.Handle("POST /api/admin", s.protected(http.HandlerFunc(s.change)))
 	if s.Configure != nil {
+		add("/admin/cache", s.Configure.ServeHTTP)
+		mux.Handle("POST /api/admin/cache", s.protected(s.Configure))
 		add("/admin/configuration", s.Configure.ServeHTTP)
 		mux.Handle("POST /api/admin/configuration", s.protected(s.Configure))
 	}

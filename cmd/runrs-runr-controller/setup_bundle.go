@@ -118,7 +118,8 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, action
 		for _, profile := range entry.Profiles {
 			universal = universal || linuxProfiles[profile].local.RequireUniversal
 		}
-		if universal && fingerprint != "" {
+		cacheOrigin := cfg.cacheFor(name)
+		if (universal || cacheOrigin != "") && fingerprint != "" {
 			policy, err := m.policy.Read(r.Context())
 			if err != nil {
 				return err
@@ -130,9 +131,12 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, action
 			ready := false
 			for _, record := range records {
 				if record.Name == name && record.Generation == generation && record.ReportFresh(time.Now(), policy.HostTimeout()) {
-					ready = record.Poll.AgentPlatform() == entry.Platform && record.Poll.Inventory != nil && record.Poll.Inventory.UniversalLinux
+					ready = record.Poll.AgentPlatform() == entry.Platform && record.Poll.Inventory != nil && (!universal || record.Poll.Inventory.UniversalLinux) && (cacheOrigin == "" || record.Poll.Inventory.CacheSupported)
 					break
 				}
+			}
+			if !ready && cacheOrigin != "" {
+				return errors.New("Update the Linux agent and wait for a fresh cache capability report.")
 			}
 			if !ready {
 				return errors.New("Update the Linux agent in Hosts and wait for a fresh report before applying universal profiles.")
@@ -155,6 +159,7 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, action
 				pulls = append(pulls, "docker pull "+image)
 			}
 			local := spec.local
+			local.PlaywrightCache = cacheOrigin
 			local.Image, local.RunnerContract = image, host.RunnerContract
 			local.CPUs, local.MemoryBytes, local.MinFreeBytes = p.CPUs, p.MemoryBytes, p.MinFreeBytes
 			if slots := entry.profileSlots(name, cfg.Parallel); slots > 1 {
@@ -186,6 +191,13 @@ func (m *managedServer) hostSetup(w http.ResponseWriter, r *http.Request, action
 			}
 		} else if fingerprint != "" && needsDocker {
 			check = linuxGeneralCheck
+		}
+		if cacheOrigin != "" {
+			probe := strings.Replace(linuxUniversalCheck, "-check-universal-linux", "-check-playwright-cache", 1)
+			if fingerprint == "" {
+				probe = `"$work/runrs-runr-agent" -check-playwright-cache`
+			}
+			check += "\n" + probe
 		}
 		script = strings.Replace(script, "{{CHECK_AGENT}}", check, 1)
 		script = strings.ReplaceAll(script, "{{ARCH}}", strings.TrimPrefix(entry.Platform, "linux-"))
