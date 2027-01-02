@@ -99,7 +99,7 @@ func admitAutomatic(ctx context.Context, tx *sql.Tx, job Clone) error {
 	if cfg.Kind == "libvirt" {
 		targetOK = job.Connection == cfg.Connection && s.Target.ExternalID != "" && job.Request.Identity.InstanceID == "lv-"+s.Target.ExternalID && s.ResourcePool == job.PoolID
 	}
-	if !targetOK || !cfg.Automatic || !cfg.ValidLimits() || !cfg.Enabled || cfg.Draining ||
+	if !targetOK || !cfg.Automatic || !cfg.ValidTargetLimits() || !cfg.Enabled || cfg.Draining ||
 		job.Connection.ClusterScope != cfg.Connection.ClusterScope || s.Target.Node != cfg.Node ||
 		s.TemplateRevision != cfg.TemplateRevision || s.ResourcePool != cfg.ResourcePool {
 		return provider.ErrInvalid
@@ -124,9 +124,9 @@ func (b Budget) Contains(u Budget) bool {
 	return u.Instances <= b.Instances && u.Creating <= b.Creating && u.CPUs <= b.CPUs && u.MemoryMiB <= b.MemoryMiB && u.DiskGiB <= b.DiskGiB && u.IPs <= b.IPs
 }
 
-// Reconstruct the booked capacity from the immutable, approved plan. This
+// PlannedResources reconstructs the booked capacity from the immutable, approved plan. This
 // includes manual pilots and earlier revisions even after the pool is edited.
-func plannedResources(raw []byte) (provider.Resources, error) {
+func PlannedResources(raw []byte) (provider.Resources, error) {
 	var plan struct {
 		Machine  struct{ Resources provider.Resources }
 		Target   struct{ Cores, MemoryMiB, DiskGiB int }
@@ -171,7 +171,7 @@ func clusterUsage(ctx context.Context, db usageReader, scope string) (Budget, er
 		if err := rows.Scan(&raw, &building); err != nil {
 			return used, err
 		}
-		r, err := plannedResources(raw)
+		r, err := PlannedResources(raw)
 		if err != nil {
 			return used, err
 		}

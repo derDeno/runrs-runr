@@ -88,14 +88,14 @@ func run(ctx context.Context, origin, caFile, uuidPath string, session func(net.
 		return err
 	}
 	defer os.Remove(bootstrap.File)
-	dial := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert}, NextProtos: []string{bootstrap.NativeProtocol, bootstrap.RouteProtocol + id.Fingerprint()}}}
+	dial := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert}, NextProtos: []string{bootstrap.DiagnosticProtocol, bootstrap.NativeProtocol, bootstrap.RouteProtocol + id.Fingerprint()}}}
 	wait, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	for {
 		conn, err := dial.DialContext(wait, "tcp", u.Host)
 		if err == nil {
 			defer conn.Close()
-			if conn.(*tls.Conn).ConnectionState().NegotiatedProtocol != bootstrap.NativeProtocol {
+			if !bootstrap.IsNativeProtocol(conn.(*tls.Conn).ConnectionState().NegotiatedProtocol) {
 				return bootstrap.ErrIdentity
 			}
 			return session(conn)

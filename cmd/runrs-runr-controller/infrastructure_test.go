@@ -63,13 +63,15 @@ func webPoolServer(t *testing.T, automatic bool) *managedServer {
 	}
 	return m
 }
-func TestProxmoxTemplateTrial(t *testing.T) { testWebPool(t, true, true) }
-func testWebPool(t *testing.T, automatic, trial bool) {
+func TestProxmoxTemplateTrial(t *testing.T)           { testWebPool(t, true, true) }
+func TestDynamicProxmoxPlacement(t *testing.T)        { testWebPoolMode(t, true, false, true) }
+func testWebPool(t *testing.T, automatic, trial bool) { testWebPoolMode(t, automatic, trial, false) }
+func testWebPoolMode(t *testing.T, automatic, trial, dynamic bool) {
 	m := webPoolServer(t, automatic)
 	const secret = "private-provider-value"
 	var denied atomic.Bool
 	var posts atomic.Int32
-	var collision atomic.Bool
+	var collision, extraStorage atomic.Bool
 	var second atomic.Int32
 	var acl aclFixture
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +87,11 @@ func testWebPool(t *testing.T, automatic, trial bool) {
 			if automatic && id == "302" {
 				second.Add(1)
 			}
-			if (!automatic && id != "301" || automatic && id != "302" && id != "303") || r.PostForm.Get("full") != "1" {
+			if dynamic {
+				if (id != "301" && id != "304") || r.PostForm.Get("storage") != map[string]string{"301": "local", "304": "other"}[id] || r.PostForm.Get("full") != "1" {
+					t.Error("wrong placement", id)
+				}
+			} else if (!automatic && id != "301" || automatic && id != "302" && id != "303") || r.PostForm.Get("full") != "1" {
 				t.Error("wrong clone plan")
 			}
 			w.WriteHeader(503)
@@ -128,6 +134,9 @@ func testWebPool(t *testing.T, automatic, trial bool) {
 			out = []any{map[string]string{"name": "host"}}
 		case "/nodes/n1/storage":
 			out = []any{map[string]any{"storage": "local", "content": "images", "active": 1, "enabled": 1, "avail": 64 << 30}}
+			if dynamic && extraStorage.Load() {
+				out = append(out.([]any), map[string]any{"storage": "other", "content": "images", "active": 1, "enabled": 1, "avail": 64 << 30})
+			}
 		case "/nodes/n1/network":
 			out = []any{map[string]any{"iface": "vmbr1", "type": "bridge", "active": 1}}
 		case "/nodes/n1/qemu/900/config":
@@ -278,6 +287,19 @@ func testWebPool(t *testing.T, automatic, trial bool) {
 		form.Set("job_seconds", "bad")
 		call("preview", "medium", 0, form, errVMInvalid)
 		form.Set("job_seconds", "3000")
+		if dynamic {
+			extraStorage.Store(true)
+			fields.Set("endpoint", srv.URL)
+			fields.Set("token", secret)
+			fields.Set("storage", "other")
+			fields.Set("vmid", "304")
+			fields.Set("last_vmid", "304")
+			call("provider", "west", 0, fields, nil)
+			call("provider-check", "west", 1, nil, nil)
+			call("provider-approve", "west", 1, nil, nil)
+			form.Set("extra_providers", "west")
+			form.Set("max_instances", "4")
+		}
 	}
 	call("preview", "medium", 0, form, nil)
 	if automatic {
@@ -311,16 +333,34 @@ func testWebPool(t *testing.T, automatic, trial bool) {
 		if item.Priority != 72 {
 			t.Fatal("priority lost")
 		}
-		testRestoreReview(t, m, &collision)
+		if !dynamic {
+			testRestoreReview(t, m, &collision)
+		}
 		if err := worker.tick(t.Context()); err != nil || posts.Load() != 0 {
 			t.Fatal("started while paused", err)
 		}
 		if err := m.policy.Change(t.Context(), control.Audit{Actor: "admin", Action: "resume"}, func(s *control.Settings) error { s.StartsPaused = false; return nil }); err != nil {
 			t.Fatal(err)
 		}
-		collision.Store(true)
+		collision.Store(!dynamic)
 		if err := worker.tick(t.Context()); err == nil {
 			t.Fatal("missed lost clone responses")
+		}
+		if dynamic {
+			rows, err := members(t.Context(), worker.a.clones, "medium")
+			if err != nil || len(rows) != 2 || rows[0].placement == rows[1].placement || posts.Load() != 2 {
+				t.Fatal("lost placement", rows, err, posts.Load())
+			}
+			for _, row := range rows {
+				if map[string]int{"pve": 301, "west": 304}[row.placement] != row.vmid {
+					t.Fatal(row)
+				}
+			}
+			_ = worker.tick(t.Context())
+			if posts.Load() != 2 {
+				t.Fatal("retried uncertain clone")
+			}
+			return
 		}
 		if posts.Load() != 2 || second.Load() != 1 {
 			t.Fatalf("expected 302 and 303 once, got %d posts (%d for 302)", posts.Load(), second.Load())

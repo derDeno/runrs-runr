@@ -101,7 +101,7 @@ func (c Clones) record(ctx context.Context, job Clone, plan []byte) error {
 			if err != nil {
 				return err
 			}
-			resources, err := plannedResources(plan)
+			resources, err := PlannedResources(plan)
 			if err != nil {
 				return err
 			}
@@ -122,12 +122,16 @@ func (c Clones) record(ctx context.Context, job Clone, plan []byte) error {
 			return err
 		}
 	}
+	placement := ""
+	if job.AutomaticPool != nil {
+		placement = job.AutomaticPool.Connection.ID
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO vm_instances
  (instance_id,provider_id,cluster_scope,external_id,node,resource_pool,pool_id,pool_revision,
- template_revision,generation,owner_id,state,desired_state,deadline)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,'cloning',?,?)`,
+ template_revision,generation,owner_id,state,desired_state,deadline,placement_id)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,'cloning',?,?,?)`,
 		id.InstanceID, job.Connection.ID, job.Connection.ClusterScope, s.Target.ExternalID, s.Target.Node,
-		s.ResourcePool, job.PoolID, job.PoolRevision, s.TemplateRevision, id.Generation, id.OwnerID, desired, job.Deadline.UnixMilli())
+		s.ResourcePool, job.PoolID, job.PoolRevision, s.TemplateRevision, id.Generation, id.OwnerID, desired, job.Deadline.UnixMilli(), placement)
 	if err != nil {
 		return err
 	}

@@ -32,7 +32,7 @@ func (o *Observer) SetPlacementView(view func(context.Context) (map[JobKey]Place
 }
 
 func Open(ctx context.Context, path string, settings Settings, logger *slog.Logger) (*Observer, error) {
-	db, err := sqlite.Open(ctx, path, schema, pilotSchema)
+	db, err := sqlite.Open(ctx, path, schema, pilotSchema, jobTimeSchema)
 	if err != nil {
 		return nil, err
 	}

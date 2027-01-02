@@ -80,7 +80,7 @@ func (l *guestListener) serve(ln net.Listener, cert tls.Certificate) {
 			defer func() { <-slots }()
 			var target *guestWaiter
 			cfg := guestTLS(cert, bootstrap.Identity{})
-			cfg.NextProtos = []string{bootstrap.NativeProtocol}
+			cfg.NextProtos = []string{bootstrap.DiagnosticProtocol, bootstrap.NativeProtocol}
 			// With TLS 1.3 the client may consider a connection established before
 			// client-certificate verification. Reject premature dials at ClientHello
 			// so a booting agent keeps retrying while another VM is being admitted.
@@ -104,7 +104,7 @@ func (l *guestListener) serve(ln net.Listener, cert tls.Certificate) {
 				return nil, nil
 			}
 			cfg.VerifyConnection = func(s tls.ConnectionState) error {
-				if len(s.PeerCertificates) != 1 || s.NegotiatedProtocol != bootstrap.NativeProtocol {
+				if len(s.PeerCertificates) != 1 || !bootstrap.IsNativeProtocol(s.NegotiatedProtocol) {
 					return bootstrap.ErrIdentity
 				}
 				l.mu.Lock()

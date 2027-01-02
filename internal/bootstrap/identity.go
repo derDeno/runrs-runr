@@ -12,12 +12,15 @@ import (
 )
 
 const (
-	File           = "/run/runrs-runr/identity.json"
-	Endpoint       = "/v1/guest/identify"
-	MaxBytes       = 512
-	NativeProtocol = "runrs-guest/1"
-	RouteProtocol  = "runrs-key/"
+	File               = "/run/runrs-runr/identity.json"
+	Endpoint           = "/v1/guest/identify"
+	MaxBytes           = 512
+	NativeProtocol     = "runrs-guest/1"
+	DiagnosticProtocol = "runrs-guest/2"
+	RouteProtocol      = "runrs-key/"
 )
+
+func IsNativeProtocol(p string) bool { return p == NativeProtocol || p == DiagnosticProtocol }
 
 var ErrIdentity = errors.New("invalid or mismatched guest identity")
 var uuidPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)

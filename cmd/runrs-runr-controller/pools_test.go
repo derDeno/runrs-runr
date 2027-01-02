@@ -111,7 +111,7 @@ func TestManagedPoolPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	versions := saved.Pools["linux"]
-	if len(versions) != 2 || versions[0] != first || versions[1] != second {
+	if len(versions) != 2 || !versions[0].Equal(first) || !versions[1].Equal(second) {
 		t.Fatalf("unexpected versions: %+v", versions)
 	}
 	req := httptest.NewRequest("GET", "/api/admin/configuration?action=vm-pools", nil)

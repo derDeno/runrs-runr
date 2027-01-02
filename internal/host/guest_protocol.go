@@ -3,12 +3,15 @@ package host
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"strings"
 	"time"
+
+	"github.com/derDeno/runrs-runr/internal/bootstrap"
 )
 
 // Empty is the original unprivileged class. A guest cannot request an upgrade.
@@ -94,9 +97,39 @@ type TemplateProbe struct {
 	AgentSHA256, RunnerSHA256                 string
 	Unix                                      int64
 }
+
+// GuestDiagnostics is a closed set of observations. Never add arbitrary text,
+// file paths, hashes of log lines or guest-supplied timestamps.
+type GuestDiagnostics uint16
+
+const (
+	DiagChecked GuestDiagnostics = 1 << iota
+	DiagFound
+	DiagPartial
+	DiagLaunch
+	DiagDisk
+	DiagMemory
+	DiagDNS
+	DiagTLS
+	DiagAccess
+	DiagTimeout
+	DiagConnection
+	DiagOther
+	diagEnd
+)
+
+func (d GuestDiagnostics) Valid() bool {
+	if d == 0 {
+		return true
+	}
+	const fromLog = DiagDisk | DiagMemory | DiagDNS | DiagTLS | DiagAccess | DiagTimeout | DiagConnection | DiagOther
+	return d < diagEnd && d&DiagChecked != 0 && (d&DiagFound != 0 || d&fromLog == 0)
+}
+
 type GuestReport struct {
-	Probe                       *TemplateProbe `json:",omitempty"`
-	CacheResult                 string         `json:",omitempty"`
+	Diagnostics                 GuestDiagnostics `json:",omitempty"`
+	Probe                       *TemplateProbe   `json:",omitempty"`
+	CacheResult                 string           `json:",omitempty"`
 	Manifest                    GuestManifest
 	CPUs                        int
 	FreeRAM, TotalRAM, FreeDisk uint64
@@ -123,6 +156,11 @@ func NewGuestStream(c net.Conn) *GuestStream {
 	return &GuestStream{c, bufio.NewReaderSize(c, 96<<10)}
 }
 
+func (s *GuestStream) diagnosticsEnabled() bool {
+	c, ok := s.conn.(*tls.Conn)
+	return ok && c.ConnectionState().NegotiatedProtocol == bootstrap.DiagnosticProtocol
+}
+
 func (s *GuestStream) Receive(dst any, timeout time.Duration) error {
 	if err := s.conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return err
@@ -135,6 +173,9 @@ func (s *GuestStream) Receive(dst any, timeout time.Duration) error {
 	dec.DisallowUnknownFields()
 	if dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
 		return errors.New("invalid guest frame")
+	}
+	if p, ok := dst.(*GuestReport); ok && p.Diagnostics != 0 && (!s.diagnosticsEnabled() || !p.Diagnostics.Valid() || p.ID == "" || p.Phase != Running && p.Phase != Exited) {
+		return errors.New("unexpected guest diagnostics")
 	}
 	return nil
 }

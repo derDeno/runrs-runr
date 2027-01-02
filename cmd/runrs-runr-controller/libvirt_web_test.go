@@ -37,8 +37,12 @@ func TestWebLibvirtScaling(t *testing.T) {
 	t.Run("local", func(t *testing.T) { webKVM(t, false, false) })
 	t.Run("SSH", func(t *testing.T) { webKVM(t, true, false) })
 }
-func TestTemplateWorkflow(t *testing.T) { webKVM(t, true, true) }
-func webKVM(t *testing.T, remote, trial bool) {
+func TestTemplateWorkflow(t *testing.T)    { webKVM(t, true, true) }
+func TestDynamicKVMPlacement(t *testing.T) { webKVMMode(t, false, false, true) }
+
+func webKVM(t *testing.T, remote, trial bool) { webKVMMode(t, remote, trial, false) }
+
+func webKVMMode(t *testing.T, remote, trial, dynamic bool) {
 	ctx := t.Context()
 	m := webPoolServer(t, true)
 	registry, e := host.OpenRegistry(ctx, filepath.Join(m.data, "hosts.db"))
@@ -141,6 +145,21 @@ func webKVM(t *testing.T, remote, trial bool) {
 	form.Set("boot_seconds", "31")
 	form.Set("registration_seconds", "100")
 	form.Set("disposal_seconds", "47")
+	if dynamic {
+		setupKVMSSH(t, root, &managedServer{kvmOpen: m.kvmOpen, kvmCatalog: m.kvmCatalog})
+		fields.Set("remote", "lab")
+		call("provider-libvirt", "east", 0, fields, nil)
+		call("provider-check", "east", 1, nil, nil)
+		call("provider-approve", "east", 1, nil, nil)
+		scope = min(scope, m.config.Providers["east"].Scope)
+		form.Set("disk", "2")
+		form.Set("min_ready", "2")
+		for _, id := range []string{"missing", "kvm", "east,east"} {
+			form.Set("extra_providers", id)
+			call("preview", "medium", 0, form, errPlacement)
+		}
+		form.Set("extra_providers", "east")
+	}
 	call("preview", "medium", 0, form, nil)
 	call("activate", "medium", 1, nil, nil)
 	if err = m.policy.Change(ctx, control.Audit{Actor: "admin", Action: "resume"}, func(s *control.Settings) error { s.StartsPaused = false; return nil }); err != nil {
@@ -161,6 +180,45 @@ func webKVM(t *testing.T, remote, trial bool) {
 			t.Fatal(err)
 		}
 		return items
+	}
+	if dynamic {
+		rows := list()
+		if len(rows) != 2 || rows[0].placement == rows[1].placement || rows[0].state != "prepared" || rows[1].state != "prepared" {
+			t.Fatal("unbalanced", rows)
+		}
+		worker = m.scaleGroups(a)[scope][0]
+		if entries, ok := worker.inspect(ctx, true); !ok {
+			t.Fatal("restore", entries)
+		}
+		call("provider-libvirt", "east", 1, fields, errVMBusy)
+		pin := func(id string) {
+			if _, err := a.clones.DB.ExecContext(ctx, "UPDATE vm_instances SET placement_id=? WHERE instance_id=?", id, rows[0].id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pin("")
+		if _, ok := worker.inspect(ctx, true); ok {
+			t.Fatal("ambiguous placement released")
+		}
+		pin(rows[0].placement)
+		call("drain", "medium", 2, nil, nil)
+		worker = m.scaleGroups(m.active.Load())[scope][0]
+		if err = worker.tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(list()) != 0 {
+			t.Fatal("drain", list())
+		}
+		call("activate", "medium", 3, nil, nil)
+		m.kvmOpen = func(libvirt.Config) (localVM, error) { return nil, provider.ErrCapacity }
+		worker = m.scaleGroups(m.active.Load())[scope][0]
+		if err = worker.tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if rows = list(); len(rows) != 2 || rows[0].placement != "east" || rows[1].placement != "east" {
+			t.Fatal("failed preflight did not redirect new clones", rows)
+		}
+		return
 	}
 	if rows := list(); len(rows) != 1 || rows[0].state != "prepared" {
 		t.Fatal("warm clone", rows)

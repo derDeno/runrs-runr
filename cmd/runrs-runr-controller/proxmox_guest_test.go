@@ -151,7 +151,14 @@ func TestGuestListenerRoutesByVerifiedIdentity(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	for _, i := range []int{2, 1, 0} {
-		conn, err := tls.Dial("tcp", address, &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{certs[i]}, NextProtos: []string{bootstrap.NativeProtocol, bootstrap.RouteProtocol + ids[i].Fingerprint()}})
+		protocols := []string{bootstrap.NativeProtocol, bootstrap.RouteProtocol + ids[i].Fingerprint()}
+		if i == 1 {
+			protocols = append([]string{bootstrap.DiagnosticProtocol}, protocols...)
+		}
+		conn, err := tls.Dial("tcp", address, &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{certs[i]}, NextProtos: protocols})
+		if err == nil && conn.ConnectionState().NegotiatedProtocol != protocols[0] {
+			t.Fatal("unexpected guest protocol")
+		}
 		if (i == 2) != (err != nil) {
 			t.Fatalf("guest %d: %v", i, err)
 		}

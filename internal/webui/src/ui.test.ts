@@ -2043,6 +2043,7 @@ it('bounds automatic provisioning by the selected provider range', async () => {
       Providers: {
         ...providers,
         lab: { ...providers.lab, VMID: 301, LastVMID: 303 },
+        east: { ...providers.lab, Name: 'east', Node: 'east', VMID: 401, LastVMID: 402, Approved: true },
         other: { ...providers.other, VMID: 501 },
       },
     },
@@ -2053,6 +2054,10 @@ it('bounds automatic provisioning by the selected provider range', async () => {
   await nextTick()
   expect(get('input[name=max_instances]').getAttribute('max')).toBe('3')
   expect(get('input[name=idle_seconds]')).toBeTruthy()
+  get('input[type=checkbox][value=east]').click()
+  await nextTick()
+  expect((get('input[name=extra_providers]') as HTMLInputElement).value).toBe('east')
+  expect(get('input[name=max_instances]').getAttribute('max')).toBe('5')
   const provider = get('select[name=provider]') as HTMLSelectElement
   provider.value = 'other'
   provider.dispatchEvent(new Event('change'))
@@ -2554,4 +2559,175 @@ it('keeps KVM checksums independent of inventory and clears stale choices on hos
   select.dispatchEvent(new Event('change'))
   await nextTick()
   expect(get('[data-auto-placement]')).toBeNull()
+})
+
+function monitoringPage() {
+  const group = {
+    Active: 2,
+    Pending: 1,
+    OldestMS: 3500,
+    CPUs: 4,
+    DiskGiB: 50,
+    MemoryMiB: 4096,
+    CapacityUnknown: false,
+    OldestInstance: 'vm-two',
+    Unresolved: 0,
+    JobErrors: 1,
+    OperationErrors: 0,
+    ProbeErrors: 0,
+    Warnings: ['Boot'],
+    Recent: [
+      {
+        Instance: 'vm-one',
+        Kind: 'Job',
+        Assignment: 'assignment-a',
+        At: 200000,
+        Job: 44,
+        Pool: 'small',
+        Provider: 'lab',
+      },
+    ],
+    Durations: { Boot: { Average: 2500, P95: 4200, Max: 5400, Count: 12, Warning: true } },
+  }
+  return {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Thresholds: {
+        Wait: 300,
+        Clone: 600,
+        Boot: 4,
+        JIT: 30,
+        Job: 3600,
+        Cleanup: 300,
+        Pending: 600,
+        Errors: 3,
+      },
+      Monitoring: {
+        At: 400000,
+        Hours: 24,
+        Total: group,
+        Pools: { small: group },
+        Providers: { lab: { ...group, Active: 1, Warnings: null, Recent: null, Durations: {} } },
+      },
+    },
+  }
+}
+it('filters VM metrics and saves only versioned warning settings', async () => {
+  const page = monitoringPage()
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=monitoring', page)
+  expect(get('section table').textContent).toContain('High 4.2 s')
+  expect(get('section').textContent).toContain('4 vCPU')
+  expect(get('section').textContent).toContain('assignment-a')
+  const scope = get('select[name=monitor_scope]') as HTMLSelectElement
+  scope.value = 'provider/lab'
+  scope.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(get('section').textContent).not.toContain('assignment-a')
+  expect(get('section table').textContent).not.toContain('4.2 s')
+  get('section button').click()
+  await nextTick()
+  const wait = get('input[name=wait]') as HTMLInputElement
+  wait.value = '0'
+  fetch.mockResolvedValueOnce(json(page))
+  get('button[value=infra-monitor]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    action: 'infra-monitor',
+    name: 'monitoring',
+    wait: '0',
+    boot: '4',
+    errors: '3',
+    revision: '4',
+    version: '0',
+    infra_revision: '3',
+  })
+})
+it('refreshes monitoring on demand and retains the last valid view on errors', async () => {
+  const page = monitoringPage()
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=monitoring', page)
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('section').textContent).toContain('Warnschwellen')
+  vi.useFakeTimers()
+  get('input[name=monitor_refresh]').click()
+  await nextTick()
+  fetch.mockRejectedValueOnce(new Error())
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(get('section').textContent).toContain('Aktualisierung fehlgeschlagen')
+  expect(get('section').textContent).toContain('assignment-a')
+  page.Infrastructure.Monitoring.Total.Recent[0].Assignment = 'assignment-b'
+  fetch.mockResolvedValueOnce(json(page))
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(get('section').textContent).toContain('assignment-b')
+  expect(get('section').textContent).not.toContain('Aktualisierung fehlgeschlagen')
+})
+
+it('shows filtered diagnostics and confirms a shorter retention period', async () => {
+  const page = {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Diagnostics: {
+        Days: 14,
+        Revision: 7,
+        Page: 1,
+        More: true,
+        Entries: [
+          {
+            Instance: 'vm-a',
+            Pool: 'pool-a',
+            PoolRevision: 2,
+            Generation: 1,
+            Assignment: 'rr-a',
+            Job: 123,
+            Provider: 'lab',
+            Exit: 0,
+            Changed: 4000,
+            Started: 1000,
+            Running: 1500,
+            Ended: 4000,
+            Checked: true,
+            Found: true,
+            Partial: true,
+            JobFailed: true,
+            Categories: ['disk', 'tls'],
+          },
+        ],
+      },
+    },
+  }
+  const { fetch } = await open(
+    '/admin/configuration?section=infrastructure&tab=diagnostics&match=rr-a',
+    page,
+  )
+  expect(get('section').textContent).toContain('GitHub job failed')
+  expect(get('section').textContent).toContain('Storage error')
+  expect(get('section').textContent).toContain('Exit code 0')
+  expect(get('section a[href*="page=2"]').getAttribute('href')).toContain('match=rr-a')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('section').textContent).toContain('Gastuhr')
+  get('section button').click()
+  await nextTick()
+  const days = get('input[name=days]') as HTMLInputElement
+  days.value = '7'
+  days.dispatchEvent(new Event('input'))
+  await nextTick()
+  get('button[value=infra-retention]').click()
+  await nextTick()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(get('#confirmation-question').textContent).toContain('dauerhaft löschen')
+  fetch.mockResolvedValueOnce(json(page))
+  get('[aria-describedby=confirmation-question] .items button').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    action: 'infra-retention',
+    name: 'diagnostics',
+    days: '7',
+    revision: '4',
+    policy_revision: '7',
+    infra_revision: '3',
+    csrf: 'token',
+  })
 })

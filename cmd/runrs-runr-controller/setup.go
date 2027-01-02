@@ -198,6 +198,12 @@ func (m *managedServer) view(r *http.Request) setupView {
 	}
 	if setupSection(r) == "infrastructure" {
 		view.Infrastructure = m.infrastructure(r.Context())
+		if r.URL.Query().Get("tab") == "monitoring" {
+			view.Infrastructure.Monitoring = m.monitor(r.Context(), r.URL.Query().Get("hours"), view.Infrastructure.Thresholds)
+		}
+		if r.URL.Query().Get("tab") == "diagnostics" {
+			view.Infrastructure.Diagnostics = m.diagnostics(r.Context(), r.URL.Query())
+		}
 		if view.Infrastructure.RestoreLocked {
 			if policy, err := m.policy.Read(r.Context()); err == nil {
 				view.Scheduling.Paused = policy.StartsPaused

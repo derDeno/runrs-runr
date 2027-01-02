@@ -84,6 +84,10 @@ func (m *managedServer) machineAction(ctx context.Context, name string, item poo
 	cfg := p.plan(item)
 	if item.Automatic {
 		original, _ := m.config.Pools.Current(name)
+		original, err = placementFor(ctx, a.clones, original, item.InstanceID)
+		if err != nil || original.Connection.ID != p.Name {
+			return errVMConflict
+		}
 		cfg, _, err = boundInstance(ctx, a.clones, p, name, original, item.InstanceID)
 		if err != nil {
 			return err

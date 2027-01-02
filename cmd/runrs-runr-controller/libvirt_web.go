@@ -70,7 +70,7 @@ func (m *managedServer) saveLocal(r *http.Request, next *managedConfig, name str
 	}
 	for id, h := range next.Pools {
 		item := h[len(h)-1]
-		if item.Connection.ID == name && (item.Kind != "libvirt" || item.Enabled || item.Draining || m.livePool(r.Context(), id)) {
+		if item.Uses(name) && (item.Kind != "libvirt" || item.Enabled || item.Draining || m.livePool(r.Context(), id)) {
 			return errVMBusy
 		}
 	}
@@ -131,6 +131,7 @@ func (m *managedServer) checkLocal(ctx context.Context, p vmProvider, name strin
 	if poolCheck {
 		if a := m.active.Load(); a != nil && a.clones != nil {
 			group, err = members(ctx, a.clones, name)
+			group = targetMembers(group, p.Name)
 			if err != nil {
 				return 0, errLocalCheck
 			}
@@ -184,6 +185,7 @@ func (m *managedServer) previewMachine(ctx context.Context, cfg libvirt.Config) 
 }
 
 func localApproval(p vmProvider, item pool.Config) string {
+	item.Alternatives = nil
 	item.Approval = ""
 	item.Enabled = false
 	item.Draining = false

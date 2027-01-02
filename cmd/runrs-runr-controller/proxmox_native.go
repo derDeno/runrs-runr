@@ -224,6 +224,9 @@ func serveBoundGuest(ctx context.Context, journal pool.Clones, job pool.PilotClo
 	}
 	if view != nil {
 		view.bound.Store(true)
+		if _, err := journal.DB.ExecContext(admit, "UPDATE vm_instances SET guest_bound_at=coalesce(guest_bound_at,?) WHERE instance_id=? AND generation=? AND state='running'", time.Now().UnixMilli(), job.InstanceID, job.Generation); err != nil {
+			slog.Warn("could not record guest binding time", "instance", job.InstanceID)
+		}
 		if view.access == nil && !view.local {
 			view.progress.Store("Remove guest file access")
 		}
@@ -263,7 +266,7 @@ func acceptNative(ctx context.Context, address string, cert tls.Certificate, id 
 	stop := context.AfterFunc(wait, func() { ln.Close() })
 	defer stop()
 	config := guestTLS(cert, id)
-	config.NextProtos = []string{bootstrap.NativeProtocol}
+	config.NextProtos = []string{bootstrap.DiagnosticProtocol, bootstrap.NativeProtocol}
 	for {
 		raw, err := ln.Accept()
 		if err != nil {
@@ -273,7 +276,7 @@ func acceptNative(ctx context.Context, address string, cert tls.Certificate, id 
 		handshake, finish := context.WithTimeout(wait, 5*time.Second)
 		err = conn.HandshakeContext(handshake)
 		finish()
-		if err == nil && conn.ConnectionState().NegotiatedProtocol == bootstrap.NativeProtocol {
+		if err == nil && bootstrap.IsNativeProtocol(conn.ConnectionState().NegotiatedProtocol) {
 			return conn, nil
 		}
 		raw.Close()
@@ -284,6 +287,7 @@ func serveNative(ctx context.Context, stream *host.GuestStream, pilot *scheduler
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
+		pilot.EndDiagnostics(cleanup)
 		if err := pilot.AbortCacheCheck(cleanup); err != nil {
 			slog.Warn("guest cache check cleanup incomplete")
 		}

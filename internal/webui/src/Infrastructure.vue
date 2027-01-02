@@ -7,6 +7,8 @@ import ActionButton from './ActionButton.vue'
 import EditButton from './EditButton.vue'
 import { admissionReasons, lifecycleFields } from './lifecycle'
 import { trustName } from './guestTrust'
+import VMDiagnostics from './VMDiagnostics.vue'
+import VMMonitoring from './VMMonitoring.vue'
 import TemplateManifest from './TemplateManifest.vue'
 import LibvirtForm from './LibvirtForm.vue'
 import VMProviderForm from './VMProviderForm.vue'
@@ -20,6 +22,8 @@ const tabs = {
   templates: 'Templates',
   pools: 'Runner pools',
   instances: 'Instances',
+  monitoring: 'Monitoring',
+  diagnostics: 'Runner diagnostics',
   budgets: 'Resource budgets',
   recovery: 'Recovery',
 }
@@ -58,11 +62,13 @@ const local = computed(() =>
 )
 const instance = (pool: VMPool) => data.Instances?.find((i) => i.ID === pool.InstanceID)
 const valid = (pool: VMPool) =>
-  approved.value.some(
-    (p) =>
-      p.Name === pool.Connection.ID &&
-      p.Revision === pool.ProviderRevision &&
-      (p.Approved || pool.TemplateTest),
+  [pool, ...(pool.Alternatives ?? [])].every((target) =>
+    approved.value.some(
+      (p) =>
+        p.Name === target.Connection.ID &&
+        p.Revision === target.ProviderRevision &&
+        (p.Approved || pool.TemplateTest),
+    ),
   )
 const ops: Record<string, string> = {
   configure: 'Apply hardware',
@@ -142,7 +148,9 @@ function ask(op: string) {
   </nav>
   <p v-if="data.RestoreLocked">{{ t('Infrastructure writes are blocked pending recovery.') }}</p>
   <p v-if="data.Retrying?.length">{{ t('Automatic retry pending for') }} {{ data.Retrying.join(', ') }}</p>
-  <section v-if="tab === 'budgets'">
+  <VMMonitoring v-if="tab === 'monitoring'" :data="data" @refresh="$emit('refresh')" />
+  <VMDiagnostics v-else-if="tab === 'diagnostics'" :data="data" @refresh="$emit('refresh')" />
+  <section v-else-if="tab === 'budgets'">
     <h2>{{ t('Resource budgets') }}</h2>
     <p>
       {{
@@ -204,9 +212,10 @@ function ask(op: string) {
     <p v-else-if="!Object.keys(data.Recovery ?? {}).length">{{ t('No pending recovery checks.') }}</p>
     <p v-else>{{ t('Checking pools') }} {{ Object.keys(data.Recovery ?? {}).join(', ') }}</p>
     <ul>
-      <li v-for="e in reports" :key="e.Pool + '/' + (e.Instance || e.VMID)">
+      <li v-for="e in reports" :key="e.Pool + '/' + e.Provider + '/' + (e.Instance || e.VMID)">
         <div class="items">
           <strong>{{ e.Pool }}</strong>
+          <span v-if="e.Provider">{{ e.Provider }}</span>
           <span v-if="e.VMID">{{ e.Node }} / {{ e.VMID }}</span>
           <span>{{ e.Instance }}</span>
           <span>{{ t(e.Reason) }}</span>
@@ -300,7 +309,6 @@ function ask(op: string) {
             {{ t(p.ACLTokenID ? 'Automatic guest file access' : 'Manual guest file access') }}
           </span>
           <span v-if="p.ResourcePool">{{ p.ResourcePool }}</span>
-          <span>{{ p.Storage }}</span>
           <span v-if="p.Kind === 'libvirt'">{{ p.Bridge }}</span>
           <span v-else>{{ p.Bridge }} (VLAN {{ p.VLAN }})</span>
           <span v-if="p.Kind !== 'libvirt'">
@@ -409,7 +417,14 @@ function ask(op: string) {
         <div class="items">
           <code>{{ p.Label }}</code>
           <span>{{ page.Groups?.[p.Installation] || p.RunnerGroupID }} ({{ p.Installation }})</span>
-          <span>{{ p.Connection.ID }} / {{ p.Node }}</span>
+          <strong v-if="p.Alternatives?.length">{{ t('Dynamic placement') }}</strong>
+          <span>{{ p.Connection.ID }} / {{ p.Node }} / {{ p.Storage }}</span>
+          <span v-for="target in p.Alternatives" :key="target.Connection.ID">
+            {{ target.Connection.ID }} / {{ target.Node }} / {{ target.Storage }}
+            <template v-if="target.VMID">
+              ({{ t('Template ID') }} {{ target.TemplateID }}, VMID {{ target.VMID }}–{{ target.VMIDEnd }})
+            </template>
+          </span>
           <span>{{ p.Storage }}</span>
           <span v-if="p.Kind === 'libvirt'">{{ p.Resources.Network }}</span>
           <span v-else>{{ p.Resources.Network }} (VLAN {{ p.VLAN }})</span>
@@ -629,6 +644,12 @@ function ask(op: string) {
           <span>{{ t(vm.Phase) }}</span>
           <span>Runner {{ vm.Runner || '—' }}</span>
           <span>Job {{ vm.Job || '—' }}</span>
+          <RouterLink
+            v-if="vm.Consumed"
+            :to="{ query: { section: 'infrastructure', tab: 'diagnostics', match: vm.Assignment } }"
+          >
+            {{ t('Runner diagnostics') }}
+          </RouterLink>
         </p>
         <form v-if="actions(vm).length" class="inline items" method="post" action="/admin/configuration">
           <input type="hidden" name="action" value="infra-machine" />

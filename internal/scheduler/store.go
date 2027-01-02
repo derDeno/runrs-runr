@@ -50,6 +50,15 @@ var templateSchema string
 //go:embed 013_guest_network.sql
 var guestNetworkSchema string
 
+//go:embed 014_monitoring.sql
+var monitoringSchema string
+
+//go:embed 015_diagnostics.sql
+var diagnosticSchema string
+
+//go:embed 016_placement.sql
+var placementSchema string
+
 type phase string
 
 const (

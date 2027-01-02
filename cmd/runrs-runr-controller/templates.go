@@ -73,7 +73,7 @@ func (m *managedServer) saveManifest(r *http.Request, next *managedConfig, p vmP
 	}
 	for name, history := range next.Pools {
 		item := history[len(history)-1]
-		if item.Connection.ID == p.Name && (item.Enabled || item.Draining || m.livePool(r.Context(), name)) {
+		if item.Uses(p.Name) && (item.Enabled || item.Draining || m.livePool(r.Context(), name)) {
 			return errVMBusy
 		}
 	}

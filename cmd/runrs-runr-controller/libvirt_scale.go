@@ -40,13 +40,17 @@ func (w *realPool) createLocal(ctx context.Context, count int) error {
 	errs := make([]error, count)
 	for i := range count {
 		wg.Go(func() {
-			work, cancel := context.WithTimeout(ctx, time.Duration(w.item.CloneSeconds)*time.Second)
-			defer cancel()
-			errs[i] = w.cloneLocal(work)
+			errs[i] = w.cloneLocalTimed(ctx)
 		})
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+func (w *realPool) cloneLocalTimed(ctx context.Context) error {
+	work, cancel := context.WithTimeout(ctx, time.Duration(w.item.CloneSeconds)*time.Second)
+	defer cancel()
+	return w.cloneLocal(work)
 }
 
 func (w *realPool) cloneLocal(ctx context.Context) error {
@@ -233,15 +237,11 @@ func (w *realPool) localSession(ctx context.Context, p kvmPlan, job pool.PilotCl
 	return nil
 }
 
-func (w realPool) inspectLocal(ctx context.Context, review bool) ([]recoveryEntry, bool) {
+func (w realPool) inspectLocalGroup(ctx context.Context, review bool, group []scaleMember) ([]recoveryEntry, bool) {
 	fail := func(reason string) ([]recoveryEntry, bool) {
 		return []recoveryEntry{{Pool: w.name, Reason: reason}}, false
 	}
 	if w.a == nil || w.a.clones == nil || !w.p.validKVM() {
-		return fail("Inventory unavailable")
-	}
-	group, err := members(ctx, w.a.clones, w.name)
-	if err != nil {
 		return fail("Inventory unavailable")
 	}
 	cfg, e := w.p.localMachine(w.name, localUUID(), w.item.Resources)

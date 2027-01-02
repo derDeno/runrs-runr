@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -17,6 +16,8 @@ import (
 // GuestPilot is an isolated one-slot scheduler using the regular reservation journal.
 // The host namespace cannot collide with manually enrolled host names.
 type GuestPilot struct {
+	diagnostic             guestDiagnostic
+	diagnosticWarning      bool
 	s                      *Scheduler
 	binding                host.GuestBinding
 	manifest               host.GuestManifest
@@ -106,6 +107,12 @@ func (g *GuestPilot) Command(ctx context.Context, name string, generation int64,
 			return errors.New("guest already consumed or changed")
 		}
 		g.sent = true
+		g.saveDiagnostic(ctx, guestDiagnostic{start: g.s.now().UnixMilli()})
+	}
+	if g.sent && (a.Action == host.Cancel || a.Action == host.Stop) && g.diagnostic.stop == 0 && g.diagnostic.end == 0 {
+		d := g.diagnostic
+		d.stop = g.s.now().UnixMilli()
+		g.saveDiagnostic(ctx, d)
 	}
 	g.pending = &a
 	return nil
@@ -114,6 +121,11 @@ func (g *GuestPilot) Command(ctx context.Context, name string, generation int64,
 func (g *GuestPilot) Poll(ctx context.Context, p host.GuestReport) (host.GuestReply, error) {
 	var empty host.GuestReply
 	s := g.s
+	if !p.Diagnostics.Valid() ||
+		p.Diagnostics != 0 && (!g.sent || p.Phase != host.Running && p.Phase != host.Exited) ||
+		p.Diagnostics&host.DiagLaunch != 0 && (p.Phase != host.Exited || p.ExitCode != 125) {
+		return empty, errors.New("invalid guest diagnostics")
+	}
 	if g.finished || p.Probe != nil || p.Manifest != g.manifest || !g.manifest.Trust.Matches(p) || p.CPUs < 1 || p.TotalRAM == 0 || p.FreeRAM > p.TotalRAM || p.ExitCode < 0 || p.ExitCode > 255 || (p.Phase != host.Exited && p.ExitCode != 0) {
 		return empty, errors.New("guest prerequisites or status mismatch")
 	}
@@ -200,9 +212,10 @@ func (g *GuestPilot) Poll(ctx context.Context, p host.GuestReport) (host.GuestRe
 		return empty, errors.New("guest reservation changed")
 	}
 	r := active[0]
+	g.observeDiagnostic(ctx, p)
 	if p.Phase == host.Exited {
 		g.phase = host.Exited
-		// Capture only a numeric exit code. GitHub independently confirms runner state.
+		// Guest diagnostics do not establish the GitHub runner state.
 		if err := s.advance(ctx, r, g.record); err != nil {
 			return empty, err
 		}
@@ -212,7 +225,7 @@ func (g *GuestPilot) Poll(ctx context.Context, p host.GuestReport) (host.GuestRe
 		}
 		active = g.local(active)
 		if len(active) == 1 {
-			if err := s.removeRegistration(ctx, active[0], fmt.Sprintf("Native runner exited with code %d", p.ExitCode)); err != nil {
+			if err := s.removeRegistration(ctx, active[0], "Native runner exited"); err != nil {
 				return empty, err
 			}
 		}

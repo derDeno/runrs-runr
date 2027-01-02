@@ -15,6 +15,7 @@ import (
 type Catalog map[string][]Config
 
 type Config struct {
+	Alternatives                             []Placement        `json:",omitempty"`
 	Lifecycle                                provider.Lifecycle `json:",omitzero"`
 	GuestTrust                               string             `json:",omitempty"`
 	RepositoryKey                            string             `json:",omitempty"`
@@ -54,7 +55,8 @@ func (c Catalog) Current(id string) (Config, bool) {
 	return c.Revision(id, int64(len(c[id])))
 }
 
-func (c Catalog) Validate() error {
+func (c Catalog) Validate() error { return c.validate(false) }
+func (c Catalog) validate(singleTarget bool) error {
 	connections := map[string]provider.Connection{}
 	scopes := map[string]Config{}
 	type route struct {
@@ -68,7 +70,31 @@ func (c Catalog) Validate() error {
 		}
 		for _, cfg := range versions {
 			real := cfg.ManagedVM()
-			if cfg.Lifecycle != (provider.Lifecycle{}) && (!real || !cfg.ValidLimits()) {
+			if len(cfg.Alternatives) > 0 {
+				if !real || !cfg.Automatic || cfg.TemplateTest || len(cfg.Alternatives) > 7 {
+					return errors.New("invalid VM placement group")
+				}
+				targets := cfg.Targets()
+				for i, t := range targets[1:] {
+					if err := (Catalog{name: {t}}).validate(true); err != nil {
+						return err
+					}
+					for _, prev := range targets[:i+1] {
+						if prev.Connection.ID == t.Connection.ID || prev.Overlaps(t) || prev.Connection.ClusterScope == t.Connection.ClusterScope && (t.Kind == "libvirt" || prev.Node == t.Node && prev.Storage == t.Storage) {
+							return errors.New("duplicate VM placement")
+						}
+					}
+					if old, ok := connections[t.Connection.ID]; ok && old != t.Connection {
+						return errors.New("VM provider cannot change cluster scope")
+					}
+					connections[t.Connection.ID] = t.Connection
+				}
+			}
+			validLimits := cfg.ValidLimits()
+			if singleTarget {
+				validLimits = cfg.ValidTargetLimits()
+			}
+			if cfg.Lifecycle != (provider.Lifecycle{}) && (!real || !validLimits) {
 				return errors.New("invalid VM lifecycle")
 			}
 			if real && !cfg.Resources.ValidHardware(cfg.Kind) {
@@ -79,11 +105,11 @@ func (c Catalog) Validate() error {
 					return errors.New("invalid VM scaling budget, priority or idle timeout")
 				}
 			}
-			if cfg.Kind == "libvirt" && (!cfg.ValidLimits() || cfg.ProviderRevision < 1 || cfg.Priority < 0 || cfg.Priority > 100 || cfg.Installation < 1 || cfg.RunnerGroupID < 1 || cfg.Enabled && cfg.Draining || !strings.HasPrefix(cfg.Label, "rr-vm-") || len(cfg.TemplateRevision) != 64 || len(cfg.Approval) != 64 || cfg.CloneSeconds > 3600 || cfg.Resources.CPUs > 256 || cfg.Resources.MemoryMiB < 512 || cfg.Resources.MemoryMiB > 1048576 || cfg.Resources.DiskGiB > 65536 || cfg.VMID != 0 || cfg.VMIDEnd != 0 || cfg.TemplateID != 0 || cfg.VLAN != 0 || cfg.ResourcePool != name) {
+			if cfg.Kind == "libvirt" && (!validLimits || cfg.ProviderRevision < 1 || cfg.Priority < 0 || cfg.Priority > 100 || cfg.Installation < 1 || cfg.RunnerGroupID < 1 || cfg.Enabled && cfg.Draining || !strings.HasPrefix(cfg.Label, "rr-vm-") || len(cfg.TemplateRevision) != 64 || len(cfg.Approval) != 64 || cfg.CloneSeconds > 3600 || cfg.Resources.CPUs > 256 || cfg.Resources.MemoryMiB < 512 || cfg.Resources.MemoryMiB > 1048576 || cfg.Resources.DiskGiB > 65536 || cfg.VMID != 0 || cfg.VMIDEnd != 0 || cfg.TemplateID != 0 || cfg.VLAN != 0 || cfg.ResourcePool != name) {
 				return errors.New("invalid libvirt pool configuration")
 			}
 			if cfg.Kind == "proxmox" && (cfg.Priority < 0 || cfg.Priority > 100 || cfg.ProviderRevision < 1 || cfg.VMID < 100 || cfg.TemplateID < 100 ||
-				cfg.VMID == cfg.TemplateID || cfg.VLAN < 0 || cfg.VLAN > 4094 || !cfg.ValidLimits() || cfg.CloneSeconds > 3600 || cfg.Resources.CPUs > 256 ||
+				cfg.VMID == cfg.TemplateID || cfg.VLAN < 0 || cfg.VLAN > 4094 || !validLimits || cfg.CloneSeconds > 3600 || cfg.Resources.CPUs > 256 ||
 				cfg.Resources.MemoryMiB < 512 || cfg.Resources.MemoryMiB > 1048576 || cfg.Resources.DiskGiB > 65536 ||
 				!identifier.MatchString(cfg.InstanceID) || len(cfg.Approval) != 64 || len(cfg.TemplateRevision) != 40 ||
 				!strings.HasPrefix(cfg.Label, "rr-") || cfg.Installation < 1 || cfg.Enabled &&
@@ -138,6 +164,25 @@ func (c Catalog) Validate() error {
 func (cfg Config) ManagedVM() bool { return cfg.Kind == "proxmox" || cfg.Kind == "libvirt" }
 
 func (cfg Config) ValidLimits() bool {
+	if !cfg.ValidTargetLimits() {
+		return false
+	}
+	if cfg.Kind != "proxmox" || !cfg.Automatic {
+		return true
+	}
+	capacity := 0
+	for _, t := range cfg.Targets() {
+		if !t.ValidTargetLimits() {
+			return false
+		}
+		capacity += t.VMIDEnd - t.VMID + 1
+	}
+	return cfg.MaxInstances <= capacity
+}
+
+// ValidTargetLimits checks a single destination. The pool-wide limit
+// may exceed this destination's VMID range when several are approved.
+func (cfg Config) ValidTargetLimits() bool {
 	if !cfg.Lifecycle.Valid() || (!cfg.Automatic || cfg.TemplateTest) && cfg.Lifecycle != (provider.Lifecycle{}) {
 		return false
 	}
@@ -150,7 +195,7 @@ func (cfg Config) ValidLimits() bool {
 	if !cfg.Automatic {
 		return cfg.MaxInstances == 1 && cfg.MaxCreating == 1 && cfg.MinReady == 0
 	}
-	return cfg.MaxInstances >= 1 && cfg.VMID >= 100 && cfg.VMIDEnd <= 999999999 && cfg.VMIDEnd >= cfg.VMID && cfg.VMIDEnd-cfg.VMID < 16 && cfg.MaxInstances <= cfg.VMIDEnd-cfg.VMID+1 &&
+	return cfg.MaxInstances >= 1 && cfg.VMID >= 100 && cfg.VMIDEnd <= 999999999 && cfg.VMIDEnd >= cfg.VMID && cfg.VMIDEnd-cfg.VMID < 16 && cfg.MaxInstances <= 16 &&
 		(cfg.TemplateID < cfg.VMID || cfg.TemplateID > cfg.LastVMID()) && cfg.MaxCreating >= 1 && cfg.MaxCreating <= cfg.MaxInstances &&
 		cfg.MinReady >= 0 && cfg.MinReady <= cfg.MaxInstances && cfg.IdleSeconds >= 30 && cfg.IdleSeconds <= 86400
 }

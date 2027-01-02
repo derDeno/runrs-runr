@@ -17,6 +17,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/pool"
 	"github.com/derDeno/runrs-runr/internal/provider"
 	"github.com/derDeno/runrs-runr/internal/provider/simulation"
+	"github.com/derDeno/runrs-runr/internal/scheduler"
 )
 
 // The existing authenticated configuration handler checks the global revision.
@@ -42,7 +43,7 @@ func updatePool(r *http.Request, next *managedConfig) error {
 	if next.Pools == nil {
 		next.Pools = make(pool.Catalog)
 	}
-	if current, ok := next.Pools.Current(name); ok && current == cfg {
+	if current, ok := next.Pools.Current(name); ok && current.Equal(cfg) {
 		return nil
 	}
 	next.Pools[name] = append(next.Pools[name], cfg)
@@ -50,6 +51,9 @@ func updatePool(r *http.Request, next *managedConfig) error {
 }
 
 func (cfg managedConfig) validatePools() error {
+	if cfg.Monitoring != nil && !cfg.Monitoring.valid() {
+		return errMonitorLimits
+	}
 	for _, p := range cfg.Providers {
 		if p.Manifest != nil && !p.Manifest.valid(p.DiskGiB) {
 			return errManifest
@@ -77,7 +81,7 @@ func (cfg managedConfig) validatePools() error {
 		if current.Automatic && current.Enabled && cfg.AgentOrigin == "" {
 			return errors.New("Configure the agent HTTPS address before enabling automatic scaling.")
 		}
-		if current.ManagedVM() && current.Enabled && !cfg.Providers[current.Connection.ID].matches(current) {
+		if current.ManagedVM() && current.Enabled && !cfg.matchesTargets(current) {
 			return errVMProvider
 		}
 		if !current.Enabled && !(current.Kind == "simulation" && current.Draining) {
@@ -148,6 +152,8 @@ func reconcilePools(ctx context.Context, clones *pool.Clones, log *slog.Logger, 
 			log.Warn("VM simulation queue unavailable", "error", err)
 		}
 	}
+	prune := time.NewTicker(time.Hour)
+	defer prune.Stop()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -162,6 +168,10 @@ func reconcilePools(ctx context.Context, clones *pool.Clones, log *slog.Logger, 
 		select {
 		case <-ctx.Done():
 			return
+		case now := <-prune.C:
+			if scheduler.PruneDiagnostics(ctx, clones.DB, now) != nil && ctx.Err() == nil {
+				log.Warn("guest diagnostic retention incomplete")
+			}
 		case <-ticker.C:
 		}
 	}

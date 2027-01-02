@@ -26,7 +26,7 @@ func boundInstance(ctx context.Context, j *pool.Clones, p vmProvider, name strin
 	job, err := j.Pilot(ctx, id)
 	if err != nil || !item.Automatic || job.Generation != 1 || json.Unmarshal(job.Plan, &plan) != nil ||
 		plan.Approval() != job.RequestID || plan.PoolApproval(item.InstanceID) != item.Approval ||
-		j.DB.QueryRowContext(ctx, "SELECT external_id FROM vm_instances WHERE instance_id=? AND pool_id=? AND cluster_scope=? AND state!='deleted'", id, name, p.Scope).Scan(&target) != nil ||
+		j.DB.QueryRowContext(ctx, "SELECT external_id FROM vm_instances WHERE instance_id=? AND pool_id=? AND cluster_scope=? AND (placement_id='' OR placement_id=?) AND state!='deleted'", id, name, p.Scope, p.Name).Scan(&target) != nil ||
 		target != strconv.Itoa(plan.Target.VMID) {
 		return cfg, item, errVMConflict
 	}
@@ -42,14 +42,14 @@ func boundInstance(ctx context.Context, j *pool.Clones, p vmProvider, name strin
 
 type scaleMember struct {
 	created, prepared, started      int64
-	id, state, external             string
+	id, state, external, placement  string
 	vmid                            int
 	busy, consumed, pending, failed bool
 	idle                            int64
 }
 
 func members(ctx context.Context, j *pool.Clones, name string) ([]scaleMember, error) {
-	rows, err := j.DB.QueryContext(ctx, `SELECT instance_id,state,external_id,consumed_at IS NOT NULL,coalesce(idle_since,0),`+pool.PilotTimes+`,
+	rows, err := j.DB.QueryContext(ctx, `SELECT placement_id,instance_id,state,external_id,consumed_at IS NOT NULL,coalesce(idle_since,0),`+pool.PilotTimes+`,
  EXISTS(SELECT 1 FROM reservations WHERE host='vm:'||i.instance_id AND phase!='closed'),
  EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=i.instance_id AND result IS NULL),
  EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=i.instance_id AND result='failed') OR EXISTS(SELECT 1 FROM vm_guest_access WHERE instance_id=i.instance_id)
@@ -61,7 +61,7 @@ func members(ctx context.Context, j *pool.Clones, name string) ([]scaleMember, e
 	var out []scaleMember
 	for rows.Next() {
 		var v scaleMember
-		if err := rows.Scan(&v.id, &v.state, &v.external, &v.consumed, &v.idle, &v.created, &v.prepared, &v.started, &v.busy, &v.pending, &v.failed); err != nil {
+		if err := rows.Scan(&v.placement, &v.id, &v.state, &v.external, &v.consumed, &v.idle, &v.created, &v.prepared, &v.started, &v.busy, &v.pending, &v.failed); err != nil {
 			return nil, err
 		}
 		v.vmid, _ = strconv.Atoi(v.external)
@@ -218,12 +218,27 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 	if err != nil {
 		return err
 	}
-	if w.item.Kind == "libvirt" {
-		probe, err := w.localPlan(localUUID())
+	targets, err := w.targets(group)
+	if err != nil {
+		return err
+	}
+	byProvider := map[string]*realPool{}
+	for i := range targets {
+		byProvider[targets[i].p.Name] = &targets[i]
+	}
+	for _, x := range targets {
+		if x.item.Kind != "libvirt" {
+			continue
+		}
+		local := targetMembers(group, x.p.Name)
+		if len(local) == 0 && len(targets) > 1 {
+			continue
+		}
+		probe, err := x.localPlan(localUUID())
 		if err != nil {
 			return err
 		}
-		if err = w.p.storageCall(ctx, probe.Machine, "files", group); err != nil {
+		if err = x.p.storageCall(ctx, probe.Machine, "files", local); err != nil {
 			return err
 		}
 	}
@@ -254,11 +269,13 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 		cooling = false
 		demand = 1
 	} else if w.item.ManifestKey != "" {
-		var failed bool
-		if err := j.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM vm_instances WHERE pool_id=? AND manifest_key=? AND template_result NOT IN ('','Passed') AND template_checked_at>?)", w.name, w.item.ManifestKey, time.Now().Add(-time.Minute).UnixMilli()).Scan(&failed); err != nil {
-			return err
+		for _, x := range targets {
+			var failed bool
+			if err := j.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM vm_instances WHERE pool_id=? AND manifest_key=? AND template_result NOT IN ('','Passed') AND template_checked_at>?)", w.name, x.item.ManifestKey, time.Now().Add(-time.Minute).UnixMilli()).Scan(&failed); err != nil {
+				return err
+			}
+			cooling = cooling || failed
 		}
-		cooling = cooling || failed
 	}
 	demand = max(0, demand-held)
 	target := 0
@@ -275,11 +292,18 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 	var tasks []func() error
 	for _, v := range group {
 		used[v.vmid] = true
+		worker := w
+		if len(targets) > 1 {
+			worker = byProvider[v.placement]
+			if worker == nil {
+				return errVMConflict
+			}
+		}
 		if v.state == "quarantined" || v.failed {
 			continue
 		}
 		if v.pending {
-			tasks = append(tasks, func() error { return w.step(ctx, v, "status") })
+			tasks = append(tasks, func() error { return worker.step(ctx, v, "status") })
 			if v.state != "unknown" && !v.consumed && v.state != "running" && v.state != "stopped" {
 				available++
 			}
@@ -293,7 +317,7 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			if v.busy {
 				op = "reconcile"
 			}
-			tasks = append(tasks, func() error { return w.step(ctx, v, op) })
+			tasks = append(tasks, func() error { return worker.step(ctx, v, op) })
 			continue
 		}
 		w.m.mu.RLock()
@@ -302,13 +326,13 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 		w.m.mu.RUnlock()
 		if v.busy {
 			if !active && v.state == "running" {
-				tasks = append(tasks, func() error { return w.finishInterrupted(ctx, v) })
+				tasks = append(tasks, func() error { return worker.finishInterrupted(ctx, v) })
 			}
 			continue
 		}
 		if v.consumed {
 			if !active && v.state == "running" {
-				tasks = append(tasks, func() error { return w.step(ctx, v, "stop") })
+				tasks = append(tasks, func() error { return worker.step(ctx, v, "stop") })
 			}
 			continue
 		}
@@ -322,14 +346,14 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			}
 			switch v.state {
 			case "running":
-				tasks = append(tasks, func() error { return w.step(ctx, v, "stop") })
+				tasks = append(tasks, func() error { return worker.step(ctx, v, "stop") })
 			case "cloned", "configured", "prepared":
-				tasks = append(tasks, func() error { return w.step(ctx, v, "delete") })
+				tasks = append(tasks, func() error { return worker.step(ctx, v, "delete") })
 			}
 			continue
 		}
 		if (w.item.Kind == "libvirt" || w.item.ManifestKey != "") && v.state == "running" && g != nil && g.finished() {
-			tasks = append(tasks, func() error { return w.step(ctx, v, "stop") })
+			tasks = append(tasks, func() error { return worker.step(ctx, v, "stop") })
 			continue
 		}
 		if v.state == "running" || v.state == "prepared" {
@@ -353,14 +377,14 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 				if v.state == "prepared" {
 					op = "delete"
 				}
-				tasks = append(tasks, func() error { return w.step(ctx, v, op) })
+				tasks = append(tasks, func() error { return worker.step(ctx, v, op) })
 			} else if v.state == "prepared" {
 				if !cooling && available <= demand && creating < w.item.MaxCreating && w.item.Enabled {
 					creating++
-					tasks = append(tasks, func() error { return w.step(ctx, v, "start") })
+					tasks = append(tasks, func() error { return worker.step(ctx, v, "start") })
 				}
 			} else if !cooling && !active && available <= demand && w.item.Enabled && (g == nil || !g.bound.Load()) {
-				tasks = append(tasks, func() error { return w.step(ctx, v, "run") })
+				tasks = append(tasks, func() error { return worker.step(ctx, v, "run") })
 			}
 			continue
 		}
@@ -371,11 +395,11 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			} else {
 				available++
 			}
-			tasks = append(tasks, func() error { return w.step(ctx, v, op) })
+			tasks = append(tasks, func() error { return worker.step(ctx, v, op) })
 		}
 	}
 	count := min(target-available, w.item.MaxInstances-len(group), w.item.MaxCreating-creating)
-	if b, ok := j.Budgets[w.p.Scope]; ok && count > 0 {
+	if b, ok := j.Budgets[w.p.Scope]; len(targets) == 1 && ok && count > 0 {
 		used, err := j.ClusterUsage(ctx, w.p.Scope)
 		if err != nil {
 			return err
@@ -384,12 +408,24 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 	}
 	if !cooling && w.allowed(w.policy) && w.item.Enabled && count > 0 {
 		tasks = append(tasks, func() error {
+			if len(targets) > 1 {
+				if w.item.Kind == "proxmox" {
+					gh, err := w.a.observer.Pilot([]int64{w.item.Installation}, []string{"vm-" + w.name})
+					if err != nil || gh.VerifyGroup(ctx, w.item.Installation) != nil {
+						return errVMRoute
+					}
+				}
+				return w.createPlaced(ctx, targets, group, count)
+			}
 			if w.item.Kind == "libvirt" {
 				return w.createLocal(ctx, count)
 			}
 			return w.create(ctx, used, count)
 		})
 	}
+	return runPoolTasks(tasks)
+}
+func runPoolTasks(tasks []func() error) error {
 	failures := make([]error, len(tasks))
 	var wg sync.WaitGroup
 	for i, task := range tasks {
@@ -462,53 +498,59 @@ func (w *realPool) create(ctx context.Context, used map[int]bool, count int) err
 	if err != nil || gh.VerifyGroup(ctx, w.item.Installation) != nil {
 		return errVMRoute
 	}
-	// Allocate only free IDs in the approved interval. Independent live checks
-	// precede the database's unique (cluster_scope, external_id) claim.
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	results := make(chan error, count)
-	var diskReserved int64
-	for id := w.item.VMID; id <= w.item.LastVMID() && count > 0; id++ {
+	var tasks []func() error
+	for i := 1; i <= count; i++ {
+		task, err := w.prepareProxmox(ctx, used, i)
+		if errors.Is(err, errNoVMID) {
+			break
+		}
+		if errors.Is(err, provider.ErrCapacity) && len(tasks) > 0 {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		tasks = append(tasks, func() error { return task(ctx) })
+	}
+	return runPoolTasks(tasks)
+}
+
+var errNoVMID = errors.New("no available VMID")
+
+// No write is issued until the live preview matches this target's approval.
+func (w *realPool) prepareProxmox(ctx context.Context, used map[int]bool, count int) (func(context.Context) error, error) {
+	for id := w.item.VMID; id <= w.item.LastVMID(); id++ {
 		if used[id] {
 			continue
 		}
 		if err := w.guard(ctx); err != nil {
-			return err
+			return nil, err
 		}
 		cfg := w.p.plan(w.item)
 		cfg.Target.VMID = id
 		cfg.Pilot.InstanceID = "vm-" + strings.ToLower(rand.Text())
 		c, err := w.p.client(w.m.data)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		plan, err := c.Preview(ctx, cfg.Target, cfg.Pilot)
 		c.Close()
+		used[id] = true
 		if errors.Is(err, provider.ErrConflict) {
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if plan.PoolApproval(w.item.InstanceID) != w.item.Approval {
-			return errVMConflict
+			return nil, errVMConflict
 		}
-		diskReserved += plan.Target.DiskGiB << 30
-		if plan.AvailableBytes-(int64(plan.Target.ReserveGiB)<<30) < diskReserved {
-			return provider.ErrCapacity
+		if plan.AvailableBytes-(int64(plan.Target.ReserveGiB)<<30) < int64(count)*plan.Target.DiskGiB<<30 {
+			return nil, provider.ErrCapacity
 		}
-		count--
-		wg.Go(func() { results <- w.clone(ctx, cfg, plan.Approval()) })
+		return func(work context.Context) error { return w.clone(work, cfg, plan.Approval()) }, nil
 	}
-	wg.Wait()
-	close(results)
-	var failures []error
-	for err := range results {
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-	return errors.Join(failures...)
+	return nil, errNoVMID
 }
 
 func (w *realPool) clone(ctx context.Context, cfg pveConfig, approval string) error {
@@ -527,6 +569,7 @@ func (w *realPool) clone(ctx context.Context, cfg pveConfig, approval string) er
 // progress independently, and starts within one pool can still run in parallel.
 func (m *managedServer) scaleGroups(a *managedRuntime) map[string][]realPool {
 	groups := map[string][]realPool{}
+	scopes := placementScopes(m.config.Pools)
 	busy := map[string]bool{}
 	recovering := map[string]bool{}
 	for name, h := range m.config.Pools {
@@ -534,7 +577,7 @@ func (m *managedServer) scaleGroups(a *managedRuntime) map[string][]realPool {
 		if !item.ManagedVM() {
 			continue
 		}
-		scope := item.Connection.ClusterScope
+		scope := scopes[item.Connection.ClusterScope]
 		if m.scaling[name] {
 			busy[scope] = true
 		}
@@ -544,7 +587,7 @@ func (m *managedServer) scaleGroups(a *managedRuntime) map[string][]realPool {
 	}
 	for name, h := range m.config.Pools {
 		item := h[len(h)-1]
-		scope := item.Connection.ClusterScope
+		scope := scopes[item.Connection.ClusterScope]
 		p := m.config.Providers[item.Connection.ID]
 		if !item.ManagedVM() || busy[scope] || time.Now().Before(m.retries[name].after) {
 			continue
@@ -553,7 +596,7 @@ func (m *managedServer) scaleGroups(a *managedRuntime) map[string][]realPool {
 			if _, ok := m.recovery[name]; !ok {
 				continue
 			}
-		} else if !item.Automatic || !p.matches(item) || (!item.Enabled && !item.Draining) {
+		} else if !item.Automatic || !m.config.matchesTargets(item) || (!item.Enabled && !item.Draining) {
 			continue
 		}
 		groups[scope] = append(groups[scope], realPool{m: m, a: a, p: p, item: item, name: name, revision: len(h)})

@@ -263,6 +263,15 @@ export interface VMProvider {
   TemplateGiB: number
 }
 export interface VMPool {
+  Alternatives?: {
+    Connection: { ID: string; ClusterScope: string }
+    Node: string
+    Storage: string
+    ProviderRevision: number
+    TemplateID: number
+    VMID: number
+    VMIDEnd: number
+  }[]
   Lifecycle?: import('./lifecycle').Lifecycle
   GuestTrust?: GuestTrust
   TemplateTest?: boolean
@@ -338,6 +347,7 @@ export interface VMInstance {
   Pending: boolean
 }
 export interface RecoveryEntry {
+  Provider?: string
   Pool: string
   Instance: string
   Node: string
@@ -354,7 +364,82 @@ export interface RecoveryEntry {
   AccessPending: boolean
 }
 export type VMBudget = Record<'Instances' | 'Creating' | 'CPUs' | 'MemoryMiB' | 'DiskGiB' | 'IPs', number>
+export type MetricName = 'Wait' | 'Clone' | 'Boot' | 'JIT' | 'Job' | 'Cleanup'
+export type MonitorLimits = Record<MetricName | 'Pending' | 'Errors', number>
+export interface MonitorGroup {
+  CPUs: number
+  MemoryMiB: number
+  DiskGiB: number
+  CapacityUnknown: boolean
+  OldestInstance: string
+  Active: number
+  Pending: number
+  Unresolved: number
+  OperationErrors: number
+  ProbeErrors: number
+  JobErrors: number
+  OldestMS: number
+  Warnings: (keyof MonitorLimits | 'Unresolved')[] | null
+  Recent:
+    | {
+        At: number
+        Provider: string
+        Pool: string
+        Instance: string
+        Assignment: string
+        Job: number
+        Kind: 'Operation' | 'Probe' | 'Job'
+      }[]
+    | null
+  Durations: Partial<
+    Record<MetricName, { Average: number; P95: number; Max: number; Count: number; Warning: boolean }>
+  > | null
+}
+export interface DiagnosticEntry {
+  Instance: string
+  ExternalID: string
+  Assignment: string
+  Provider: string
+  Pool: string
+  Generation: number
+  PoolRevision: number
+  Job: number
+  Started: number
+  Running: number
+  Stop: number
+  Ended: number
+  Changed: number
+  Exit: number | null
+  Interrupted: boolean
+  Incomplete: boolean
+  Checked: boolean
+  Found: boolean
+  Partial: boolean
+  TimedOut: boolean
+  JobFailed: boolean
+  Categories:
+    ('launch' | 'disk' | 'memory' | 'dns' | 'tls' | 'access' | 'timeout' | 'connection' | 'other')[] | null
+}
 export interface Infrastructure {
+  Diagnostics?: {
+    Days: number
+    Revision: number
+    Page: number
+    More: boolean
+    Unavailable: boolean
+    JobsUnavailable: boolean
+    Entries: DiagnosticEntry[] | null
+  }
+  Thresholds?: MonitorLimits
+  Monitoring?: {
+    At: number
+    Hours: number
+    Unavailable: boolean
+    JobsUnavailable: boolean
+    Total: MonitorGroup
+    Pools: Record<string, MonitorGroup>
+    Providers: Record<string, MonitorGroup>
+  }
   LibvirtAvailable?: boolean
   LibvirtRemotes?: Record<string, string>
   Budgets?: Record<string, VMBudget>

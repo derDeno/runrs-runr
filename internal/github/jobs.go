@@ -32,30 +32,33 @@ func (s jobState) String() string {
 }
 
 type githubJob struct {
-	ID         int64     `json:"id"`
-	RunID      int64     `json:"run_id"`
-	RunAttempt int       `json:"run_attempt"`
-	Name       string    `json:"name"`
-	Labels     []string  `json:"labels"`
-	Status     string    `json:"status"`
-	Conclusion string    `json:"conclusion"`
-	RunnerID   int64     `json:"runner_id"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID          int64     `json:"id"`
+	RunID       int64     `json:"run_id"`
+	RunAttempt  int       `json:"run_attempt"`
+	Name        string    `json:"name"`
+	Labels      []string  `json:"labels"`
+	Status      string    `json:"status"`
+	Conclusion  string    `json:"conclusion"`
+	RunnerID    int64     `json:"runner_id"`
+	CreatedAt   time.Time `json:"created_at"`
+	StartedAt   time.Time `json:"started_at"`
+	CompletedAt time.Time `json:"completed_at"`
 }
 
 type observation struct {
-	InstallationID int64
-	RepositoryID   int64
-	JobID          int64
-	RunID          int64
-	Attempt        int
-	Name           string
-	Profile        string
-	State          jobState
-	Conclusion     string
-	RunnerID       int64
-	QueuedAt       int64
-	PilotTarget    bool
+	CreatedMS, StartedMS, CompletedMS int64
+	InstallationID                    int64
+	RepositoryID                      int64
+	JobID                             int64
+	RunID                             int64
+	Attempt                           int
+	Name                              string
+	Profile                           string
+	State                             jobState
+	Conclusion                        string
+	RunnerID                          int64
+	QueuedAt                          int64
+	PilotTarget                       bool
 }
 
 func (s Settings) observe(installation int64, repo Repository, job githubJob) (observation, bool) {
@@ -91,7 +94,15 @@ func (s Settings) observe(installation int64, repo Repository, job githubJob) (o
 	if job.CreatedAt.IsZero() {
 		queuedAt = time.Now().UnixMilli()
 	}
+	var started, completedAt int64
+	if state >= inProgress {
+		started = job.StartedAt.UnixMilli()
+	}
+	if state == completed {
+		completedAt = job.CompletedAt.UnixMilli()
+	}
 	return observation{
+		CreatedMS: job.CreatedAt.UnixMilli(), StartedMS: started, CompletedMS: completedAt,
 		InstallationID: installation, RepositoryID: repo.ID, JobID: job.ID, RunID: job.RunID, Attempt: job.RunAttempt,
 		Name: job.Name, Profile: profile, State: state, Conclusion: job.Conclusion, RunnerID: job.RunnerID,
 		QueuedAt: queuedAt, PilotTarget: len(job.Labels) == 1 && strings.HasPrefix(strings.ToLower(s.Profiles[profile]), "rr-"),
@@ -103,6 +114,9 @@ var schema string
 
 //go:embed migrations/002_pilot.sql
 var pilotSchema string
+
+//go:embed migrations/003_job_times.sql
+var jobTimeSchema string
 
 type jobStore struct{ db *sql.DB }
 
@@ -159,10 +173,14 @@ type statementExecutor interface {
 
 func merge(ctx context.Context, executor statementExecutor, job observation) error {
 	_, err := executor.ExecContext(ctx, `
-		INSERT INTO github_jobs (installation_id, repository_id, job_id, run_id, attempt, name, profile, state, conclusion, runner_id, queued_at, pilot_target)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO github_jobs (installation_id, repository_id, job_id, run_id, attempt, name, profile, state, conclusion, runner_id, queued_at, pilot_target,
+			created_ms, started_ms, completed_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (installation_id, repository_id, job_id) DO UPDATE SET
 			state = MAX(github_jobs.state, excluded.state),
+			created_ms = coalesce(github_jobs.created_ms, excluded.created_ms),
+			started_ms = coalesce(github_jobs.started_ms, excluded.started_ms),
+			completed_ms = coalesce(github_jobs.completed_ms, excluded.completed_ms),
 			attempt = CASE WHEN github_jobs.attempt = 0 THEN excluded.attempt ELSE github_jobs.attempt END,
 			runner_id = CASE WHEN excluded.state >= github_jobs.state AND excluded.runner_id > 0
 				THEN excluded.runner_id ELSE github_jobs.runner_id END,
@@ -172,7 +190,7 @@ func merge(ctx context.Context, executor statementExecutor, job observation) err
 			conclusion = CASE WHEN excluded.state = 3 AND github_jobs.conclusion = ''
 				THEN excluded.conclusion ELSE github_jobs.conclusion END`,
 		job.InstallationID, job.RepositoryID, job.JobID, job.RunID, job.Attempt, job.Name, job.Profile, job.State, job.Conclusion,
-		job.RunnerID, job.QueuedAt, job.PilotTarget)
+		job.RunnerID, job.QueuedAt, job.PilotTarget, positiveMS(job.CreatedMS), positiveMS(job.StartedMS), positiveMS(job.CompletedMS))
 	return err
 }
 

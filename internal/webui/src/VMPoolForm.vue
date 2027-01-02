@@ -23,8 +23,42 @@ const provider = computed(() => providers.find((p) => p.Name === selected.value)
 const local = computed(() => provider.value?.Kind === 'libvirt')
 const testOnly = computed(() => !!provider.value?.Manifest && !provider.value.Approved)
 const automatic = ref(item?.Automatic ?? false)
-const slots = computed(() =>
+const extra = ref(item?.Alternatives?.map((p) => p.Connection.ID) ?? [])
+watch(selected, () => {
+  extra.value = []
+})
+const compatible = computed(() =>
+  choices.value.filter((p) => {
+    const base = provider.value
+    return (
+      base &&
+      p.Name !== base.Name &&
+      p.Approved &&
+      p.Kind === base.Kind &&
+      p.Arch === base.Arch &&
+      p.AgentVersion === base.AgentVersion &&
+      p.RunnerVersion === base.RunnerVersion &&
+      p.Bridge === base.Bridge &&
+      p.VLAN === base.VLAN &&
+      JSON.stringify(p.Manifest) === JSON.stringify(base.Manifest) &&
+      (p.Scope !== base.Scope ||
+        (!local.value &&
+          (p.Node !== base.Node || p.Storage !== base.Storage) &&
+          (p.VMID > (base.LastVMID || base.VMID) || base.VMID > (p.LastVMID || p.VMID))))
+    )
+  }),
+)
+const primarySlots = computed(() =>
   local.value ? 16 : provider.value?.LastVMID ? provider.value.LastVMID - provider.value.VMID + 1 : 1,
+)
+const slots = computed(() =>
+  Math.min(
+    16,
+    primarySlots.value +
+      compatible.value
+        .filter((p) => extra.value.includes(p.Name))
+        .reduce((n, p) => n + (p.LastVMID || p.VMID) - p.VMID + 1, 0),
+  ),
 )
 const trust = computed(() => provider.value?.Manifest?.Trust ?? '')
 const prefix = computed(() => (trust.value ? 'rr-vm-' + trust.value + '-' : 'rr-vm-'))
@@ -220,6 +254,37 @@ const conflict = computed(
     {{ t('Automatic scaling') }}
   </label>
   <template v-if="!testOnly && (automatic || local || trust)">
+    <fieldset v-if="compatible.length || extra.length">
+      <legend>{{ t('Dynamic placement') }}</legend>
+      <p>
+        {{
+          t(
+            'Select up to seven additional targets. New clones use the least occupied available node, then the least occupied target. Existing VMs stay on their original target.',
+          )
+        }}
+      </p>
+      <input v-if="extra.length" type="hidden" name="extra_providers" :value="extra.join(',')" />
+      <label class="items" v-for="p in compatible" :key="p.Name">
+        <input
+          type="checkbox"
+          v-model="extra"
+          :value="p.Name"
+          :disabled="extra.length >= 7 && !extra.includes(p.Name)"
+        />
+        {{ p.Name }} / {{ p.Node }} / {{ p.Storage }}
+        <span v-if="!local">
+          {{ t('Template ID') }} {{ p.TemplateID }}, VMID {{ p.VMID }}–{{ p.LastVMID || p.VMID }}
+        </span>
+      </label>
+      <label
+        class="items"
+        v-for="id in extra.filter((id) => !compatible.some((p) => p.Name === id))"
+        :key="id"
+      >
+        <input type="checkbox" v-model="extra" :value="id" />
+        {{ id }} ({{ t('Unavailable') }})
+      </label>
+    </fieldset>
     <label>
       {{ t('Priority (0–100, highest first)') }}
       <input type="number" name="priority" min="0" max="100" required :value="item?.Priority ?? 0" />
@@ -296,7 +361,9 @@ const conflict = computed(
         {{ t('Reserve age cannot exceed VM age. Existing session and identity limits still apply.') }}
       </small>
     </details>
-    <small v-if="provider && !local">VMID {{ provider.VMID }} – {{ provider.VMID + slots - 1 }}</small>
+    <small v-if="provider && !local">
+      VMID {{ provider.VMID }} – {{ provider.VMID + primarySlots - 1 }}
+    </small>
   </template>
   <template v-else-if="!testOnly">
     <input type="hidden" name="max_instances" value="1" />

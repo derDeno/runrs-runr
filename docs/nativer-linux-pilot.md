@@ -80,7 +80,7 @@ jobs:
           id
 ```
 
-Der Gast versucht vier Minuten lang die Verbindung aufzubauen. Der Controller wartet bis zu 45 Sekunden auf den TLS-Handshake. Die Einmalbindung gilt höchstens fünf Minuten für die Übermittlung. Danach kann nur der bereits gestartete Auftrag über dieselbe Verbindung weiterlaufen. Die Sitzung endet spätestens nach sechs Stunden. Der Agent startet `Runner.Listener run` mit der JIT-Konfiguration im Prozessumfeld. Der Controller erfasst nur Zustandswechsel, Kennungen und numerische Exitcodes. Rohe Runner-Ausgaben und Dateien aus `_diag` werden nicht exportiert.
+Der Gast versucht vier Minuten lang die Verbindung aufzubauen. Der Controller wartet bis zu 45 Sekunden auf den TLS-Handshake. Die Einmalbindung gilt höchstens fünf Minuten für die Übermittlung. Danach kann nur der bereits gestartete Auftrag über dieselbe Verbindung weiterlaufen. Die Sitzung endet spätestens nach sechs Stunden. Der Agent startet `Runner.Listener run` mit der JIT-Konfiguration im Prozessumfeld. Der Controller erfasst Zustandswechsel, Kennungen und numerische Exitcodes. Mit dem aktualisierten Agenten kommen [gefilterte Fehlerkategorien](vm-pools-web.md#runner-diagnose-und-aufbewahrung) hinzu. Rohe Runner-Ausgaben und Dateien aus `_diag` bleiben im Gast.
 
 Der Controller setzt `Consumed` dauerhaft vor der Übergabe. Ein Abbruch oder eine verlorene Antwort erlaubt keine Wiederholung. Der Exitcode beschreibt den Runner-Prozess. Das Ergebnis des Workflows separat in GitHub prüfen. Beide Instanz-IDs, UUIDs, Fingerabdrücke, Runner- und Job-IDs für die Abnahme vergleichen.
 

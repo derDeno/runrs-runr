@@ -385,7 +385,7 @@ Die [Vertrauensklassen](gast-vertrauen.md) für verwaltete Linux-VMs binden die 
 
 ### Phase 12 – Provider-Inventar, automatische Ressourcenauswahl und Hardware
 
-Das [Provider-Inventar](provider-inventar.md) liefert Vorschläge für Proxmox und lokales oder per SSH angebundenes libvirt/KVM. Die Auswahl wird vor der Freigabe geprüft und bleibt während der Skalierung fest. Pools unterstützen Sockelzahl, Host-CPU, Speicherreserve und bei Proxmox die Firewall-Option der Netzwerkkarte.
+Das [Provider-Inventar](provider-inventar.md) liefert Vorschläge für Proxmox und lokales oder per SSH angebundenes libvirt/KVM. Jedes Ziel wird vor der Freigabe geprüft. Bei mehreren freigegebenen Zielen entscheidet der Controller für jeden neuen Klon gemäß Phase 17. Pools unterstützen Sockelzahl, Host-CPU, Speicherreserve und bei Proxmox die Firewall-Option der Netzwerkkarte.
 
 Die Offline-Tests umfassen TLS- und SSH-Testserver, Rechtefilter, Speichermangel, geänderte CPU-Topologie und die Auswahl im Webdialog. Die Abnahme auf echten Hosts steht aus.
 
@@ -400,6 +400,24 @@ Offline geprüft sind der Austausch lokaler und entfernter KVM-Reserven, ein abg
 Die [optionalen Manifestprüfungen](template-pruefung.md#dateisystem-und-netzwerk) gelten für Testklone und vor jeder regulären Jobreservierung. Ein separater Startdienst erweitert geeignete ext4-Systemlaufwerke. Der Controller vergleicht die Messwerte mit dem Pool und die MAC mit Proxmox oder libvirt. Zusätzlich lassen sich ein Netzpräfix, DHCP und DNS sowie TLS zu GitHub verlangen.
 
 Offline geprüft sind Gerätegrenzen, ausbleibende Erweiterungen, abweichende Netzadressen, doppelte MACs und Fehler der Verbindungsprüfung. Die Abnahme mit echten Klonen und Netzwerken steht aus.
+
+### Phase 15 – Betriebsmetriken und Überwachung
+
+Die [Überwachung in der Weboberfläche](vm-pools-web.md#überwachung-und-betriebsmetriken) wertet Zeitstempel aus dem VM-Journal, der Zuweisungshistorie und den tatsächlich zugewiesenen GitHub-Jobs aus. Sie zeigt Wartezeit, Klon, Boot, JIT, Job und Bereinigung je Pool und Anbieter. Warnschwellen, belegte Kapazität, offene Vorgänge und Fehler stehen dem Administrator ohne externe Überwachungsdienste zur Verfügung.
+
+Offline geprüft sind die Zeitfenster und Perzentile, die historische Zuordnung nach Anbieterwechsel, fehlende und verspätete Daten, die Speicherung der Schwellen und die Aktualisierung der Ansicht. Die Abstimmung der Warnschwellen auf echte Last bleibt der Pilotphase vorbehalten.
+
+### Phase 16 – Diagnoseweiterleitung, Aufbewahrung und Fehleranalyse
+
+Die [Runner-Diagnose](vm-pools-web.md#runner-diagnose-und-aufbewahrung) fasst Fehler im nativen Linux-Gast in festen Kategorien zusammen. Der Controller verknüpft die Kategorien mit dem Verlauf der Zuweisung und speichert sie außerhalb der VM. Die Aufbewahrung ist für alle VM-Pools einstellbar. Die vorhandenen Prüfungen für Jobende und Entsorgung bleiben unabhängig vom Gastbericht.
+
+Offline geprüft sind beide Gastprotokolle, der Umgang mit unzulässigen Dateien und eingebetteten Testgeheimnissen, Verbindungsabbrüche, die Zuordnung nach VM-Löschung und die Aufbewahrungsgrenzen. Die Prüfung mit echten Runner-Protokollen und den zugelassenen Gastabbildern steht aus.
+
+### Phase 17 – Dynamische Ressourcenplatzierung und Lastverteilung
+
+Die [dynamische Platzierung](vm-pools-web.md#dynamische-platzierung) verteilt neue VMs eines automatischen Pools auf bis zu acht ausdrücklich freigegebene Ziele. Der Controller berücksichtigt die Belegung laut Journal, die Clusterbudgets, freie VMIDs und den Speicherplatz. Die Buchung hält das gewählte Ziel bis zur Entsorgung fest. Pools mit gemeinsamen Clustern werden in Prioritätsreihenfolge abgearbeitet.
+
+Offline geprüft sind zwei Proxmox-Speicher mit getrennten VMID-Bereichen, Antwortverlust, lokales und entferntes KVM im selben Pool, ein Ausfall vor dem Klonen, Wiederanlauf und Entsorgung. Die Abnahme auf realen Hosts steht aus.
 
 ## 11. Teststrategie und Freigabe
 

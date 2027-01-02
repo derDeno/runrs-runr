@@ -183,6 +183,11 @@ func TestNativeGuestReservation(t *testing.T) {
 				t.Fatal("prepared replay accepted")
 			}
 			if scenario == "lost delivery" {
+				pilot.EndDiagnostics(ctx)
+				var interrupted bool
+				if err = db.QueryRow("SELECT interrupted FROM vm_diagnostics WHERE assignment_id=? AND exit_code IS NULL", report.ID).Scan(&interrupted); err != nil || !interrupted {
+					t.Fatal("missing disconnect", err)
+				}
 				f.restart()
 				recovered, err := NewGuestPilot(f.scheduler.db, nil, f.remote, cfg, b, nil)
 				if err != nil || recovered.ReconcileStopped(ctx) != nil || f.remote.deleted != 1 || f.remote.creates != 1 {
@@ -191,6 +196,20 @@ func TestNativeGuestReservation(t *testing.T) {
 				return
 			}
 			report.Phase = host.Running
+			if scenario == "normal" {
+				bad := report
+				bad.Diagnostics = 0xffff
+				if _, err = pilot.Poll(ctx, bad); err == nil {
+					t.Fatal("invalid diagnostic flags")
+				}
+				bad = report
+				bad.ID = "wrong"
+				bad.Diagnostics = host.DiagChecked | host.DiagFound | host.DiagAccess
+				if _, err = pilot.Poll(ctx, bad); err == nil {
+					t.Fatal("wrong reservation")
+				}
+				report.Diagnostics = host.DiagChecked | host.DiagFound | host.DiagDisk
+			}
 			if scenario == "aging" {
 				pilot.s.now = func() time.Time { return b.ExpiresAt.Add(time.Second) }
 				f.remote.actual[report.ID] = github.ActualJob{ID: 91, Repository: 100}
@@ -233,6 +252,9 @@ func TestNativeGuestReservation(t *testing.T) {
 				t.Fatal("interrupted running job", running, e)
 			}
 			report.Phase, report.ExitCode = host.Exited, 1
+			if scenario == "normal" {
+				report.Diagnostics = host.DiagChecked | host.DiagFound | host.DiagTLS
+			}
 			if scenario == "busy" {
 				f.remote.busy = true
 				if r, err := pilot.Poll(ctx, report); err != nil || r.Finished || f.remote.deleted != 0 {
@@ -243,6 +265,15 @@ func TestNativeGuestReservation(t *testing.T) {
 			reply, err = pilot.Poll(ctx, report)
 			if err != nil || !reply.Finished || f.remote.deleted != 1 {
 				t.Fatal("cleanup failed", err)
+			}
+			if scenario == "normal" {
+				pilot.EndDiagnostics(ctx)
+				var flags host.GuestDiagnostics
+				var code int
+				var interrupted bool
+				if err = db.QueryRow("SELECT flags,exit_code,interrupted FROM vm_diagnostics WHERE assignment_id=? AND running_at IS NOT NULL AND ended_at IS NOT NULL", report.ID).Scan(&flags, &code, &interrupted); err != nil || flags != report.Diagnostics|host.DiagDisk || code != 1 || interrupted {
+					t.Fatal(flags, code, interrupted, err)
+				}
 			}
 			if _, err := pilot.Poll(ctx, report); err == nil {
 				t.Fatal("guest reused")

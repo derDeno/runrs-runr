@@ -18,6 +18,7 @@ import (
 )
 
 type recoveryEntry struct {
+	Provider                                       string
 	Pool, Instance, Node, State, Reason            string
 	Assignment, Phase, RunnerStatus                string
 	UUID, Digest, InventoryHash                    string
@@ -80,8 +81,32 @@ func (w realPool) registration(ctx context.Context, e *recoveryEntry) error {
 // Proxmox access is read-only here. A completed UPID may advance the
 // local journal, but an interrupted write is never submitted again.
 func (w realPool) inspect(ctx context.Context, review bool) ([]recoveryEntry, bool) {
+	if w.a == nil || w.a.clones == nil {
+		return []recoveryEntry{{Pool: w.name, Reason: "Inventory unavailable"}}, false
+	}
+	group, err := members(ctx, w.a.clones, w.name)
+	if err != nil {
+		return []recoveryEntry{{Pool: w.name, Reason: "Inventory unavailable"}}, false
+	}
+	targets, err := w.targets(group)
+	if err != nil {
+		return []recoveryEntry{{Pool: w.name, Reason: "Identity mismatch"}}, false
+	}
+	var all []recoveryEntry
+	ok := true
+	for _, target := range targets {
+		rows, valid := target.inspectTarget(ctx, review, targetMembers(group, target.p.Name))
+		for i := range rows {
+			rows[i].Provider = target.p.Name
+		}
+		all = append(all, rows...)
+		ok = ok && valid
+	}
+	return all, ok
+}
+func (w realPool) inspectTarget(ctx context.Context, review bool, group []scaleMember) ([]recoveryEntry, bool) {
 	if w.item.Kind == "libvirt" {
-		return w.inspectLocal(ctx, review)
+		return w.inspectLocalGroup(ctx, review, group)
 	}
 	fail := func() ([]recoveryEntry, bool) {
 		return []recoveryEntry{{Pool: w.name, Reason: "Inventory unavailable"}}, false
@@ -90,10 +115,6 @@ func (w realPool) inspect(ctx context.Context, review bool) ([]recoveryEntry, bo
 		return fail()
 	}
 	j := w.a.clones
-	group, err := members(ctx, j, w.name)
-	if err != nil {
-		return fail()
-	}
 	c, err := w.p.client(w.m.data)
 	if err != nil {
 		return fail()
@@ -283,8 +304,10 @@ func (m *managedServer) reviewRestore(w http.ResponseWriter, r *http.Request, ac
 func (m *managedServer) scopeRecovering(scope string) bool {
 	for name := range m.recovery {
 		item, _ := m.config.Pools.Current(name)
-		if item.Connection.ClusterScope == scope {
-			return true
+		for _, t := range item.Targets() {
+			if t.Connection.ClusterScope == scope {
+				return true
+			}
 		}
 	}
 	return false

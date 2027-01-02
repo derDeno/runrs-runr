@@ -76,6 +76,7 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 	report := GuestReport{Manifest: manifest, Docker: manifest.Trust.Docker(), Sudo: manifest.Trust.Sudo()}
 	var timezone string
 	var process *guestProcess
+	var logs *runnerLogs
 	defer func() {
 		if process != nil {
 			process.stop()
@@ -92,6 +93,9 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 				report.Phase = Exited
 			default:
 			}
+		}
+		if logs != nil {
+			report.Diagnostics = logs.sample(report.Phase == Exited)
 		}
 		res, err := resources(nil, manifest.RunnerDir)
 		if err != nil {
@@ -169,6 +173,9 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 				if report.Phase != Prepared {
 					return errors.New("unexpected runner launch")
 				}
+				if stream.diagnosticsEnabled() {
+					logs = newRunnerLogs(manifest.RunnerDir)
+				}
 				cmd := guestCommand(context.Background(), manifest.RunnerDir, "run")
 				if timezone != "" {
 					cmd.Env = append(cmd.Env, "TZ="+timezone)
@@ -179,6 +186,9 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 				cmd.Env = append(cmd.Env, cacheEnv...)
 				cmd.Env = append(cmd.Env, "ACTIONS_RUNNER_INPUT_JITCONFIG="+a.JIT)
 				if err := cmd.Start(); err != nil {
+					if logs != nil {
+						logs.flags |= DiagLaunch
+					}
 					report.Phase, report.ExitCode = Exited, 125
 					continue
 				}

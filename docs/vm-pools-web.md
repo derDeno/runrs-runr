@@ -77,6 +77,68 @@ Der Controller bucht die Ressourcen aus der genehmigten Vorschau zusammen mit de
 
 Die Priorität automatischer Pools reicht von 0 bis 100. Höhere Werte erhalten zuerst Zugriff auf freie Kapazität, bei Gleichstand entscheidet der Poolname in aufsteigender Reihenfolge. Die Priorität verdrängt weder laufende VMs noch vorbereitete Reserven. Unabhängige Cluster arbeiten parallel. Bei wiederholten Fehlern wächst die Wartezeit je Pool bis auf eine Minute.
 
+## Dynamische Platzierung
+
+Unter **Runner-Pools** die automatische Skalierung einschalten und bei **Dynamische Platzierung** bis zu sieben weitere Anbieter auswählen. Jeder Anbieter steht für ein bestimmtes Ziel. Die Auswahl ist optional. Manuelle Pools und Testklone verwenden immer ein einzelnes Ziel.
+
+- Für alle Ziele müssen Anbietertyp, Architektur, Agent- und Runner-Version, Bridge, VLAN und Manifest übereinstimmen. Jedes Abbild separat prüfen und freigeben. Unterschiedliche Abbilder sind möglich. Vor der Aktivierung sicherstellen, dass sie für dieselben Jobs geeignet sind und die Netzwerke auf allen Hosts dieselbe Isolation bieten.
+- Bei Proxmox pro Cluster unterschiedliche Kombinationen aus Node und Storage verwenden. VMID-Bereiche dürfen sich innerhalb eines Clusters nicht überschneiden. Für jeden Bereich die benötigten Rechte einrichten. Die Bereiche zählen zusammen, mit höchstens 16 Instanzen je Pool. Bei KVM pro Host ein Ziel verwenden.
+- Die Vorschau prüft jedes Ziel mit der gemeinsamen Hardwarekonfiguration. Vor Änderungen am Zielsatz den Pool leeren und anschließend eine neue Vorschau erstellen.
+
+Bei jedem neuen Klon bevorzugt der Controller den Node mit den wenigsten noch nicht gelöschten VMs im Journal, dann das am wenigsten belegte Ziel. Bei Gleichstand entscheidet die Reihenfolge der Auswahl, beginnend mit dem Hauptziel. Die Berechnung berücksichtigt weitere geplante Klone desselben Durchlaufs. Externe Last und aktuelle CPU-Auslastung fließen nicht in die Rangfolge ein. Für Cluster mit gemeinsam genutzten Ressourcen die Budgets entsprechend festlegen.
+
+Ein erschöpftes Budget, fehlender Speicherplatz, belegte VMIDs oder ein Fehler bei der Klonvorprüfung können zur Wahl eines anderen freigegebenen Ziels führen. Nach einem Schreibversuch bleibt die Buchung auch bei Antwortverlust dem ursprünglichen Ziel zugeordnet. Bestehende VMs werden nicht verschoben. Bei unklarer Zuordnung oder ungeklärtem Bestand kann der Controller den Wiederanlauf oder den Abgleich sperren. In diesem Fall die Instanzen und das Inventar auf den betroffenen Zielen prüfen.
+
+## Überwachung und Betriebsmetriken
+
+Unter **Einstellungen → Infrastruktur → Überwachung** stehen die letzte Stunde, die letzten 24 Stunden (Standard) und die letzten sieben Tage zur Wahl. Über **Bereich** zwischen allen Pools, einem Pool und einem Anbieter wechseln. Die Ansicht zeigt die beim Klon gespeicherte Poolrevision über ihre damalige Anbieterzuordnung an. Messungen bleiben damit auch nach einem Wechsel dem ursprünglichen Anbieter zugeordnet. Die Auswertung reicht über die 200 Einträge der Instanzliste hinaus.
+
+**Aktueller Zustand** gilt unabhängig vom Zeitraum. Auch ausgeschaltete Reserven und VMs in Quarantäne belegen bis zur bestätigten Löschung Kapazität. Die Werte stammen aus dem genehmigten Klonplan und beschreiben reservierte Ressourcen. Bei unvollständigen Daten erscheint ein Hinweis. Über die Kennung des ältesten offenen Vorgangs lässt sich die betroffene VM unter **Instanzen** finden.
+
+**Laufzeiten** zählen eine Messung, wenn ihr Ende im gewählten Zeitraum liegt. Die Tabelle zeigt Anzahl, Mittelwert, P95 und Maximum. P95 ist der aufgerundete 95-Prozent-Rang in der aufsteigend sortierten Messreihe. Bei weniger als 20 Werten entspricht das dem Maximum. Unvollständige oder zeitlich widersprüchliche Messungen entfallen. Ein Strich steht für einen fehlenden Wert oder eine deaktivierte Schwelle.
+
+| Messung | Beginn und Ende | Erste Warnschwelle für P95 |
+|---|---|---|
+| Wartezeit | Erstellung bis Start des von GitHub tatsächlich zugewiesenen Jobs | 300 s |
+| Klon | Klonauftrag bis bestätigter Klon | 600 s |
+| Boot | Startauftrag bis zur ersten authentifizierten Gastbindung im Webbetrieb | 180 s |
+| JIT | Anforderung bis protokollierter Registrierung | 30 s |
+| Job | Von GitHub gemeldeter Start bis Abschluss | 3.600 s |
+| VM-Bereinigung | Erster Stoppauftrag bis bestätigter Löschung, bei ungestarteten VMs ab Löschauftrag | 300 s |
+
+Die neuen Zeitstempel für Gastbindung und GitHub-Jobs werden ab dem Update erfasst. Alte Daten werden nur ausgewertet, soweit Zeitstempel vorliegen. Vorlagentests ohne JIT können etwa Klon- und Bootzeiten liefern. Sie erzeugen keine Jobmessung.
+
+Unter **Warnschwellen** gelten die Werte für alle Auswertungen. Bei Überschreitung der Laufzeitschwelle oder einer offenen Vorgangsdauer von anfangs 600 Sekunden erscheint eine Warnung. Ab zunächst drei Fehlern im Zeitraum warnt die Ansicht vor wiederholten Fehlern. Gezählt werden fehlgeschlagene oder unter Quarantäne gestellte Anbietervorgänge, fehlgeschlagene Gastprüfungen und GitHub-Jobs mit den Ergebnissen `failure`, `timed_out`, `startup_failure` oder `action_required`. Ein abgebrochener Job zählt nicht als Fehler. Die Liste zeigt bis zu zehn aktuelle Einträge, jeweils den letzten Fehler pro VM und Kategorie, mit den verfügbaren Kennungen für Anbieter, Pool, VM, Reservierung und Job.
+
+Null deaktiviert eine einzelne Schwelle. Ungeklärte VMs und Quarantäne bleiben immer sichtbar. Die Schwellen steuern ausschließlich Hinweise in der Weboberfläche. Sie verändern weder Zeitlimits noch die Skalierung und versenden keine Nachrichten. Die Startwerte nach den ersten Pilotmessungen überprüfen.
+
+**Jede Minute aktualisieren** ruft bei sichtbarer Seite den aktuellen Stand ab. Während der Bearbeitung der Warnschwellen pausiert die Abfrage. Bei einem fehlgeschlagenen Abruf bleibt der bisherige Stand mit Warnhinweis erhalten. Die Auswertung liest lokale Datenbanken und startet keine Provider- oder GitHub-Abfrage.
+
+## Runner-Diagnose und Aufbewahrung
+
+Unter **Einstellungen → Infrastruktur → Runner-Diagnose** stehen die letzten Runner-Zuweisungen mit Startanforderung, erster Laufmeldung, gegebenenfalls Stoppanforderung und Abschluss. Über **Instanzen** und die Fehlerliste der **Überwachung** lässt sich eine Zuweisung direkt öffnen. Die Suche vergleicht den vollständigen Poolnamen, die interne VM-Kennung, die externe VMID oder UUID, die Zuweisungs-ID oder die numerische GitHub-Job-ID. Die Liste zeigt jeweils 50 Einträge. Bei wiederverwendeten VMIDs zusätzlich die interne Kennung, Generation und Poolrevision beachten.
+
+### Welche Daten verlassen den Gast?
+
+Controller und Linux-Agent handeln innerhalb der authentifizierten TLS-Verbindung das Gastprotokoll aus. Für die Fehlerkategorien zuerst den Controller aktualisieren und anschließend den Agenten im Template aktualisieren, neu prüfen und freigeben. Bei beiderseitiger Unterstützung wird `runrs-guest/2` verwendet. Mit älteren Gegenstellen bleibt `runrs-guest/1` verfügbar. Der aktualisierte Controller kann dann den zeitlichen Ablauf und den Exitcode erfassen. Für frühere Läufe lassen sich fehlende Kategorien nicht nachträglich ermitteln.
+
+Der Agent merkt sich vor dem Runner-Start vorhandene Dateinamen. Er prüft während der Ausführung höchstens alle 30 Sekunden und beim Prozessende neue `Runner_*.log` und `Worker_*.log` in `_diag`. Die Prüfung verwendet unter Linux `openat2` und überspringt symbolische Links, Mountwechsel, mehrfach verlinkte Dateien und Spezialdateien. Bei mehr als 64 Verzeichniseinträgen entfällt die Auswertung. Pro Prüfung werden bis zu acht Dateien mit jeweils den letzten 128 KiB berücksichtigt. Eine eingeschränkte Prüfung wird angezeigt, etwa wenn der Kernel den Dateizugriff nicht unterstützt.
+
+Aus erkannten ERR-Zeilen sendet der Agent ausschließlich feste Kategorien. Dateinamen, Freitext, URLs, Umgebungsvariablen und die Logdateien selbst werden durch die Diagnosefunktion nicht übertragen. Der Controller ordnet die Kategorien der gebundenen VM-Generation und der gestarteten Zuweisung zu. Er verwendet eigene Zeitstempel und speichert Änderungen vor dem Abschluss der Sitzung in `pilot.db`. Ein Fehler beim Speichern wird protokolliert und verhindert den Runner-Stopp nicht.
+
+### Fehler einordnen
+
+- Bei fehlgeschlagenem Start die Datei `bin/Runner.Listener` und ihre Ausführungsrechte im Template prüfen. Bei Platz- oder Speichermangel die Poolressourcen und den Bericht der Gastprüfung vergleichen.
+- Bei DNS-, TLS-, Verbindungs- oder Zugriffsfehlern die Netzwerkprüfung, Gastuhr, Zertifikate und Berechtigungen prüfen. Eine Zeitüberschreitung im Gastprotokoll kann einen einzelnen Download betreffen. Das vom Controller gesetzte Joblimit wird separat ausgewiesen.
+- Bei einer unterbrochenen Sitzung oder fehlenden Abschlussmeldung unter **Instanzen** und **Wiederanlauf** den Providerzustand und die GitHub-Registrierung prüfen. Nur die bis zum Ausfall übermittelten Daten sind verfügbar.
+- Ein Job kann Dateien im Gast beeinflussen. Die Kategorien sind Hinweise, ein leerer Bericht schließt Fehler nicht aus. Exitcode 0 betrifft den Runner-Prozess. Das Ergebnis des tatsächlich zugewiesenen Jobs in GitHub prüfen. Vorlagentests ohne JIT und Fehler vor dem Runner-Startauftrag erscheinen in der Vorlagenprüfung oder Überwachung.
+
+### Aufbewahrung einstellen
+
+Standard sind 14 Tage ab der letzten Änderung, einstellbar von 1 bis 90 Tagen für alle VM-Pools. Der Controller hält höchstens 10.000 Einträge und entfernt bei Überschreitung den ältesten. Abgelaufene Einträge verschwinden aus der Ansicht. Die Bereinigung erfolgt beim Öffnen der Datenbank, im laufenden Poolbetrieb stündlich und bei einer Änderung der Frist. Eine Verkürzung verlangt eine Bestätigung und löscht ältere Einträge sofort. Eine spätere Verlängerung stellt sie nicht wieder her.
+
+Die Frist gilt ausschließlich für die strukturierten Diagnosen in der aktiven Datenbank. Die Zuweisungshistorie, das VM-Journal, die separaten Dienstprotokolle und bestehende Sicherungen behalten ihre eigene Aufbewahrung. Sicherungen von `pilot.db` entsprechend schützen und separat befristen.
+
 ## Zentraler Cache
 
 Unter **Einstellungen → Zentraler Cache → Playwright** die Downloadadresse und die Richtlinie je Runner-Pool festlegen. Neue Pools beginnen mit **Aus**. Vor dem Einschalten den Gastagenten im Template aktualisieren und die CA installieren. Unter **Instanzen** zeigt der Controller die Pool-Revision, den Prüfzeitpunkt und das Ergebnis. [Gastprüfung und Messung](cache-pilot.md#native-linux-gäste) beschreiben den Ablauf bei Ausfällen.

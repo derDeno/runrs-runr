@@ -64,6 +64,7 @@ func (h managedHost) profileSlots(name string, defaultSlots int) int {
 }
 
 type managedConfig struct {
+	Monitoring                              *monitorLimits         `json:",omitempty"`
 	ClusterBudgets                          map[string]pool.Budget `json:",omitempty"`
 	Providers                               map[string]vmProvider  `json:",omitempty"`
 	InfraRevision                           int
@@ -356,7 +357,7 @@ func (m *managedServer) apply(ctx context.Context, next managedConfig, action st
 	}
 	for name, history := range m.config.Pools {
 		versions := next.Pools[name]
-		if len(versions) < len(history) || !slices.Equal(history, versions[:len(history)]) {
+		if len(versions) < len(history) || !slices.EqualFunc(history, versions[:len(history)], pool.Config.Equal) {
 			return errors.New("invalid VM pool configuration")
 		}
 	}
