@@ -31,6 +31,7 @@ CONTROLLER_ONLY = (
 )
 AGENT_ONLY = (
     "internal/bootstrap/guest/", "examples/runrs-runr-guest.service",
+    "examples/runrs-grow-root.service", "examples/runrs-grow-root.sh",
     "cmd/agent/", "internal/simulation/agent.go", "internal/host/agent_",
     "internal/host/budget_linux.go", "internal/host/cache.go", "internal/host/docker_linux.go",
     "internal/host/native_unix.go", "internal/host/update_unix.go",

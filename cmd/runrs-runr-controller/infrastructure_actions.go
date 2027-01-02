@@ -10,11 +10,13 @@ import (
 
 	"github.com/derDeno/runrs-runr/internal/host"
 	"github.com/derDeno/runrs-runr/internal/pool"
+	"github.com/derDeno/runrs-runr/internal/provider"
 	"github.com/derDeno/runrs-runr/internal/provider/proxmox"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
 )
 
 type webGuest struct {
+	limits   provider.Lifecycle
 	check    *templateCheck
 	id, pool string
 	local    bool
@@ -122,7 +124,7 @@ func (m *managedServer) webSession(ctx context.Context, a *managedRuntime, journ
 		job.UUID == "" || job.Digest == "" || job.Volume == "" {
 		return errVMConflict
 	}
-	if pending, err := journal.PendingPilot(ctx, job); err != nil || pending != nil {
+	if pending, err := journal.PendingPilot(ctx, job, plan.Pilot.Lifecycle); err != nil || pending != nil {
 		return errVMConflict
 	}
 	pinned := proxmox.Machine{UUID: job.UUID, Volume: job.Volume, Digest: job.Digest}
@@ -191,7 +193,7 @@ func (m *managedServer) webSession(ctx context.Context, a *managedRuntime, journ
 	cfg.Native = n
 	cfg.Bootstrap.Listen = ":9443"
 	background, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
-	g := &webGuest{check: p.checkFor(item), listener: &m.guestPort, id: item.InstanceID, pool: name, cancel: cancel, done: make(chan struct{})}
+	g := &webGuest{limits: item.Lifecycle, check: p.checkFor(item), listener: &m.guestPort, id: item.InstanceID, pool: name, cancel: cancel, done: make(chan struct{})}
 	var manager *proxmox.Client
 	if p.ACLTokenID != "" {
 		manager, err = p.aclClient(m.data)

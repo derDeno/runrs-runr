@@ -15,10 +15,11 @@ import (
 type Catalog map[string][]Config
 
 type Config struct {
-	GuestTrust                               string `json:",omitempty"`
-	RepositoryKey                            string `json:",omitempty"`
-	ManifestKey                              string `json:",omitempty"`
-	TemplateTest                             bool   `json:",omitempty"`
+	Lifecycle                                provider.Lifecycle `json:",omitzero"`
+	GuestTrust                               string             `json:",omitempty"`
+	RepositoryKey                            string             `json:",omitempty"`
+	ManifestKey                              string             `json:",omitempty"`
+	TemplateTest                             bool               `json:",omitempty"`
 	Version                                  int
 	Kind                                     string
 	Connection                               provider.Connection
@@ -67,6 +68,9 @@ func (c Catalog) Validate() error {
 		}
 		for _, cfg := range versions {
 			real := cfg.ManagedVM()
+			if cfg.Lifecycle != (provider.Lifecycle{}) && (!real || !cfg.ValidLimits()) {
+				return errors.New("invalid VM lifecycle")
+			}
 			if real && !cfg.Resources.ValidHardware(cfg.Kind) {
 				return errors.New("invalid VM hardware")
 			}
@@ -134,6 +138,9 @@ func (c Catalog) Validate() error {
 func (cfg Config) ManagedVM() bool { return cfg.Kind == "proxmox" || cfg.Kind == "libvirt" }
 
 func (cfg Config) ValidLimits() bool {
+	if !cfg.Lifecycle.Valid() || (!cfg.Automatic || cfg.TemplateTest) && cfg.Lifecycle != (provider.Lifecycle{}) {
+		return false
+	}
 	if cfg.TemplateTest && (!cfg.Automatic || len(cfg.ManifestKey) != 64 || cfg.MaxInstances != 1 || cfg.MaxCreating != 1 || cfg.MinReady != 0) {
 		return false
 	}

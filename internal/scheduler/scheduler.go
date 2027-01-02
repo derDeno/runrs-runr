@@ -46,25 +46,26 @@ type relay interface {
 }
 
 type Scheduler struct {
-	db        *sql.DB
-	config    Config
-	github    gitHub
-	hosts     inventory
-	relay     relay
-	log       *slog.Logger
-	now       func() time.Time
-	sent      map[string]bool
-	backoff   map[int64]time.Time
-	guestGate func(context.Context) error
-	operator  *control.Store
-	policy    control.Snapshot
+	db            *sql.DB
+	config        Config
+	github        gitHub
+	hosts         inventory
+	relay         relay
+	log           *slog.Logger
+	now           func() time.Time
+	sent          map[string]bool
+	backoff       map[int64]time.Time
+	guestGate     func(context.Context) error
+	guestJobLimit time.Duration
+	operator      *control.Store
+	policy        control.Snapshot
 }
 
 func (s *Scheduler) SetOperator(store *control.Store) { s.operator = store }
 
 // OpenStore also supports VM reconciliation without any permanent runner hosts.
 func OpenStore(ctx context.Context, path string) (*sql.DB, error) {
-	return sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema, vmClonesSchema, clonePlanSchema, pilotIdentitySchema, vmIdleSchema, guestAccessSchema, guestCacheSchema, templateSchema)
+	return sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema, vmClonesSchema, clonePlanSchema, pilotIdentitySchema, vmIdleSchema, guestAccessSchema, guestCacheSchema, templateSchema, guestNetworkSchema)
 }
 
 // Store is shared by reservations and VM provisioning. Scheduler owns its lifetime.
@@ -191,11 +192,13 @@ func (s *Scheduler) selectJobExcept(queue []github.Demand, active []reservation,
 }
 
 func (s *Scheduler) advance(ctx context.Context, r reservation, agent host.HostRecord) error {
+	var runningJob bool
 	if r.runner != 0 {
 		actual, err := s.github.Assigned(ctx, r.installation, r.runner)
 		if err != nil {
 			return err
 		}
+		runningJob = actual.ID > 0 && !actual.Finished
 		if actual.ID > 0 && (r.actualJob != actual.ID || r.actualRepo != actual.Repository) {
 			r.actualJob, r.actualRepo = actual.ID, actual.Repository
 			if err := s.save(ctx, r, r.phase, "GitHub assigned a job"); err != nil {
@@ -219,6 +222,20 @@ func (s *Scheduler) advance(ctx context.Context, r reservation, agent host.HostR
 	case canceling:
 		return s.cancelReservation(ctx, r, status)
 	case registered, draining:
+		// Age limits never interrupt an assignment. A separate, explicit job
+		// timeout applies only to a currently confirmed native guest job.
+		if s.guestJobLimit > 0 && s.guestGate != nil && runningJob && status.Phase == host.Running && !s.policy.ProviderRestoreLock {
+			var first int64
+			if err := s.db.QueryRowContext(ctx, "SELECT min(at) FROM assignment_history WHERE assignment_id=? AND job_id=?", r.id, r.actualJob).Scan(&first); err != nil {
+				return err
+			}
+			if !s.now().Before(time.UnixMilli(first).Add(s.guestJobLimit)) {
+				if err := s.save(ctx, r, r.phase, "Guest job time limit reached"); err != nil {
+					return err
+				}
+				return s.command(ctx, r, host.Stop, "")
+			}
+		}
 		return s.monitor(ctx, r, status)
 	default:
 		return fmt.Errorf("unknown reservation state %q", r.phase)

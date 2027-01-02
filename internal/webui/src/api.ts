@@ -189,6 +189,8 @@ export interface Config extends Page {
 
 export interface VMProvider {
   Manifest?: {
+    Checks?: { RootFS: boolean; Network: boolean; DHCP: boolean; GitHub: boolean }
+    GuestCIDR?: string
     Trust?: GuestTrust
     FreeRAMMiB?: number
     Timezone?: string
@@ -207,6 +209,13 @@ export interface VMProvider {
   }
   Trial?: {
     Metrics?: {
+      DiskMiB?: number
+      PartitionMiB?: number
+      FilesystemMiB?: number
+      Network?: boolean
+      DHCP?: boolean
+      DNS?: boolean
+      TLS?: boolean
       Docker?: boolean
       Sudo?: boolean
       FreeRAMMiB?: number
@@ -254,6 +263,7 @@ export interface VMProvider {
   TemplateGiB: number
 }
 export interface VMPool {
+  Lifecycle?: import('./lifecycle').Lifecycle
   GuestTrust?: GuestTrust
   TemplateTest?: boolean
   Priority?: number
@@ -292,6 +302,8 @@ export interface VMPool {
   InstanceID: string
 }
 export interface VMInstance {
+  AdmissionUntil?: number
+  AdmissionLimit?: keyof typeof import('./lifecycle').admissionReasons
   TemplateTest?: boolean
   TemplateResult?: string
   TemplateCheckedAt?: number

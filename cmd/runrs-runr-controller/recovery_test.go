@@ -125,10 +125,10 @@ func TestSharedStartLimit(t *testing.T) {
 		}
 		guests = append(guests, guest)
 	}
-	if _, err := j.BeginPilotAction(ctx, guests[0], "start"); err != nil {
+	if _, err := j.BeginPilotAction(ctx, guests[0], "start", provider.Lifecycle{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := j.BeginPilotAction(ctx, guests[1], "start"); !errors.Is(err, provider.ErrCapacity) {
+	if _, err := j.BeginPilotAction(ctx, guests[1], "start", provider.Lifecycle{}); !errors.Is(err, provider.ErrCapacity) {
 		t.Fatal(err)
 	}
 	used, err := j.ClusterUsage(ctx, "a")

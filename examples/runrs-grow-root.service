@@ -1,0 +1,19 @@
+[Unit]
+Description=Expand the disposable Runrs guest root partition and ext4 filesystem
+After=local-fs.target cloud-init.service cloud-config.service
+Before=runrs-runr-guest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/runrs-grow-root
+RuntimeDirectory=runrs-root
+RuntimeDirectoryMode=0755
+RemainAfterExit=yes
+TimeoutStartSec=120
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectHome=yes
+UMask=0022
+
+[Install]
+RequiredBy=runrs-runr-guest.service

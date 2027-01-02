@@ -389,6 +389,18 @@ Das [Provider-Inventar](provider-inventar.md) liefert Vorschläge für Proxmox u
 
 Die Offline-Tests umfassen TLS- und SSH-Testserver, Rechtefilter, Speichermangel, geänderte CPU-Topologie und die Auswahl im Webdialog. Die Abnahme auf echten Hosts steht aus.
 
+### Phase 13 – VM-Lebenszyklus, Zeitlimits und automatische Erneuerung
+
+[Zeitlimits je Pool](vm-pools-web.md#vm-lebenszyklus-und-zeitlimits) gelten für automatische Proxmox- und KVM-Pools. Der Controller berechnet die Annahmefrist aus dem Operationsjournal. Abgelaufene Reserve-VMs werden auch bei unverändertem Mindestbestand ersetzt. Die Altersgrenzen schonen laufende Jobs. Ein separates Joblimit begrenzt die Laufzeit ab der ersten beobachteten GitHub-Zuweisung.
+
+Offline geprüft sind der Austausch lokaler und entfernter KVM-Reserven, ein abgelaufener Proxmox-Start nach Antwortverlust, verspätete Gastregistrierung, Jobübernahme und kontrollierter Runner-Stopp. Die Live-Abnahme steht aus.
+
+### Phase 14 – Erweiterte Gastprüfung, Dateisystem und Netzwerk
+
+Die [optionalen Manifestprüfungen](template-pruefung.md#dateisystem-und-netzwerk) gelten für Testklone und vor jeder regulären Jobreservierung. Ein separater Startdienst erweitert geeignete ext4-Systemlaufwerke. Der Controller vergleicht die Messwerte mit dem Pool und die MAC mit Proxmox oder libvirt. Zusätzlich lassen sich ein Netzpräfix, DHCP und DNS sowie TLS zu GitHub verlangen.
+
+Offline geprüft sind Gerätegrenzen, ausbleibende Erweiterungen, abweichende Netzadressen, doppelte MACs und Fehler der Verbindungsprüfung. Die Abnahme mit echten Klonen und Netzwerken steht aus.
+
 ## 11. Teststrategie und Freigabe
 
 | Ebene | Wiederholbare Prüfung |

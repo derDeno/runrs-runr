@@ -41,7 +41,7 @@ func pilotTransition(state, action string, resize bool) (string, error) {
 }
 
 func advancePilot(ctx context.Context, journal pool.Clones, client *proxmox.Client, job pool.PilotClone, plan proxmox.Preview, cfg pveConfig, data, mode, approval string) (any, error) {
-	active, err := journal.PendingPilot(ctx, job)
+	active, err := journal.PendingPilot(ctx, job, plan.Pilot.Lifecycle)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func advancePilot(ctx context.Context, journal pool.Clones, client *proxmox.Clie
 				}
 			}
 			var claimErr error
-			request, claimErr = journal.BeginPilotAction(ctx, job, action)
+			request, claimErr = journal.BeginPilotAction(ctx, job, action, plan.Pilot.Lifecycle)
 			return claimErr
 		})
 		if request == "" {
@@ -114,7 +114,7 @@ func advancePilot(ctx context.Context, journal pool.Clones, client *proxmox.Clie
 				return job, errors.Join(provider.ErrUnknown, err)
 			}
 		}
-		active, err = journal.PendingPilot(saveCtx, job)
+		active, err = journal.PendingPilot(saveCtx, job, plan.Pilot.Lifecycle)
 		if err != nil || active == nil {
 			return job, errors.Join(provider.ErrUnknown, err)
 		}

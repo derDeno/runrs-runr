@@ -47,6 +47,9 @@ var guestCacheSchema string
 //go:embed 012_template_checks.sql
 var templateSchema string
 
+//go:embed 013_guest_network.sql
+var guestNetworkSchema string
+
 type phase string
 
 const (

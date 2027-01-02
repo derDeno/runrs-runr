@@ -248,3 +248,14 @@ func TestCatalogCandidate(t *testing.T) {
 		t.Fatal("ambiguous firewall flag")
 	}
 }
+
+func TestNICMAC(t *testing.T) {
+	raw := map[string]json.RawMessage{"net0": json.RawMessage(`"virtio=52:54:00:AB:CD:01,bridge=vmbr0"`)}
+	if got := nicMAC(raw); got != "52:54:00:ab:cd:01" {
+		t.Fatal(got)
+	}
+	raw["net1"] = raw["net0"]
+	if nicMAC(raw) != "" {
+		t.Fatal("ambiguous MAC")
+	}
+}

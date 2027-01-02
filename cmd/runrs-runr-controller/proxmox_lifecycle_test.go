@@ -26,7 +26,7 @@ import (
 )
 
 func TestPilotLifecycle(t *testing.T) {
-	for _, scenario := range []string{"normal", "topology", "automatic ACL", "lost resize", "resume start", "failed shutdown", "disk remains", "lost visibility", "wrong uuid", "wrong volume", "snapshot", "running", "foreign disk", "changed digest", "missing capacity", "failed delete", "wrong task", "missing delete response"} {
+	for _, scenario := range []string{"normal", "expired start", "topology", "automatic ACL", "lost resize", "resume start", "failed shutdown", "disk remains", "lost visibility", "wrong uuid", "wrong volume", "snapshot", "running", "foreign disk", "changed digest", "missing capacity", "failed delete", "wrong task", "missing delete response"} {
 		t.Run(scenario, func(t *testing.T) {
 			const uuid = "aaaaaaaa-2222-3333-4444-555555555555"
 			const vol = "local:vm-301-disk-0"
@@ -42,6 +42,7 @@ func TestPilotLifecycle(t *testing.T) {
 			mutations := map[string]int{}
 			pollError := false
 			sourceDigest := strings.Repeat("a", 40)
+			sourceMAC := "52:54:00:ab:cd:01"
 			dir := t.TempDir()
 			id, certificate, err := guest.New(uuid)
 			if err != nil {
@@ -145,11 +146,11 @@ func TestPilotLifecycle(t *testing.T) {
 						}
 						data = 301
 					case "/nodes/n1/qemu/900/config":
-						data = map[string]any{"template": 1, "digest": sourceDigest}
+						data = map[string]any{"template": 1, "digest": sourceDigest, "net0": "virtio=" + sourceMAC + ",bridge=vmbr1"}
 					case base + "/status/current":
 						data = map[string]any{"vmid": 301, "status": power}
 					case base + "/config":
-						cfg := map[string]any{"name": "rr-test", "description": "owner=test", "digest": digest, "scsi0": fmt.Sprintf("%s,size=%dG", vol, size), "net0": "virtio=bar,bridge=vmbr1", "cores": cores / sockets, "sockets": sockets, "cpu": cpu, "memory": memory, "smbios1": "uuid=" + uuid}
+						cfg := map[string]any{"name": "rr-test", "description": "owner=test", "digest": digest, "scsi0": fmt.Sprintf("%s,size=%dG", vol, size), "net0": "virtio=52:54:00:ab:cd:02,bridge=vmbr1", "cores": cores / sockets, "sockets": sockets, "cpu": cpu, "memory": memory, "smbios1": "uuid=" + uuid}
 						if scenario == "wrong uuid" {
 							cfg["smbios1"] = "uuid=bbbbbbbb-2222-3333-4444-555555555555"
 						}
@@ -216,7 +217,7 @@ func TestPilotLifecycle(t *testing.T) {
 							data = []any{}
 						}
 					case "/nodes/n1/tasks/" + task + "/status":
-						if kind == "qmstart" && scenario == "resume start" && !pollError {
+						if kind == "qmstart" && (scenario == "resume start" || scenario == "expired start") && !pollError {
 							pollError = true
 							http.Error(w, "fail", 503)
 							return
@@ -237,6 +238,9 @@ func TestPilotLifecycle(t *testing.T) {
 			cfg := pveConfig{Endpoint: srv.URL, TokenID: token, TokenFile: "token", CAFile: "ca",
 				Target: proxmox.Target{Node: "n1", Bridge: "vmbr1", Storage: "local", Pool: "lab", TemplateID: 900, VMID: 301, DiskGiB: 32, Cores: 4, MemoryMiB: 8192},
 				Pilot:  proxmox.Pilot{Owner: "test", InstanceID: "vm1", TestedVersion: "9.1.1", ClusterScope: "a", FirstVMID: 300, LastVMID: 399}}
+			if scenario == "expired start" {
+				cfg.Pilot.Lifecycle.Boot = 30
+			}
 			if scenario == "topology" {
 				cfg.Target.Sockets = 2
 				cfg.Target.CPUModel = "host"
@@ -292,6 +296,25 @@ func TestPilotLifecycle(t *testing.T) {
 			}
 			run("resize", "prepared", false)
 			run("resize", "prepared", true)
+			if scenario == "expired start" {
+				run("start", "prepared", true)
+				db, e := scheduler.OpenStore(t.Context(), filepath.Join(dir, "pilot.db"))
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, e = db.Exec("UPDATE vm_operations SET started_at=started_at-31000 WHERE action='pilot-start'")
+				if e != nil {
+					t.Fatal(e)
+				}
+				db.Close()
+				run("status", "quarantined", true)
+				mu.Lock()
+				defer mu.Unlock()
+				if mutations[base+"/status/start"] != 1 || mutations[base] != 0 {
+					t.Fatal("retried or deleted on timeout", mutations)
+				}
+				return
+			}
 			if scenario == "resume start" {
 				run("start", "prepared", true)
 				run("start", "prepared", true)
@@ -305,6 +328,23 @@ func TestPilotLifecycle(t *testing.T) {
 			}
 			var binding host.GuestBinding
 			if scenario == "normal" {
+				client, err := proxmox.New(srv.URL, token, "pilot-secret", ca)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mu.Lock()
+				pinned := proxmox.Machine{UUID: uuid, Volume: vol, Digest: digest}
+				mu.Unlock()
+				mac, err := client.GuestMAC(t.Context(), plan, pinned)
+				if err != nil || mac != "52:54:00:ab:cd:02" {
+					t.Fatal(mac, err)
+				}
+				mu.Lock()
+				sourceMAC = mac
+				mu.Unlock()
+				if _, err = client.GuestMAC(t.Context(), plan, pinned); err != provider.ErrConflict {
+					t.Fatal("accepted cloned MAC", err)
+				}
 				binding = testIdentification(t, dir, cfg, plan, srv, id, certificate, func(mode string) {
 					mu.Lock()
 					defer mu.Unlock()

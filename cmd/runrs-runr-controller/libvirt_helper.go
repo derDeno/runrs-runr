@@ -30,6 +30,7 @@ type helperRequest struct {
 	Members []string
 }
 type helperReply struct {
+	MAC                  string            `json:",omitempty"`
 	Catalog              *provider.Catalog `json:",omitempty"`
 	Version              int
 	Action, UUID, Result string
@@ -123,6 +124,8 @@ func (q helperRequest) handle(ctx context.Context, root string, m *managedServer
 		err = c.VerifyTemplate(ctx)
 	case "inspect":
 		r.Observation, err = c.Inspect(ctx, q.Ref)
+	case "mac":
+		r.MAC, err = c.GuestMAC(ctx, q.Change.InstanceRequest)
 	case "identity":
 		r.Identity, err = c.Identity(ctx, q.Change.InstanceRequest)
 	case "create":
@@ -226,6 +229,10 @@ func (v *remoteVM) VerifyTemplate(ctx context.Context) error {
 func (v *remoteVM) Inspect(ctx context.Context, ref provider.InstanceRef) (provider.Observation, error) {
 	r, e := v.call(ctx, helperRequest{Action: "inspect", Ref: ref})
 	return r.Observation, e
+}
+func (v *remoteVM) GuestMAC(ctx context.Context, i provider.InstanceRequest) (string, error) {
+	r, err := v.call(ctx, helperRequest{Action: "mac", Change: provider.ChangeRequest{InstanceRequest: i}})
+	return r.MAC, err
 }
 func (v *remoteVM) Identity(ctx context.Context, i provider.InstanceRequest) (bootstrap.Identity, error) {
 	r, e := v.call(ctx, helperRequest{Action: "identity", Change: provider.ChangeRequest{InstanceRequest: i}})

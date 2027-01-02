@@ -210,7 +210,11 @@ func (p kvmPlan) operate(ctx context.Context, c provider.Provider, j pool.Clones
 	if job.RequestID != approval || !bytes.Equal(raw, job.Plan) || job.Generation != 1 {
 		return nil, provider.ErrConflict
 	}
-	pending, err := j.PendingPilot(ctx, job)
+	var limits provider.Lifecycle
+	if w != nil {
+		limits = w.item.Lifecycle
+	}
+	pending, err := j.PendingPilot(ctx, job, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -295,13 +299,18 @@ func (p kvmPlan) operate(ctx context.Context, c provider.Provider, j pool.Clones
 				return nil, err
 			}
 		}
-		req, err := j.BeginPilotAction(ctx, job, action)
+		req, err := j.BeginPilotAction(ctx, job, action, limits)
 		if err != nil {
 			return nil, err
 		}
 		pending = &pool.PilotAction{ID: req, Action: action}
 		if !confirmed {
 			r.RequestID = req
+			if w != nil {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, w.item.Lifecycle.ActionTimeout(action))
+				defer cancel()
+			}
 			op, err := call(ctx, r)
 			if err != nil || op.Task != nil {
 				return nil, errors.Join(provider.ErrUnknown, err)
@@ -329,7 +338,7 @@ func (p kvmPlan) session(ctx context.Context, c localVM, j pool.Clones, job pool
 		return nil
 	}
 	return runIsolatedPilot(ctx, j, job, cfg, data, action, p.route, verify, func(cert tls.Certificate, observer *github.Observer, operator *control.Store, gh *github.Pilot) error {
-		read := func() (bootstrap.Identity, error) { return c.Identity(ctx, r) }
+		read := func(ctx context.Context) (bootstrap.Identity, error) { return c.Identity(ctx, r) }
 		// This domain has only the identity port, never a guest agent file channel.
 		isolated := func(ctx context.Context) (bool, error) { err := verify(ctx); return err == nil, err }
 		return serveBoundGuest(ctx, j, job, cfg, data, cert, observer, operator, gh, nil, guestChecks{identity: read, locked: isolated, running: verify})

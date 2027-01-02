@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"time"
@@ -23,9 +25,11 @@ var errManifest = errors.New("Check the template requirements, binary checksums 
 var errTrial = errors.New("Run a template test and wait for a successful check and verified deletion before approval.")
 
 type templateManifest struct {
-	Trust                             host.GuestTrust `json:",omitempty"`
-	FreeRAMMiB                        int             `json:",omitempty"`
-	Timezone                          string          `json:",omitempty"`
+	Checks                            host.GuestChecks `json:",omitzero"`
+	GuestCIDR                         string           `json:",omitempty"`
+	Trust                             host.GuestTrust  `json:",omitempty"`
+	FreeRAMMiB                        int              `json:",omitempty"`
+	Timezone                          string           `json:",omitempty"`
 	CPUs, MemoryMiB, DiskGiB, FreeMiB int
 	Git, Curl, JQ, Tar, Unzip, Node   bool
 	AgentSHA256, RunnerSHA256         string
@@ -36,6 +40,15 @@ func validHash(s string) bool {
 	return err == nil && len(s) == 64 && s == strings.ToLower(s)
 }
 func (m templateManifest) valid(limit int) bool {
+	if !m.Checks.Valid() {
+		return false
+	}
+	if m.GuestCIDR != "" {
+		prefix, err := netip.ParsePrefix(m.GuestCIDR)
+		if !m.Checks.Network || err != nil || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
+			return false
+		}
+	}
 	if !m.Trust.Valid() || !host.ValidGuestTimezone(m.Timezone) || m.FreeRAMMiB != 0 && (m.FreeRAMMiB < 256 || m.FreeRAMMiB >= m.MemoryMiB) {
 		return false
 	}
@@ -64,7 +77,7 @@ func (m *managedServer) saveManifest(r *http.Request, next *managedConfig, p vmP
 			return errVMBusy
 		}
 	}
-	for _, key := range []string{"git", "curl", "jq", "tar", "unzip", "nodejs"} {
+	for _, key := range []string{"root_fs", "network_check", "dhcp", "github_tls", "git", "curl", "jq", "tar", "unzip", "nodejs"} {
 		if r.PostForm.Has(key) && value(r, key) != "yes" {
 			return errManifest
 		}
@@ -72,6 +85,8 @@ func (m *managedServer) saveManifest(r *http.Request, next *managedConfig, p vmP
 	spec := templateManifest{CPUs: numberField(r, "min_cpu"), MemoryMiB: numberField(r, "min_ram"), DiskGiB: numberField(r, "min_disk"), FreeMiB: numberField(r, "free_disk"),
 		Git: value(r, "git") == "yes", Curl: value(r, "curl") == "yes", JQ: value(r, "jq") == "yes", Tar: value(r, "tar") == "yes", Unzip: value(r, "unzip") == "yes", Node: value(r, "nodejs") == "yes",
 		AgentSHA256: strings.ToLower(value(r, "agent_sha256")), RunnerSHA256: strings.ToLower(value(r, "runner_sha256"))}
+	spec.Checks = host.GuestChecks{RootFS: value(r, "root_fs") == "yes", Network: value(r, "network_check") == "yes", DHCP: value(r, "dhcp") == "yes", GitHub: value(r, "github_tls") == "yes"}
+	spec.GuestCIDR = value(r, "guest_cidr")
 	spec.Trust = host.GuestTrust(value(r, "trust"))
 	spec.Timezone = value(r, "timezone")
 	if r.PostForm.Has("free_ram") {
@@ -95,16 +110,18 @@ func (m *managedServer) saveManifest(r *http.Request, next *managedConfig, p vmP
 }
 
 type templateCheck struct {
-	Key  string
-	Spec templateManifest
-	Test bool
+	DiskGiB     int
+	ExpectedMAC string
+	Key         string
+	Spec        templateManifest
+	Test        bool
 }
 
 func (p vmProvider) checkFor(item pool.Config) *templateCheck {
 	if p.Manifest == nil {
 		return nil
 	}
-	return &templateCheck{item.ManifestKey, *p.Manifest, item.TemplateTest}
+	return &templateCheck{Key: item.ManifestKey, Spec: *p.Manifest, Test: item.TemplateTest, DiskGiB: item.Resources.DiskGiB}
 }
 
 func (c templateCheck) evaluate(r host.GuestReport, want host.GuestManifest, now time.Time) string {
@@ -138,21 +155,69 @@ func (c templateCheck) evaluate(r host.GuestReport, want host.GuestManifest, now
 	case m.Node && !p.Node:
 		return "Missing Node.js"
 	}
+	return c.validateSystem(p.Validation)
+}
+
+func (c templateCheck) validateSystem(v host.GuestValidation) string {
+	checks := c.Spec.Checks
+	if checks.RootFS {
+		if c.DiskGiB < 2 || v.DiskBytes != uint64(c.DiskGiB)<<30 {
+			return "Guest system disk size mismatch"
+		}
+		if v.OffsetBytes == 0 || v.OffsetBytes >= v.DiskBytes || v.PartitionBytes > v.DiskBytes-v.OffsetBytes || v.DiskBytes-v.OffsetBytes-v.PartitionBytes > 16<<20 {
+			return "Root partition did not grow"
+		}
+		if v.PartitionBytes < 1<<30 || v.FilesystemBytes > v.PartitionBytes || v.PartitionBytes-v.FilesystemBytes >= 65536 {
+			return "Root filesystem did not grow"
+		}
+	}
+	if checks.Network {
+		ip, err := netip.ParseAddr(v.IP)
+		if err != nil || !ip.IsGlobalUnicast() || ip.Is4In6() || ip.Zone() != "" {
+			return "Invalid guest address"
+		}
+		if c.Spec.GuestCIDR != "" {
+			prefix, err := netip.ParsePrefix(c.Spec.GuestCIDR)
+			if err != nil || !prefix.Contains(ip) {
+				return "Guest address outside approved network"
+			}
+		}
+		mac, err := net.ParseMAC(v.MAC)
+		if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" || mac.String() != c.ExpectedMAC {
+			return "Guest MAC does not match provider"
+		}
+		if checks.DHCP && !v.DHCP {
+			return "DHCP address not confirmed"
+		}
+	}
+	if checks.GitHub {
+		if !v.DNS {
+			return "GitHub name resolution failed"
+		}
+		if !v.TLS {
+			return "GitHub TLS connection failed"
+		}
+	}
 	return "Passed"
 }
 
 type templateMetrics struct {
-	Docker, Sudo    bool
-	Timezone        string `json:",omitempty"`
-	FreeRAMMiB      uint64
-	CPUs            int
-	RAMMiB, FreeMiB uint64
-	Tools           []string
+	DiskMiB, PartitionMiB, FilesystemMiB uint64
+	Network, DHCP, DNS, TLS              bool
+	Docker, Sudo                         bool
+	Timezone                             string `json:",omitempty"`
+	FreeRAMMiB                           uint64
+	CPUs                                 int
+	RAMMiB, FreeMiB                      uint64
+	Tools                                []string
 }
 
 func observedTemplate(r host.GuestReport) templateMetrics {
 	var out templateMetrics
 	if p := r.Probe; p != nil {
+		v := p.Validation
+		out.DiskMiB, out.PartitionMiB, out.FilesystemMiB = v.DiskBytes>>20, v.PartitionBytes>>20, v.FilesystemBytes>>20
+		out.DHCP, out.DNS, out.TLS = v.DHCP, v.DNS, v.TLS
 		out.Docker, out.Sudo = r.Docker, r.Sudo
 		if host.ValidGuestTimezone(p.Timezone) {
 			out.Timezone = p.Timezone
@@ -184,24 +249,53 @@ func (c templateCheck) run(ctx context.Context, s *host.GuestStream, db *sql.DB,
 			result = "Unexpected guest privileges"
 		case initial.Manifest != want || initial.ID != "" || initial.Phase != "" || initial.Probe != nil || initial.CacheResult != "" || initial.ExitCode != 0:
 			result = "Guest manifest mismatch"
-		case s.Send(host.GuestReply{Probe: true, Timezone: c.Spec.Timezone}) == nil && s.Receive(&r, 30*time.Second) == nil:
+		case s.Send(host.GuestReply{Probe: true, Timezone: c.Spec.Timezone, Checks: c.Spec.Checks}) == nil && s.Receive(&r, 30*time.Second) == nil:
 			result = c.evaluate(r, want, time.Now())
 		}
 	}
-	metrics, _ := json.Marshal(observedTemplate(r))
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	res, err := db.ExecContext(write, `UPDATE vm_instances SET template_metrics=?,manifest_key=?,template_result=?,template_checked_at=? WHERE instance_id=? AND generation=? AND state='running' AND consumed_at IS NULL AND template_test=? AND (manifest_key=? OR manifest_key='' AND template_test=0) AND template_result='' AND NOT EXISTS(SELECT 1 FROM vm_guest_access WHERE instance_id=vm_instances.instance_id)`, string(metrics), c.Key, result, time.Now().UnixMilli(), job.InstanceID, job.Generation, c.Test, c.Key)
-	if err != nil {
+	if err := c.record(ctx, db, job, r, result); err != nil {
 		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 || result != "Passed" {
-		return errManifest
 	}
 	if c.Test {
 		return s.Send(host.GuestReply{ProbeDone: true})
 	}
 	return s.Send(host.GuestReply{})
+}
+
+func (c templateCheck) record(ctx context.Context, db *sql.DB, job pool.PilotClone, r host.GuestReport, result string) error {
+	measured := observedTemplate(r)
+	macKey := ""
+	if result == "Passed" && c.Spec.Checks.Network {
+		measured.Network = true
+		macKey = fmt.Sprintf("%x", sha256.Sum256([]byte(c.ExpectedMAC)))
+	}
+	metrics, _ := json.Marshal(measured)
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	record := func() (int64, error) {
+		res, err := db.ExecContext(write, `UPDATE vm_instances SET guest_mac_hash=?,template_metrics=?,manifest_key=?,template_result=?,template_checked_at=? WHERE instance_id=? AND generation=? AND state='running' AND consumed_at IS NULL AND template_test=? AND (manifest_key=? OR manifest_key='' AND template_test=0) AND template_result='' AND NOT EXISTS(SELECT 1 FROM vm_guest_access WHERE instance_id=vm_instances.instance_id)
+AND (?='' OR NOT EXISTS(SELECT 1 FROM vm_instances WHERE state!='deleted' AND guest_mac_hash!='' AND guest_mac_hash=?))`, macKey, string(metrics), c.Key, result, time.Now().UnixMilli(), job.InstanceID, job.Generation, c.Test, c.Key, macKey, macKey)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	}
+	// Claim the MAC in the same statement as the successful probe. An
+	// unresolved or quarantined VM keeps its claim until verified deletion.
+	n, err := record()
+	if err == nil && n == 0 && macKey != "" {
+		macKey, result = "", "Guest MAC already in use"
+		measured.Network = false
+		metrics, _ = json.Marshal(measured)
+		n, err = record()
+	}
+	if err != nil {
+		return err
+	}
+	if n != 1 || result != "Passed" {
+		return errManifest
+	}
+	return nil
 }
 
 type templateTrial struct {

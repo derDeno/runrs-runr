@@ -32,6 +32,8 @@ type GuestPilot struct {
 }
 
 type GuestConfig struct {
+	PickupTimeout  time.Duration `json:"-"`
+	JobTimeout     time.Duration `json:"-"`
 	GitHubConfig   string
 	Cache          host.GuestCachePolicy
 	PoolLimit      int
@@ -61,6 +63,10 @@ func NewGuestPilot(db *sql.DB, operator *control.Store, gh gitHub, cfg GuestConf
 	g := &GuestPilot{cache: cfg.Cache, binding: b, manifest: cfg.Manifest, installation: cfg.InstallationID, profile: cfg.Profile, record: host.HostRecord{Name: name, Generation: b.Generation, Enrollment: "enrolled"}}
 	g.s = &Scheduler{db: db, operator: operator, github: gh, hosts: g, relay: g, now: time.Now, log: slog.Default(), sent: map[string]bool{}, backoff: map[int64]time.Time{},
 		config: Config{Hosts: map[string][]string{name: {cfg.Profile}}, Profiles: map[string]Profile{cfg.Profile: cfg.Budget}, ParallelPerHost: 1, idle: 2 * time.Minute}}
+	if cfg.PickupTimeout > 0 {
+		g.s.config.idle = cfg.PickupTimeout
+	}
+	g.s.guestJobLimit = cfg.JobTimeout
 	g.s.guestGate = func(ctx context.Context) error {
 		if gate == nil || g.sent || !g.s.now().Before(b.ExpiresAt) {
 			return errors.New("guest authorization expired")

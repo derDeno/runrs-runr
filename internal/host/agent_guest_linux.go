@@ -105,6 +105,9 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 		if err := stream.Receive(&reply, 40*time.Second); err != nil {
 			return err
 		}
+		if !reply.Checks.Valid() || reply.Checks != (GuestChecks{}) && !reply.Probe {
+			return errors.New("invalid guest checks")
+		}
 		if reply.Timezone != "" && (!reply.Probe || !ValidGuestTimezone(reply.Timezone)) {
 			return errors.New("invalid guest timezone")
 		}
@@ -121,6 +124,7 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 			timezone = reply.Timezone
 			report.Probe = probeTemplate(manifest.RunnerDir)
 			report.Probe.Timezone = timezone
+			report.Probe.Validation = validateGuest(ctx, reply.Checks, manifest.RunnerDir, c.LocalAddr())
 			continue
 		}
 		report.CacheResult = ""

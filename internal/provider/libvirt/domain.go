@@ -86,6 +86,9 @@ type domainXML struct {
 		} `xml:"source"`
 	} `xml:"devices>disk"`
 	NICs []struct {
+		MAC struct {
+			Address string `xml:"address,attr"`
+		} `xml:"mac"`
 		Source struct {
 			Network string `xml:"network,attr"`
 		} `xml:"source"`
@@ -304,4 +307,23 @@ func (p *Client) Identity(ctx context.Context, r provider.InstanceRequest) (boot
 		return empty, bootstrap.ErrIdentity
 	}
 	return bootstrap.Parse(line[:len(line)-1], r.Instance.UUID)
+}
+
+func (p *Client) GuestMAC(ctx context.Context, r provider.InstanceRequest) (string, error) {
+	if err := p.verify(ctx, r, true); err != nil {
+		return "", err
+	}
+	raw, err := p.run(ctx, "dumpxml", p.cfg.UUID)
+	if err != nil {
+		return "", err
+	}
+	var d domainXML
+	if xml.Unmarshal([]byte(raw), &d) != nil || d.UUID != p.cfg.UUID || d.Metadata.Owner != marker(r.Instance) || len(d.NICs) != 1 || d.NICs[0].Source.Network != p.cfg.Resources.Network {
+		return "", provider.ErrConflict
+	}
+	mac, err := net.ParseMAC(d.NICs[0].MAC.Address)
+	if err != nil || len(mac) != 6 {
+		return "", provider.ErrConflict
+	}
+	return mac.String(), nil
 }

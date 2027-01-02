@@ -308,6 +308,15 @@ func TestInventoryAndHardware(t *testing.T) {
 	if _, err := c.Start(t.Context(), provider.InstanceRequest{RequestID: "start", Instance: v}); err != nil {
 		t.Fatal(err)
 	}
+	v.Running = true
+	identity := provider.InstanceRequest{RequestID: "mac", Instance: v}
+	if _, err := c.GuestMAC(t.Context(), identity); err == nil {
+		t.Fatal("missing MAC")
+	}
+	f.live = strings.Replace(f.live, `<interface type="network">`, `<interface type="network"><mac address="52:54:00:ab:cd:01"/>`, 1)
+	if mac, err := c.GuestMAC(t.Context(), identity); err != nil || mac != "52:54:00:ab:cd:01" {
+		t.Fatal(mac, err)
+	}
 	if !strings.Contains(f.live, `<cpu mode="host-passthrough"><topology sockets="2" cores="1" threads="1"/>`) {
 		t.Fatal(f.live)
 	}

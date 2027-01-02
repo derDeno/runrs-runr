@@ -441,6 +441,8 @@ The [guest trust guide](docs/gast-vertrauen.md) covers Docker and sudo in dispos
 
 Use **Read provider inventory** in Infrastructure → Providers to compare visible targets. **Choose automatically** fills in a proposed placement for review. The [inventory and hardware guide](docs/provider-inventar.md) explains how to select a template, set socket topology, require the Proxmox NIC firewall flag and leave free space for other workloads.
 
+Automatic pools support [VM renewal and per-stage time limits](docs/vm-pools-web.md#vm-lebenszyklus-und-zeitlimits). Reserve and VM age limits prevent new assignments after expiry. Set the separate job runtime limit only if the controller should stop an active runner.
+
 ## Additional VM pilots
 
 The managed controller supports [local and remote libvirt/KVM pools](docs/libvirt-pilot.md#webverwaltung-und-automatische-skalierung) alongside Proxmox. On a Linux KVM host with virsh, set `RUNRS_LIBVIRT_ROOT` to a dedicated directory containing `templates` and `pools`. For [remote hosts](docs/libvirt-pilot.md#remote-kvm-über-ssh), set `RUNRS_LIBVIRT_REMOTES` on the controller and run the same controller binary as a restricted SSH helper on each host. Check and approve the RAW template in Infrastructure before enabling automatic scaling.

@@ -37,6 +37,8 @@ class VersionRules(unittest.TestCase):
             ("internal/bootstrap/guest/guest.go", {"agent"}),
             ("internal/host/agent_guest_linux.go", {"agent"}),
             ("examples/runrs-runr-guest.service", {"agent"}),
+            ("examples/runrs-grow-root.service", {"agent"}),
+            ("examples/runrs-grow-root.sh", {"agent"}),
             ("internal/host/guest_protocol.go", {"agent", "controller"}),
             ("internal/scheduler/guest.go", {"controller"}),
             ("internal/provider/simulation/simulation.go", {"controller"}),

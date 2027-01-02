@@ -29,6 +29,7 @@ type localVM interface {
 	Spec() provider.Spec
 	VerifyTemplate(context.Context) error
 	Identity(context.Context, provider.InstanceRequest) (bootstrap.Identity, error)
+	GuestMAC(context.Context, provider.InstanceRequest) (string, error)
 }
 
 func (m *managedServer) localClient(cfg libvirt.Config) (localVM, error) {

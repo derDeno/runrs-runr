@@ -5,6 +5,7 @@ import Button from 'primevue/button'
 import SettingsDialog from './SettingsDialog.vue'
 import ActionButton from './ActionButton.vue'
 import EditButton from './EditButton.vue'
+import { admissionReasons, lifecycleFields } from './lifecycle'
 import { trustName } from './guestTrust'
 import TemplateManifest from './TemplateManifest.vue'
 import LibvirtForm from './LibvirtForm.vue'
@@ -80,9 +81,13 @@ function actions(vm: VMInstance) {
   if (!p || (!p.Automatic && vm.ID !== p.InstanceID)) return []
   const session =
     vm.Progress &&
-    ['Checking template', 'Guest connected', 'Waiting for guest', 'Remove guest file access'].includes(
-      vm.Progress,
-    )
+    [
+      'Waiting for runner shutdown',
+      'Checking template',
+      'Guest connected',
+      'Waiting for guest',
+      'Remove guest file access',
+    ].includes(vm.Progress)
   if (session) return ['cancel']
   if (p.Kind === 'libvirt' || vm.AccessPending) return []
   if (p.Automatic && (p.Enabled || p.Draining)) return []
@@ -421,11 +426,17 @@ function ask(op: string) {
           <span v-if="p.Resources.RequireFirewall">{{ t('NIC firewall') }}</span>
           <span>{{ p.Resources.MemoryMiB }} MiB RAM</span>
           <span>{{ p.Resources.DiskGiB }} GiB</span>
-          <span>{{ p.CloneSeconds }} s</span>
+          <span>{{ t('Clone timeout (seconds)') }} {{ p.CloneSeconds }}</span>
           <strong v-if="p.GuestTrust">{{ trustName(p.GuestTrust) }}</strong>
           <strong v-if="p.TemplateTest">{{ t('Template test without JIT') }}</strong>
           <span v-else-if="p.Automatic">{{ t('Priority') }} {{ p.Priority ?? 0 }}</span>
           <span>{{ t('Maximum instances') }} {{ p.MaxInstances }}</span>
+        </p>
+        <p v-if="p.Lifecycle" class="items">
+          <strong>{{ t('VM lifecycle and time limits') }}</strong>
+          <template v-for="[key, title] in lifecycleFields" :key="key">
+            <span v-if="p.Lifecycle[key]">{{ t(title) }} {{ p.Lifecycle[key] }} s</span>
+          </template>
         </p>
         <p v-if="p.Automatic" class="items">
           <strong>{{ t('Maximum allocation') }}</strong>
@@ -565,6 +576,10 @@ function ask(op: string) {
           </span>
           <span v-if="vm.PoolRevision">{{ t('Pool revision') }} {{ vm.PoolRevision }}</span>
           <span>{{ new Date(vm.Created).toLocaleString() }}</span>
+          <span v-if="vm.AdmissionUntil && vm.AdmissionLimit">
+            {{ t('Admission deadline') }} ({{ t(admissionReasons[vm.AdmissionLimit]) }})
+            {{ new Date(vm.AdmissionUntil).toLocaleString() }}
+          </span>
           <span v-if="vm.Seen">{{ t('Last seen') }} {{ new Date(vm.Seen).toLocaleString() }}</span>
         </div>
         <div v-if="timings(vm).length" class="items">

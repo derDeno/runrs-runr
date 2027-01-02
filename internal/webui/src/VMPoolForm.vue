@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { lifecycleFields } from './lifecycle'
 import { trustName } from './guestTrust'
 import { computed, ref, watch } from 'vue'
 import { t } from './store'
@@ -269,6 +270,32 @@ const conflict = computed(
         />
       </label>
     </div>
+    <details :open="!!item?.Lifecycle">
+      <summary>{{ t('VM lifecycle and time limits') }}</summary>
+      <p>
+        {{
+          t(
+            'Enter seconds or leave blank for the default. Expired VMs are replaced as needed. Only the job runtime limit stops an active job.',
+          )
+        }}
+      </p>
+      <div class="grid">
+        <label v-for="[key, title, min, max] in lifecycleFields" :key="key">
+          {{ t(title) }} ({{ min }}–{{ max }} s)
+          <input
+            type="number"
+            :name="key.toLowerCase() + '_seconds'"
+            :min="min"
+            :max="max"
+            :value="item?.Lifecycle?.[key] || ''"
+            :placeholder="t('Default')"
+          />
+        </label>
+      </div>
+      <small>
+        {{ t('Reserve age cannot exceed VM age. Existing session and identity limits still apply.') }}
+      </small>
+    </details>
     <small v-if="provider && !local">VMID {{ provider.VMID }} – {{ provider.VMID + slots - 1 }}</small>
   </template>
   <template v-else-if="!testOnly">

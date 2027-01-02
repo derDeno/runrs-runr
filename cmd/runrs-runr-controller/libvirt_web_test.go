@@ -26,6 +26,9 @@ func (f kvmFixture) Spec() provider.Spec {
 	return c.Spec()
 }
 func (f kvmFixture) VerifyTemplate(context.Context) error { return nil }
+func (f kvmFixture) GuestMAC(context.Context, provider.InstanceRequest) (string, error) {
+	return "52:54:00:ab:cd:01", nil
+}
 func (f kvmFixture) Identity(context.Context, provider.InstanceRequest) (bootstrap.Identity, error) {
 	return bootstrap.Identity{}, bootstrap.ErrIdentity
 }
@@ -131,6 +134,13 @@ func webKVM(t *testing.T, remote, trial bool) {
 	form := url.Values{"provider": {"kvm"}, "installation": {"100"}, "group": {"10"}, "label": {"rr-vm-local"}, "cores": {"2"}, "memory": {"4096"}, "disk": {"32"}, "max_instances": {"3"}, "max_creating": {"2"}, "min_ready": {"1"}, "idle_seconds": {"60"}, "clone_seconds": {"900"}, "priority": {"60"}}
 	call("preview", "medium", 0, form, errVMInvalid)
 	form.Set("automatic", "yes")
+	form.Set("lifetime_seconds", "600")
+	form.Set("ready_seconds", "601")
+	call("preview", "medium", 0, form, errVMInvalid)
+	form.Set("ready_seconds", "60")
+	form.Set("boot_seconds", "31")
+	form.Set("registration_seconds", "100")
+	form.Set("disposal_seconds", "47")
 	call("preview", "medium", 0, form, nil)
 	call("activate", "medium", 1, nil, nil)
 	if err = m.policy.Change(ctx, control.Audit{Actor: "admin", Action: "resume"}, func(s *control.Settings) error { s.StartsPaused = false; return nil }); err != nil {
@@ -175,6 +185,58 @@ func webKVM(t *testing.T, remote, trial bool) {
 	}
 	if got := list(); len(got) != 1 || got[0].id != first.id || got[0].state != "prepared" {
 		t.Fatal("did not recover copy", got)
+	}
+	// Simulate elapsed time on disk so a freshly constructed worker uses
+	// the original deadline, even when minReady still calls for this slot.
+	worker = m.scaleGroups(a)[scope][0]
+	if worker.item.Lifecycle.Ready != 60 || list()[0].prepared <= 0 {
+		t.Fatal("missing lifecycle", worker.item.Lifecycle)
+	}
+	if _, err = a.clones.DB.ExecContext(ctx, "UPDATE vm_operations SET started_at=started_at-61000,finished_at=finished_at-61000 WHERE instance_id=?", first.id); err != nil {
+		t.Fatal(err)
+	}
+	stale, e := a.clones.Pilot(ctx, first.id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = a.clones.BeginPilotAction(ctx, stale, "start", worker.item.Lifecycle); e != provider.ErrConflict {
+		t.Fatal("admitted expired reserve", e)
+	}
+	if e = worker.tick(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e = worker.tick(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if got := list(); len(got) != 1 || got[0].id == first.id || got[0].state != "prepared" {
+		t.Fatal("reserve not renewed", got)
+	}
+	if got, e := a.clones.Pilot(ctx, first.id); e != nil || got.State != "deleted" {
+		t.Fatal("old reserve not deleted", got.State, e)
+	}
+	// A fresh reserve can also age out at the lifetime boundary even
+	// when its preparation just completed. Check the displayed clock too.
+	fresh := list()[0]
+	if _, err = a.clones.DB.ExecContext(ctx, "UPDATE vm_operations SET started_at=started_at-601000 WHERE instance_id=?", fresh.id); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, instance := range m.infrastructure(ctx).Instances {
+		if instance.ID == fresh.id {
+			found = instance.AdmissionLimit == "lifetime" && instance.AdmissionUntil == instance.Created+600000
+		}
+	}
+	if !found {
+		t.Fatal("incorrect lifetime deadline")
+	}
+	if err = worker.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = worker.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); len(got) != 1 || got[0].id == fresh.id {
+		t.Fatal("expired VM reused", got)
 	}
 	if err = worker.balance(ctx, 5); err != nil {
 		t.Fatal(err)

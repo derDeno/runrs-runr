@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/derDeno/runrs-runr/internal/pool"
+	"github.com/derDeno/runrs-runr/internal/provider"
 	"github.com/derDeno/runrs-runr/internal/provider/proxmox"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
 )
@@ -144,7 +145,7 @@ func testGuestAccess(t *testing.T, dir string, plan proxmox.Preview, ca, endpoin
 	if err := read(ctx); err == nil || !f.granted.Load() {
 		t.Fatal("unconfirmed removal accepted")
 	}
-	if _, err := j.BeginPilotAction(ctx, job, "stop"); err == nil {
+	if _, err := j.BeginPilotAction(ctx, job, "stop", provider.Lifecycle{}); err == nil {
 		t.Fatal("power change allowed with open grant")
 	}
 	if err := j.DB.Close(); err != nil {

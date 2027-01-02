@@ -32,7 +32,8 @@ type nativeConfig struct {
 	Bootstrap bootstrapConfig
 }
 type guestChecks struct {
-	identity func() (bootstrap.Identity, error)
+	mac      func(context.Context) (string, error)
+	identity func(context.Context) (bootstrap.Identity, error)
 	locked   func(context.Context) (bool, error)
 	running  func(context.Context) error
 }
@@ -102,7 +103,7 @@ func runIsolatedPilot(ctx context.Context, journal pool.Clones, job pool.PilotCl
 
 func nativeSession(ctx context.Context, journal pool.Clones, c *proxmox.Client, p proxmox.Preview, pinned proxmox.Machine, job pool.PilotClone, cfg pveConfig, data string, cert tls.Certificate, observer *github.Observer, operator *control.Store, gh *github.Pilot, view *webGuest) error {
 	automated := view != nil && view.access != nil
-	readIdentity := func() (bootstrap.Identity, error) {
+	readIdentity := func(ctx context.Context) (bootstrap.Identity, error) {
 		if !automated {
 			return c.GuestIdentity(ctx, p, pinned)
 		}
@@ -117,7 +118,7 @@ func nativeSession(ctx context.Context, journal pool.Clones, c *proxmox.Client, 
 		}
 		return c.GuestFilesLocked(ctx, p.Target.VMID)
 	}
-	return serveBoundGuest(ctx, journal, job, nativeConfig{cfg.Native, cfg.Bootstrap}, data, cert, observer, operator, gh, view, guestChecks{identity: readIdentity, locked: checkRights, running: func(ctx context.Context) error {
+	return serveBoundGuest(ctx, journal, job, nativeConfig{cfg.Native, cfg.Bootstrap}, data, cert, observer, operator, gh, view, guestChecks{mac: func(ctx context.Context) (string, error) { return c.GuestMAC(ctx, p, pinned) }, identity: readIdentity, locked: checkRights, running: func(ctx context.Context) error {
 		_, err := c.VerifyAction(ctx, p, pinned, "start")
 		return err
 	}})
@@ -125,7 +126,20 @@ func nativeSession(ctx context.Context, journal pool.Clones, c *proxmox.Client, 
 
 func serveBoundGuest(ctx context.Context, journal pool.Clones, job pool.PilotClone, cfg nativeConfig, data string, cert tls.Certificate, observer *github.Observer, operator *control.Store, gh *github.Pilot, view *webGuest, checks guestChecks) error {
 	n := cfg.Native
-	id, err := checks.identity()
+	admit := ctx
+	if view != nil {
+		n.PickupTimeout = time.Duration(view.limits.Pickup) * time.Second
+		n.JobTimeout = time.Duration(view.limits.Job) * time.Second
+		if until, _ := view.limits.AdmissionDeadline("running", job.Created, job.Prepared, job.Started); until != 0 {
+			var cancel context.CancelFunc
+			admit, cancel = context.WithDeadline(ctx, time.UnixMilli(until))
+			defer cancel()
+			if err := admit.Err(); err != nil {
+				return err
+			}
+		}
+	}
+	id, err := checks.identity(admit)
 	if err != nil {
 		return err
 	}
@@ -138,14 +152,14 @@ func serveBoundGuest(ctx context.Context, journal pool.Clones, job pool.PilotClo
 	if view != nil && view.listener != nil {
 		accept = view.listener.accept
 	}
-	conn, err := accept(ctx, cfg.Bootstrap.Listen, cert, id)
+	conn, err := accept(admit, cfg.Bootstrap.Listen, cert, id)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 	interrupt := context.AfterFunc(ctx, func() { conn.Close() })
 	defer interrupt()
-	current, err := checks.identity()
+	current, err := checks.identity(admit)
 	if err != nil {
 		return err
 	}
@@ -156,7 +170,12 @@ func serveBoundGuest(ctx context.Context, journal pool.Clones, job pool.PilotClo
 	if limit := time.Now().Add(5 * time.Minute); expiry.After(limit) {
 		expiry = limit
 	}
-	binding, err := registry.BindGuest(ctx, job.InstanceID, job.Generation, job.RequestID, id, expiry)
+	// The single-use binding also gates the last check before JIT delivery.
+	// The running session retains its independent context after launch.
+	if limit, ok := admit.Deadline(); ok && limit.Before(expiry) {
+		expiry = limit
+	}
+	binding, err := registry.BindGuest(admit, job.InstanceID, job.Generation, job.RequestID, id, expiry)
 	if err != nil {
 		return err
 	}
@@ -171,6 +190,15 @@ func serveBoundGuest(ctx context.Context, journal pool.Clones, job pool.PilotClo
 		}
 		if err := checks.running(ctx); err != nil {
 			return err
+		}
+		if view != nil && view.check != nil && view.check.Spec.Checks.Network {
+			if checks.mac == nil || view.check.ExpectedMAC == "" {
+				return errVMConflict
+			}
+			mac, err := checks.mac(ctx)
+			if err != nil || mac != view.check.ExpectedMAC {
+				return errVMConflict
+			}
 		}
 		locked, err := checks.locked(ctx)
 		if err != nil {
@@ -202,12 +230,17 @@ func serveBoundGuest(ctx context.Context, journal pool.Clones, job pool.PilotClo
 	}
 	slog.Info("native guest bound", "instance", binding.InstanceID, "generation", binding.Generation, "fingerprint", binding.Fingerprint)
 	stream := host.NewGuestStream(conn)
-	if err := waitGuestLock(ctx, stream, binding.ExpiresAt, checks.locked); err != nil {
+	if err := waitGuestLock(admit, stream, binding.ExpiresAt, checks.locked); err != nil {
 		return err
 	}
 	if view != nil && view.check != nil {
 		view.progress.Store("Checking template")
-		err := view.check.run(ctx, stream, journal.DB, job, n.Manifest)
+		if view.check.Spec.Checks.Network && checks.mac != nil {
+			if mac, e := checks.mac(admit); e == nil {
+				view.check.ExpectedMAC = mac
+			}
+		}
+		err := view.check.run(admit, stream, journal.DB, job, n.Manifest)
 		if err != nil || view.check.Test {
 			return err
 		}
@@ -256,9 +289,10 @@ func serveNative(ctx context.Context, stream *host.GuestStream, pilot *scheduler
 		}
 	}()
 	refreshed := false
+	receiveTimeout := 15 * time.Second
 	for {
 		var report host.GuestReport
-		if err := stream.Receive(&report, 15*time.Second); err != nil {
+		if err := stream.Receive(&report, receiveTimeout); err != nil {
 			return err
 		}
 		if view != nil {
@@ -283,6 +317,13 @@ func serveNative(ctx context.Context, stream *host.GuestStream, pilot *scheduler
 		}
 		if err := stream.Send(reply); err != nil {
 			return err
+		}
+		receiveTimeout = 15 * time.Second
+		if a := reply.Assignment; view != nil && a != nil && (a.Action == host.Cancel || a.Action == host.Stop) {
+			view.progress.Store("Waiting for runner shutdown")
+			if view.limits.Abort > 0 {
+				receiveTimeout = time.Duration(view.limits.Abort) * time.Second
+			}
 		}
 		if reply.Finished {
 			if report.ExitCode != 0 {

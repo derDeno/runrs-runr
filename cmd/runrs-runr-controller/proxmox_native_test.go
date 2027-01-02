@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"net"
 	"testing"
 	"time"
 
 	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/pool"
+	"github.com/derDeno/runrs-runr/internal/provider"
 )
 
 func TestNativePrivilegeWait(t *testing.T) {
@@ -51,5 +55,15 @@ func TestNativePrivilegeWait(t *testing.T) {
 				t.Fatal("permission check skipped")
 			}
 		})
+	}
+}
+
+func TestExpiredRegistrationDoesNotReadGuestIdentity(t *testing.T) {
+	job := pool.PilotClone{Started: time.Now().Add(-time.Minute).UnixMilli()}
+	view := &webGuest{limits: provider.Lifecycle{Registration: 30}}
+	// Empty checks must never be reached after the journaled cutoff.
+	err := serveBoundGuest(t.Context(), pool.Clones{}, job, nativeConfig{}, t.TempDir(), tls.Certificate{}, nil, nil, nil, view, guestChecks{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
 	}
 }

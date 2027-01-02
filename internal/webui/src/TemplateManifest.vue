@@ -7,9 +7,11 @@ import { t } from './store'
 import type { VMProvider } from './api'
 const { item, revision } = defineProps<{ item: VMProvider; revision: number }>()
 const editing = ref(false)
+const network = ref(false)
 const trust = ref(item.Manifest?.Trust ?? '')
 function editManifest() {
   trust.value = item.Manifest?.Trust ?? ''
+  network.value = item.Manifest?.Checks?.Network ?? false
   editing.value = true
 }
 const tools = { Git: 'git', Curl: 'curl', JQ: 'jq', Tar: 'tar', Unzip: 'unzip', Node: 'nodejs' } as const
@@ -35,6 +37,12 @@ const labels = { Git: 'Git', Curl: 'curl', JQ: 'jq', Tar: 'tar', Unzip: 'unzip',
       <span v-if="item.Manifest.Timezone">{{ item.Manifest.Timezone }}</span>
       <span>{{ item.Manifest.DiskGiB }} GiB {{ t('System disk') }}</span>
       <span>{{ item.Manifest.FreeMiB }} MiB {{ t('Free disk space') }}</span>
+      <span v-if="item.Manifest.Checks?.RootFS">{{ t('Verify ext4 expansion') }}</span>
+      <span v-if="item.Manifest.Checks?.Network">
+        {{ t('Verify IP and provider MAC') }} {{ item.Manifest.GuestCIDR }}
+      </span>
+      <span v-if="item.Manifest.Checks?.DHCP">DHCP</span>
+      <span v-if="item.Manifest.Checks?.GitHub">GitHub DNS / TLS</span>
       <template v-for="(_, key) in tools" :key="key">
         <span v-if="item.Manifest[key]">{{ labels[key] }}</span>
       </template>
@@ -71,6 +79,17 @@ const labels = { Git: 'Git', Curl: 'curl', JQ: 'jq', Tar: 'tar', Unzip: 'unzip',
       <strong v-if="item.Trial.Metrics.Docker">Docker</strong>
       <strong v-if="item.Trial.Metrics.Sudo">sudo</strong>
       <span>{{ item.Trial.Metrics.FreeMiB }} MiB {{ t('Free disk space') }}</span>
+      <span v-if="item.Trial.Metrics.DiskMiB">
+        {{ t('System disk') }} {{ item.Trial.Metrics.DiskMiB }} MiB
+      </span>
+      <span v-if="item.Trial.Metrics.PartitionMiB">
+        {{ t('Root partition') }} {{ item.Trial.Metrics.PartitionMiB }} MiB
+      </span>
+      <span v-if="item.Trial.Metrics.FilesystemMiB">ext4 {{ item.Trial.Metrics.FilesystemMiB }} MiB</span>
+      <span v-if="item.Trial.Metrics.Network">{{ t('IP and MAC verified') }}</span>
+      <span v-if="item.Trial.Metrics.DHCP">DHCP ✓</span>
+      <span v-if="item.Trial.Metrics.DNS">DNS ✓</span>
+      <span v-if="item.Trial.Metrics.TLS">TLS ✓</span>
       <span v-for="name in item.Trial.Metrics.Tools" :key="name">{{ name }}</span>
     </div>
     <p v-if="item.Kind !== 'libvirt' && !item.ACLTokenID">
@@ -180,6 +199,37 @@ const labels = { Git: 'Git', Curl: 'curl', JQ: 'jq', Tar: 'tar', Unzip: 'unzip',
         />
       </label>
     </div>
+    <strong>{{ t('Filesystem and network checks') }}</strong>
+    <label class="items">
+      <input name="root_fs" type="checkbox" value="yes" :checked="item.Manifest?.Checks?.RootFS" />
+      {{ t('Verify ext4 expansion') }}
+    </label>
+    <small>
+      {{ t('Install runrs-grow-root.service in the template. The runner must use the root filesystem.') }}
+    </small>
+    <label class="items">
+      <input name="network_check" type="checkbox" value="yes" v-model="network" />
+      {{ t('Verify IP and provider MAC') }}
+    </label>
+    <template v-if="network">
+      <label>
+        {{ t('Allowed guest subnet (optional CIDR)') }}
+        <input
+          name="guest_cidr"
+          maxlength="49"
+          placeholder="10.20.0.0/24"
+          :value="item.Manifest?.GuestCIDR"
+        />
+      </label>
+      <label class="items">
+        <input name="dhcp" type="checkbox" value="yes" :checked="item.Manifest?.Checks?.DHCP" />
+        {{ t('Require a DHCP address from systemd-networkd') }}
+      </label>
+    </template>
+    <label class="items">
+      <input name="github_tls" type="checkbox" value="yes" :checked="item.Manifest?.Checks?.GitHub" />
+      {{ t('Check DNS and direct TLS access to github.com and api.github.com') }}
+    </label>
     <p>{{ t('Required tools in the guest') }}</p>
     <div class="items">
       <label v-for="(field, key) in tools" :key="key" class="items">

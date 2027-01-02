@@ -107,6 +107,16 @@ func (w *realPool) localStep(ctx context.Context, v scaleMember, op string) erro
 		}
 	}
 	if op == "status" && v.state == "cloning" {
+		job, e := w.a.clones.Pilot(ctx, v.id)
+		if e != nil {
+			return e
+		}
+		if !w.a.clones.Now().Before(job.Deadline) {
+			if e := w.a.clones.FinishPilot(ctx, job, "quarantined", ""); e != nil {
+				return e
+			}
+			return provider.ErrUnknown
+		}
 		// Only an already committed RAW copy can finish this recorded intent.
 		op = "confirm-copy"
 	}
@@ -115,7 +125,13 @@ func (w *realPool) localStep(ctx context.Context, v scaleMember, op string) erro
 		if err != nil {
 			return err
 		}
-		pending, err := w.a.clones.PendingPilot(ctx, job)
+		pending, err := w.a.clones.PendingPilot(ctx, job, w.item.Lifecycle)
+		if err == nil && pending != nil && !w.a.clones.Now().Before(pending.Deadline) {
+			if e := w.a.clones.CompletePilotAction(ctx, job, *pending, "quarantined", job.Digest, "quarantined"); e != nil {
+				return e
+			}
+			return provider.ErrUnknown
+		}
 		if err != nil || pending == nil || (pending.Action != "start" && pending.Action != "stop") {
 			return provider.ErrUnknown
 		}
@@ -187,7 +203,7 @@ func (w *realPool) localSession(ctx context.Context, p kvmPlan, job pool.PilotCl
 	n.Cache = m.config.guestCache(w.name)
 	cfg := nativeConfig{Native: n, Bootstrap: bootstrapConfig{Listen: ":9443"}}
 	bg, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
-	g := &webGuest{check: w.p.checkFor(w.item), local: true, pool: w.name, id: job.InstanceID, listener: &m.guestPort, done: make(chan struct{}), cancel: cancel}
+	g := &webGuest{limits: w.item.Lifecycle, check: w.p.checkFor(w.item), local: true, pool: w.name, id: job.InstanceID, listener: &m.guestPort, done: make(chan struct{}), cancel: cancel}
 	g.progress.Store("Waiting for guest")
 	if m.guests == nil {
 		m.guests = map[string]*webGuest{}
@@ -203,7 +219,7 @@ func (w *realPool) localSession(ctx context.Context, p kvmPlan, job pool.PilotCl
 		}
 		return nil
 	}
-	checks := guestChecks{identity: func() (bootstrap.Identity, error) { return c.Identity(bg, r) }, running: verify,
+	checks := guestChecks{mac: func(ctx context.Context) (string, error) { return c.GuestMAC(ctx, r) }, identity: func(ctx context.Context) (bootstrap.Identity, error) { return c.Identity(ctx, r) }, running: verify,
 		locked: func(ctx context.Context) (bool, error) { err := verify(ctx); return err == nil, err }}
 	go func() {
 		defer close(g.done)
@@ -253,7 +269,7 @@ func (w realPool) inspectLocal(ctx context.Context, review bool) ([]recoveryEntr
 				return fail("Manual inspection required")
 			}
 		} else if v.pending {
-			op, e := w.a.clones.PendingPilot(ctx, job)
+			op, e := w.a.clones.PendingPilot(ctx, job, w.item.Lifecycle)
 			if review || e != nil || op == nil || !(op.Action == "start" && obs.Running || op.Action == "stop" && !obs.Running) {
 				return fail("Manual inspection required")
 			}

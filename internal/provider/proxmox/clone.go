@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 
 // Pilot binds a one-shot clone to an explicitly tested PVE release and scope.
 type Pilot struct {
+	Lifecycle                                      provider.Lifecycle `json:",omitzero"`
 	ClusterScope, Owner, InstanceID, TestedVersion string
 	FirstVMID, LastVMID                            int
 }
@@ -98,7 +100,7 @@ func (h Hardware) supported() bool {
 }
 
 func (c *Client) Preview(ctx context.Context, t Target, p Pilot) (Preview, error) {
-	if !segment.MatchString(p.Owner) || !segment.MatchString(p.InstanceID) || !segment.MatchString(p.ClusterScope) ||
+	if !p.Lifecycle.Valid() || !segment.MatchString(p.Owner) || !segment.MatchString(p.InstanceID) || !segment.MatchString(p.ClusterScope) ||
 		p.FirstVMID < 100 || p.LastVMID > 999999999 || t.VMID < p.FirstVMID || t.VMID > p.LastVMID ||
 		(t.TemplateID >= p.FirstVMID && t.TemplateID <= p.LastVMID) || !segment.MatchString(p.TestedVersion) {
 		return Preview{}, provider.ErrInvalid
@@ -219,6 +221,7 @@ func (c *Client) task(ctx context.Context, t Target, ref provider.OperationRef, 
 }
 
 type Machine struct {
+	MAC                          string `json:"-"`
 	UUID, Volume, Digest, Status string
 	Cores, MemoryMiB             int
 	Sockets                      int
@@ -299,6 +302,7 @@ func (c *Client) inspect(ctx context.Context, p Preview) (Machine, error) {
 		return Machine{}, provider.ErrConflict
 	}
 	vm.Volume, _, _ = strings.Cut(strings.TrimPrefix(disk, "file="), ",")
+	vm.MAC = nicMAC(raw)
 	vm.Sockets = h.Sockets
 	var cpu string
 	if json.Unmarshal(raw["cpu"], &cpu) == nil && (cpu == "host" || cpu == "cputype=host") {
@@ -306,4 +310,47 @@ func (c *Client) inspect(ctx context.Context, p Preview) (Machine, error) {
 	}
 	vm.Digest, vm.UUID, vm.Cores, vm.MemoryMiB, vm.DiskBytes = h.Digest, h.SourceUUID, h.Cores*h.Sockets, h.MemoryMiB, r.Inventory.TemplateDiskBytes
 	return vm, nil
+}
+
+func nicMAC(raw map[string]json.RawMessage) string {
+	var mac string
+	for key, v := range raw {
+		if !nicKey.MatchString(key) {
+			continue
+		}
+		var spec string
+		if json.Unmarshal(v, &spec) != nil {
+			return ""
+		}
+		for _, opt := range strings.Split(spec, ",") {
+			name, value, _ := strings.Cut(opt, "=")
+			switch name {
+			case "virtio", "e1000", "e1000e", "rtl8139", "vmxnet3", "macaddr":
+				parsed, err := net.ParseMAC(value)
+				if err != nil || len(parsed) != 6 || mac != "" {
+					return ""
+				}
+				mac = parsed.String()
+			}
+		}
+	}
+	return mac
+}
+
+// A full clone must not inherit its template's address.
+func (c *Client) GuestMAC(ctx context.Context, p Preview, pinned Machine) (string, error) {
+	vm, err := c.VerifyAction(ctx, p, pinned, "start")
+	if err != nil {
+		return "", err
+	}
+	var raw map[string]json.RawMessage
+	if err = c.get(ctx, "/nodes/"+p.Target.Node+"/qemu/"+strconv.Itoa(p.Target.TemplateID)+"/config", nil, &raw); err != nil {
+		return "", err
+	}
+	var digest string
+	source := nicMAC(raw)
+	if json.Unmarshal(raw["digest"], &digest) != nil || digest != p.Template.Digest || source == "" || vm.MAC == "" || vm.MAC == source {
+		return "", provider.ErrConflict
+	}
+	return vm.MAC, nil
 }

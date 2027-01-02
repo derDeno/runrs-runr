@@ -71,10 +71,25 @@ func (p GuestCachePolicy) Allows(result string) bool {
 	return p.Mode != "" && p.Valid() && (result == GuestMirror || p.Mode == "preferred" && (result == GuestUnavailable || result == GuestDisabled))
 }
 
+// GuestChecks only selects fixed local checks. There are no controller-supplied
+// command arguments, addresses or filesystem paths.
+type GuestChecks struct {
+	RootFS, Network, DHCP, GitHub bool
+}
+
+func (c GuestChecks) Valid() bool { return !c.DHCP || c.Network }
+
+type GuestValidation struct {
+	DiskBytes, OffsetBytes, PartitionBytes, FilesystemBytes uint64
+	IP, MAC                                                 string
+	DHCP, DNS, TLS                                          bool
+}
+
 // TemplateProbe is requested only before a reservation. The controller never
 // supplies executable names or paths to the guest.
 type TemplateProbe struct {
-	Timezone                                  string `json:",omitempty"`
+	Validation                                GuestValidation `json:",omitzero"`
+	Timezone                                  string          `json:",omitempty"`
 	Git, Curl, JQ, Tar, Unzip, Node, Writable bool
 	AgentSHA256, RunnerSHA256                 string
 	Unix                                      int64
@@ -90,6 +105,7 @@ type GuestReport struct {
 	ExitCode                    int
 }
 type GuestReply struct {
+	Checks     GuestChecks       `json:",omitzero"`
 	Timezone   string            `json:",omitempty"`
 	Probe      bool              `json:",omitempty"`
 	ProbeDone  bool              `json:",omitempty"`

@@ -12,7 +12,7 @@ import (
 )
 
 func TestNativeGuestReservation(t *testing.T) {
-	for _, scenario := range []string{"normal", "trusted", "unverified", "changed trust", "manifest", "privileges", "lost POST", "policy", "busy", "consumed", "canceled", "lost delivery", "expired", "mirror", "fallback", "required", "certificate", "forbidden", "interrupted", "invalid result"} {
+	for _, scenario := range []string{"normal", "aging", "job timeout", "pickup timeout", "trusted", "unverified", "changed trust", "manifest", "privileges", "lost POST", "policy", "busy", "consumed", "canceled", "lost delivery", "expired", "mirror", "fallback", "required", "certificate", "forbidden", "interrupted", "invalid result"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			f := newFixture(t, demand(200, 1), demand(100, 2))
@@ -40,6 +40,10 @@ func TestNativeGuestReservation(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+			}
+			if scenario == "job timeout" || scenario == "pickup timeout" {
+				cfg.JobTimeout = 20 * time.Second
+				cfg.PickupTimeout = 10 * time.Second
 			}
 			checks := 0
 			pilot, err := NewGuestPilot(db, nil, f.remote, cfg, b, func(context.Context) error {
@@ -187,8 +191,46 @@ func TestNativeGuestReservation(t *testing.T) {
 				return
 			}
 			report.Phase = host.Running
-			if _, err = pilot.Poll(ctx, report); err != nil {
-				t.Fatal(err)
+			if scenario == "aging" {
+				pilot.s.now = func() time.Time { return b.ExpiresAt.Add(time.Second) }
+				f.remote.actual[report.ID] = github.ActualJob{ID: 91, Repository: 100}
+			}
+			if scenario == "job timeout" || scenario == "pickup timeout" {
+				now := time.Now().Truncate(time.Millisecond)
+				pilot.s.now = func() time.Time { return now }
+				if scenario == "job timeout" {
+					f.remote.actual[report.ID] = github.ActualJob{ID: 91, Repository: 100}
+				}
+				if r, e := pilot.Poll(ctx, report); e != nil || r.Assignment != nil {
+					t.Fatal("premature stop", r, e)
+				}
+				now = now.Add(11 * time.Second)
+				if r, e := pilot.Poll(ctx, report); e != nil || r.Assignment != nil {
+					t.Fatal("pickup", r, e)
+				}
+				if scenario == "pickup timeout" {
+					if f.remote.drained != 1 {
+						t.Fatal("routing still active")
+					}
+					now = now.Add(settleTime)
+				} else {
+					if f.remote.drained != 0 {
+						t.Fatal("busy runner drained")
+					}
+					now = now.Add(9 * time.Second)
+				}
+				r, e := pilot.Poll(ctx, report)
+				if e != nil || r.Assignment == nil || r.Assignment.Action != host.Stop || f.remote.deleted != 0 {
+					t.Fatal("missing controlled stop", r, e)
+				}
+				report.Phase, report.ExitCode = host.Exited, 143
+				if r, e := pilot.Poll(ctx, report); e != nil || !r.Finished || f.remote.deleted != 1 {
+					t.Fatal("cleanup failed", r, e)
+				}
+				return
+			}
+			if running, e := pilot.Poll(ctx, report); e != nil || running.Assignment != nil {
+				t.Fatal("interrupted running job", running, e)
 			}
 			report.Phase, report.ExitCode = host.Exited, 1
 			if scenario == "busy" {

@@ -48,6 +48,27 @@ Bei anhaltender Warnung die Erreichbarkeit, beide Token, die Rolle und den ACL-E
 
 Der Regler prüft alle fünf Sekunden die Warteschlange und berücksichtigt offene Reservierungen. Jede Zuteilung erhält eine neue Instanz-ID. Freie VMIDs werden gegen Proxmox geprüft und vor dem Klonauftrag im Journal beansprucht. Offene und quarantänisierte Instanzen belegen weiterhin Plätze. Bei verlorener Verbindung oder einem Controller-Neustart laufende Registrierungen prüfen. Eine verbrauchte VM erhält keine zweite JIT-Konfiguration. Bei ungeklärtem Zustand den Pool pausieren, Proxmox und GitHub abgleichen und die betroffene Instanz kontrolliert bereinigen.
 
+## VM-Lebenszyklus und Zeitlimits
+
+Unter **Runner-Pools → VM-Lebenszyklus und Zeitlimits** lassen sich für automatische Proxmox- und libvirt/KVM-Pools acht optionale Werte in Sekunden festlegen. Dazu den Pool leerlaufen lassen, pausieren und die neue Vorschau prüfen. Manuelle Einzel-VMs und reine Vorlagentests verwenden den bisherigen Ablauf. Leere Felder erhalten das Standardverhalten. Die Klonfrist und die Leerlauffrist für überzählige Instanzen bleiben eigenständige Einstellungen.
+
+| Einstellung | Bereich in Sekunden | Wirkung |
+|---|---|---|
+| Maximale Bereitschaftsdauer | 60–2.592.000 | Beginnt nach bestätigter Vorbereitung der ausgeschalteten Reserve. Standardmäßig keine Altersgrenze. |
+| Maximale VM-Lebensdauer | 60–2.592.000 | Beginnt beim protokollierten Klonauftrag. Begrenzt die Annahme neuer Arbeit. Standardmäßig keine Altersgrenze. |
+| VM-Start | 10–3.600 | Zeit für die Bestätigung des Starts durch den Provider. Ohne Vorgabe gilt eine Journalfrist von 900 Sekunden. |
+| Gastregistrierung | 10–3.600 | Vom bestätigten VM-Start bis zur JIT-Übergabe. Ohne Vorgabe gelten die bestehenden Verbindungs- und Identitätsfristen. |
+| Jobübernahme | 10–3.600 | Ab JIT-Registrierung bis zur Prüfung auf ungenutzte Runner. Standard 120 Sekunden. Vor einem Stopp prüft der Controller die GitHub-Belegung und wartet nach dem Entfernen der Routing-Labels mindestens 75 Sekunden. |
+| Joblaufzeit | 10–21.600 | Ab der ersten protokollierten GitHub-Zuweisung. Bei Fristablauf fordert der Controller den Gast zum Runner-Stopp auf, wenn der Job weiterhin als aktiv gemeldet ist. Ohne Vorgabe kein zusätzliches Joblimit. |
+| Bestätigung des Runner-Abbruchs | 10–300 | Wartezeit auf die Rückmeldung des Gastagenten nach einem Stopp- oder Abbruchbefehl. Standard 15 Sekunden. |
+| Stopp oder Löschung | 10–3.600 | Eigene Frist pro Provider-Vorgang. Standard 900 Sekunden im Journal. |
+
+Die Bereitschaftsdauer darf die VM-Lebensdauer nicht überschreiten. Die früheste gültige Frist entscheidet. **Instanzen** zeigt die Annahmefrist und ihren Grund. Ein Neustart, eine neue Nachfrage oder eine Statusmeldung setzt das Alter nicht zurück. Die Identitätsbindung bleibt auf höchstens fünf Minuten begrenzt. Die bestehende Obergrenze von sechs Stunden für die gesamte Gastsitzung sowie kürzere Transportfristen bleiben wirksam.
+
+Beispiel mit einer Reserve von zwei VMs, 3.600 Sekunden Bereitschaft und 7.200 Sekunden Lebensdauer. Eine seit einer Stunde vorbereitete VM wird auch ohne neue Jobanfrage ausgesondert. Der Regler füllt die Reserve im Rahmen der Pool- und Clusterlimits mit frischen Instanzen auf. Bei ausgelastetem Budget wartet er auf bestätigte Löschungen. Ein bereits übergebener Job läuft trotz der Altersgrenze weiter.
+
+Die Prüfung erfolgt beim Abgleich und vor der Übergabe. Pausen, Wiederherstellungssperren, unerreichbare Anbieter und laufende Vorgänge können die Bereinigung verzögern. Bei unklarem Ausgang bleiben die Ressourcen gebucht. Fristablauf allein erlaubt weder einen erzwungenen Stopp noch das Löschen einer ungeprüften VM. Bei Quarantäne die Aufgabe und das tatsächliche Inventar abgleichen.
+
 ## Gemeinsame Ressourcen und Prioritäten
 
 Unter **Infrastruktur → Ressourcenbudgets** die Clusterkennung auswählen und Instanzen, parallele Bereitstellungen, vCPU, RAM in MiB, Disk in GiB und IP-Adressen festlegen. Jede VM belegt eine Adresse. Das Limit umfasst alle Verbindungen mit derselben Kennung. Für bestehende Installationen ohne Budget gelten weiterhin die jeweiligen Poollimits. Ein Strich kennzeichnet ein fehlendes gemeinsames Limit.

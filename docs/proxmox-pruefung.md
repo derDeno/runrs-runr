@@ -146,7 +146,7 @@ Der Controller übermittelt den aktuellen Digest mit der Hardwareänderung und l
 runrs-runr-controller -data "$data" -proxmox-resize "$config" -approve-plan "$approval"
 ```
 
-Die Zielgröße ist absolut. Der Controller prüft freien Speicher für die Differenz und verkleinert keine Disk. Nach einem Antwortverlust prüft er die Größe erneut. Die Erweiterung betrifft die virtuelle Disk. Die Bestätigung der Dateisystemgröße im Gast ist noch offen.
+Die Zielgröße ist absolut. Der Controller prüft freien Speicher für die Differenz und verkleinert keine Disk. Nach einem Antwortverlust prüft er die Größe erneut. Die Erweiterung betrifft die virtuelle Disk. Für geeignete ext4-Vorlagen lässt sich die [Erweiterung im Gast samt Größenprüfung](template-pruefung.md#dateisystem-und-netzwerk) aktivieren.
 
 ### 6. Start und Gastidentifikation
 

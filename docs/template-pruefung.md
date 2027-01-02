@@ -26,3 +26,32 @@ Die Poolvorschau erzwingt die Mindestwerte für vCPU, konfigurierten RAM und Dis
 Der Controller vergleicht Betriebssystem, Architektur, Agenten- und Runner-Version, Runner-Pfad und die angegebenen Prüfsummen. Der Gast meldet die Ausführbarkeit von Git, curl, jq, tar, unzip und Node.js im Runner-Suchpfad. Er schreibt und entfernt eine temporäre Datei im Runner-Verzeichnis. Die Uhr darf maximal zwei Minuten vom Controller abweichen. Standardmäßig bleiben sudo und Docker ausgeschlossen. [Vertrauensklassen und erweiterte Gastkonfiguration](gast-vertrauen.md) beschreiben die kontrollierte Freigabe sowie die optionale Runner-Zeitzone. Die Messwerte stammen aus dem Gast und sind kein unabhängiger Nachweis der Herkunft des Abbilds.
 
 Die Prüfungen laufen auch bei jedem regulären Klon mit erweitertem Manifest vor der Reservierung. Fehler verhindern die JIT-Übergabe. Der automatische Pool wartet bei einem protokollierten Prüfungsfehler eine Minute vor weiteren Starts. Testläufe und ihre Ergebnisse bleiben in `pilot.db` erhalten. Ein Neustart wiederholt einen bereits beanspruchten Test derselben Poolrevision nicht.
+
+## Dateisystem und Netzwerk
+
+Die zusätzlichen Prüfungen sind einzeln im erweiterten Manifest wählbar. Bestehende Revisionen behalten ihre bisherigen Anforderungen. Vor der Aktivierung den Linux-Agenten und bei Remote-KVM den libvirt-Helfer aktualisieren. Anschließend eine neue Revision speichern, mit einem Testklon prüfen und freigeben. Fehlende Nachweise sperren die Jobübergabe.
+
+### ext4 beim Start vergrößern
+
+Nur in einer gesicherten, für Einwegklone bestimmten Linux-Vorlage einrichten. Der Dienst läuft bei jedem Start der damit ausgestatteten VM als root, unabhängig vom Häkchen im Manifest. Das Häkchen fordert den Nachweis beim Agenten an. Die Runner-Rechte bleiben unverändert.
+
+Unterstützt werden KVM und QEMU mit direkt eingehängter letzter ext4-Partition auf sd- oder vd-Laufwerken mit 512 Byte logischer Sektorgröße. Das Runner-Verzeichnis muss auf demselben Dateisystem liegen. LVM, verschlüsselte Volumes, separate Runner-Mounts und andere Dateisysteme sind ausgenommen. Unter Ubuntu 24.04 werden cloud-guest-utils, e2fsprogs, util-linux und udev benötigt. In der Vorlage nur einen Mechanismus zur Vergrößerung aktivieren. Bei cloud-init die parallele Erweiterung mit `growpart: {mode: off}` und `resize_rootfs: false` deaktivieren.
+
+Im vorbereiteten Gast vor dem Versiegeln mit Root-Rechten installieren. Der Gastdienst aus [dem Beispiel](../examples/runrs-runr-guest.service) muss vorhanden sein.
+
+```sh
+install -D -o root -g root -m 0755 examples/runrs-grow-root.sh /usr/local/libexec/runrs-grow-root
+install -o root -g root -m 0644 examples/runrs-grow-root.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable runrs-grow-root.service
+```
+
+Der Dienst verwendet bei mehr als 16 MiB ungenutztem Platz am Disk-Ende [growpart](https://manpages.ubuntu.com/manpages/noble/man1/growpart.1.html). Er prüft die vom Kernel gemeldete Partition erneut und erweitert ext4 mit [resize2fs](https://manpages.ubuntu.com/manpages/noble/man8/resize2fs.8.html). Der Agent gleicht die Messung unter `/run/runrs-root/geometry` mit dem gemounteten Gerät und der sichtbaren Kapazität ab. Der Controller erwartet die absolute Diskgröße der Poolvorschau, höchstens 16 MiB Rest am Ende und weniger als 64 KiB Differenz zwischen Partition und Dateisystem. Die Prüfung des freien Platzes bleibt zusätzlich aktiv.
+
+Scheitert der Dienst, startet der Gastagent nicht. Der Controller erkennt das über das Zeitlimit der Gastanmeldung. Im Testklon mit `journalctl -u runrs-grow-root.service -b` prüfen. Bei einer teilweise erweiterten Disk die Vorlage korrigieren und einen neuen Klon testen.
+
+### Netzwerkzugriff
+
+- Die Gastprüfung verwendet die lokale Adresse der TLS-Verbindung zum Controller. Die MAC der aktiven Schnittstelle muss zum laufenden Klon passen. Proxmox prüft zusätzlich den Unterschied zur Vorlage. Für alle erfolgreich geprüften Instanzen mit Netzwerkprüfung bleibt ein SHA-256-Wert der MAC bis zur bestätigten Löschung reserviert. Der Prüfbericht enthält weder IP noch MAC im Klartext.
+- Optional den erwarteten IPv4- oder IPv6-Bereich als Netzpräfix angeben, etwa `10.42.0.0/16`. Bei NAT gilt die Adresse innerhalb des Gasts. Für DHCP muss [networkctl](https://github.com/systemd/systemd/blob/v255/src/network/networkctl.c) auf dem zugehörigen Interface genau diese Adresse mit [DHCPv4 oder DHCPv6 als Quelle](https://github.com/systemd/systemd/blob/v255/src/network/networkd-json.c) melden. Für statische Adressen, SLAAC oder NetworkManager diese Option deaktiviert lassen.
+- Die unabhängige GitHub-Prüfung verlangt Namensauflösung und direkte TLS-Verbindungen zu `github.com` und `api.github.com` auf Port 443 mit Systemvertrauensspeicher und Hostnamenprüfung. Sie sendet keine HTTP-Anfragen oder Zugangsdaten. Ein reiner HTTP-Proxy genügt dafür nicht. Weitere Actions-Endpunkte, Artefaktdownloads und die GitHub-Berechtigungen bleiben separat zu prüfen.

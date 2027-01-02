@@ -41,6 +41,7 @@ func boundInstance(ctx context.Context, j *pool.Clones, p vmProvider, name strin
 }
 
 type scaleMember struct {
+	created, prepared, started      int64
 	id, state, external             string
 	vmid                            int
 	busy, consumed, pending, failed bool
@@ -48,7 +49,7 @@ type scaleMember struct {
 }
 
 func members(ctx context.Context, j *pool.Clones, name string) ([]scaleMember, error) {
-	rows, err := j.DB.QueryContext(ctx, `SELECT instance_id,state,external_id,consumed_at IS NOT NULL,coalesce(idle_since,0),
+	rows, err := j.DB.QueryContext(ctx, `SELECT instance_id,state,external_id,consumed_at IS NOT NULL,coalesce(idle_since,0),`+pool.PilotTimes+`,
  EXISTS(SELECT 1 FROM reservations WHERE host='vm:'||i.instance_id AND phase!='closed'),
  EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=i.instance_id AND result IS NULL),
  EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=i.instance_id AND result='failed') OR EXISTS(SELECT 1 FROM vm_guest_access WHERE instance_id=i.instance_id)
@@ -60,7 +61,7 @@ func members(ctx context.Context, j *pool.Clones, name string) ([]scaleMember, e
 	var out []scaleMember
 	for rows.Next() {
 		var v scaleMember
-		if err := rows.Scan(&v.id, &v.state, &v.external, &v.consumed, &v.idle, &v.busy, &v.pending, &v.failed); err != nil {
+		if err := rows.Scan(&v.id, &v.state, &v.external, &v.consumed, &v.idle, &v.created, &v.prepared, &v.started, &v.busy, &v.pending, &v.failed); err != nil {
 			return nil, err
 		}
 		v.vmid, _ = strconv.Atoi(v.external)
@@ -311,6 +312,22 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			}
 			continue
 		}
+		// Expired reserves are retired even when demand or minReady would
+		// otherwise keep them. The old slot is charged until verified deletion.
+		deadline, _ := w.item.Lifecycle.AdmissionDeadline(v.state, v.created, v.prepared, v.started)
+		if deadline != 0 && j.Now().UnixMilli() >= deadline {
+			if active {
+				g.blocked.Store(true)
+				continue
+			}
+			switch v.state {
+			case "running":
+				tasks = append(tasks, func() error { return w.step(ctx, v, "stop") })
+			case "cloned", "configured", "prepared":
+				tasks = append(tasks, func() error { return w.step(ctx, v, "delete") })
+			}
+			continue
+		}
 		if (w.item.Kind == "libvirt" || w.item.ManifestKey != "") && v.state == "running" && g != nil && g.finished() {
 			tasks = append(tasks, func() error { return w.step(ctx, v, "stop") })
 			continue
@@ -321,13 +338,13 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			if excess && v.idle == 0 || !excess && v.idle != 0 {
 				var since any
 				if excess {
-					since = time.Now().UnixMilli()
+					since = j.Now().UnixMilli()
 				}
 				if _, err := j.DB.ExecContext(ctx, "UPDATE vm_instances SET idle_since=? WHERE instance_id=? AND consumed_at IS NULL", since, v.id); err != nil {
 					return err
 				}
 			}
-			if excess && (w.item.Draining || v.idle > 0 && time.Since(time.UnixMilli(v.idle)) >= time.Duration(w.item.IdleSeconds)*time.Second) {
+			if excess && (w.item.Draining || v.idle > 0 && j.Now().Sub(time.UnixMilli(v.idle)) >= time.Duration(w.item.IdleSeconds)*time.Second) {
 				if active {
 					g.blocked.Store(true)
 					continue

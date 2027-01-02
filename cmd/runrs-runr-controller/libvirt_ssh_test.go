@@ -102,6 +102,13 @@ type identityVM struct{ localVM }
 func (identityVM) Identity(_ context.Context, i provider.InstanceRequest) (bootstrap.Identity, error) {
 	return bootstrap.Identity{UUID: i.Instance.UUID, Key: bytes.Repeat([]byte{7}, ed25519.PublicKeySize)}, nil
 }
+func (identityVM) GuestMAC(_ context.Context, i provider.InstanceRequest) (string, error) {
+	if i.Instance.UUID == "" {
+		return "", provider.ErrConflict
+	}
+	return "52:54:00:ab:cd:01", nil
+}
+
 func TestLibvirtSSHBinding(t *testing.T) {
 	r := setupKVMSSH(t, "/kvm", &managedServer{kvmOpen: func(libvirt.Config) (localVM, error) { return identityVM{}, nil }})
 	cfg := libvirt.Config{Node: r.Node, UUID: localUUID(), Pool: "small", Template: "/kvm/templates/linux.raw", Directory: "/kvm/pools/small", SHA256: strings.Repeat("a", 64), Resources: provider.Resources{CPUs: 1, MemoryMiB: 512, DiskGiB: 1, Network: "isolated"}}
@@ -110,6 +117,9 @@ func TestLibvirtSSHBinding(t *testing.T) {
 		t.Fatal(e)
 	}
 	request := provider.InstanceRequest{Instance: provider.Observation{UUID: cfg.UUID}}
+	if mac, err := v.GuestMAC(t.Context(), request); err != nil || mac != "52:54:00:ab:cd:01" {
+		t.Fatal(mac, err)
+	}
 	id, err := v.Identity(t.Context(), request)
 	if err != nil || !id.Valid() || id.UUID != cfg.UUID || id.Key[0] != 7 {
 		t.Fatal("identity", id, err)

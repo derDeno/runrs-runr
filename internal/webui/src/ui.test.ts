@@ -2323,11 +2323,20 @@ it('previews UUID-based KVM pools with automatic limits and no VMID fields', asy
   expect(get('[role=dialog]').textContent).not.toContain('VMID')
   const field = get('[role=dialog] input[name=name]') as HTMLInputElement
   field.value = 'linux'
+  const age = get('input[name=ready_seconds]') as HTMLInputElement
+  expect(age.value).toBe('')
+  age.value = '120'
+  const life = get('input[name=lifetime_seconds]') as HTMLInputElement
+  life.value = '600'
+  expect(get('[role=dialog]').textContent).toContain('VM lifecycle and time limits')
   fetch.mockResolvedValueOnce(json(page))
   get('[role=dialog] button[value=infra-preview]').click()
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
   expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
     provider: 'local',
+    ready_seconds: '120',
+    lifetime_seconds: '600',
+    job_seconds: '',
     automatic: 'yes',
     max_instances: '1',
     max_creating: '1',
@@ -2340,6 +2349,15 @@ it('saves manifest requirements as a new provider revision without credentials',
   useUI().preference('lang', 'de')
   await nextTick()
   expect(get('[role=dialog]').textContent).toContain('Manifest bearbeiten')
+  expect(get('[role=dialog]').textContent).toContain('Dateisystem und Netzwerk')
+  expect(get('input[name=guest_cidr]')).toBeNull()
+  get('input[name=network_check]').click()
+  await nextTick()
+  get('input[name=dhcp]').click()
+  get('input[name=root_fs]').click()
+  get('input[name=github_tls]').click()
+  const subnet = get('input[name=guest_cidr]') as HTMLInputElement
+  subnet.value = '10.1.0.0/16'
   const cores = get('[role=dialog] input[name=min_cpu]') as HTMLInputElement
   cores.value = '4'
   get('[role=dialog] input[name=nodejs]').click()
@@ -2354,6 +2372,11 @@ it('saves manifest requirements as a new provider revision without credentials',
     min_cpu: '4',
     git: 'yes',
     nodejs: 'yes',
+    root_fs: 'yes',
+    network_check: 'yes',
+    dhcp: 'yes',
+    github_tls: 'yes',
+    guest_cidr: '10.1.0.0/16',
     action: 'infra-provider-manifest',
   })
   expect(body.token).toBeUndefined()

@@ -259,6 +259,9 @@ func testWebPool(t *testing.T, automatic, trial bool) {
 	call("preview", "medium", 0, form, errVMInvalid)
 	form.Set("sockets", "2")
 	form.Set("cpu_model", "host")
+	form.Set("lifetime_seconds", "600")
+	call("preview", "medium", 0, form, errVMInvalid)
+	form.Del("lifetime_seconds")
 	if automatic {
 		form.Set("automatic", "yes")
 		form.Set("idle_seconds", "60")
@@ -270,6 +273,11 @@ func testWebPool(t *testing.T, automatic, trial bool) {
 		form.Set("priority", "101")
 		call("preview", "medium", 0, form, errVMInvalid)
 		form.Set("priority", "72")
+		form.Set("lifetime_seconds", "86400")
+		form.Set("pickup_seconds", "90")
+		form.Set("job_seconds", "bad")
+		call("preview", "medium", 0, form, errVMInvalid)
+		form.Set("job_seconds", "3000")
 	}
 	call("preview", "medium", 0, form, nil)
 	if automatic {

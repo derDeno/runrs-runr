@@ -60,6 +60,8 @@ type vmProvider struct {
 }
 
 type vmInstance struct {
+	AdmissionUntil                                                       int64
+	AdmissionLimit                                                       string
 	TemplateResult                                                       string
 	TemplateCheckedAt                                                    int64
 	TemplateTest                                                         bool
@@ -130,7 +132,7 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 			v.Usage[p.Scope] = used
 		}
 		rows, err := a.clones.DB.QueryContext(ctx, `SELECT i.template_result,coalesce(i.template_checked_at,0),i.template_test,i.cache_mode,i.cache_result,i.cache_decision,coalesce(i.cache_checked_at,0),i.pool_revision,i.template_revision,i.instance_id,i.pool_id,i.provider_id,i.node,i.external_id,i.state,i.generation,i.consumed_at IS NOT NULL,
- o.started_at,coalesce(i.last_seen,0),coalesce(op.action,''),op.request_id IS NOT NULL,coalesce(r.id,''),coalesce(r.phase,''),coalesce(r.runner_id,0),coalesce(r.actual_job,0),
+ `+pool.PilotTimes+`,coalesce(i.last_seen,0),coalesce(op.action,''),op.request_id IS NOT NULL,coalesce(r.id,''),coalesce(r.phase,''),coalesce(r.runner_id,0),coalesce(r.actual_job,0),
  CASE WHEN o.result='verified' THEN o.finished_at-o.started_at END,
  (SELECT finished_at-started_at FROM vm_operations WHERE instance_id=i.instance_id AND action='pilot-start' AND result='verified' ORDER BY started_at DESC LIMIT 1),
  (SELECT min(CASE WHEN phase='registered' THEN at END)-min(CASE WHEN phase='requesting' THEN at END)
@@ -148,12 +150,16 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 		defer rows.Close()
 		for rows.Next() {
 			var i vmInstance
-			if rows.Scan(&i.TemplateResult, &i.TemplateCheckedAt, &i.TemplateTest, &i.CacheMode, &i.CacheResult, &i.CacheDecision, &i.CacheCheckedAt, &i.PoolRevision, &i.TemplateRevision, &i.ID, &i.Pool, &i.Provider, &i.Node, &i.ExternalID, &i.State, &i.Generation, &i.Consumed, &i.Created, &i.Seen, &i.Task, &i.Pending, &i.Assignment, &i.Phase, &i.Runner, &i.Job, &i.CloneMS, &i.StartMS, &i.JITMS, &i.DeleteMS, &i.PendingMS, &i.AccessPending) != nil {
+			var prepared, started int64
+			if rows.Scan(&i.TemplateResult, &i.TemplateCheckedAt, &i.TemplateTest, &i.CacheMode, &i.CacheResult, &i.CacheDecision, &i.CacheCheckedAt, &i.PoolRevision, &i.TemplateRevision, &i.ID, &i.Pool, &i.Provider, &i.Node, &i.ExternalID, &i.State, &i.Generation, &i.Consumed, &i.Created, &prepared, &started, &i.Seen, &i.Task, &i.Pending, &i.Assignment, &i.Phase, &i.Runner, &i.Job, &i.CloneMS, &i.StartMS, &i.JITMS, &i.DeleteMS, &i.PendingMS, &i.AccessPending) != nil {
 				v.RestoreLocked = true
 				break
 			}
 			if current, ok := m.config.Pools.Current(i.Pool); ok && current.ManagedVM() && (current.InstanceID == i.ID || current.Automatic) {
 				i.Provider = current.Connection.ID
+			}
+			if rev, ok := m.config.Pools.Revision(i.Pool, i.PoolRevision); ok && !i.Consumed && (i.State == "prepared" || i.State == "running" || i.State == "cloned" || i.State == "configured" || i.State == "cloning") {
+				i.AdmissionUntil, i.AdmissionLimit = rev.Lifecycle.AdmissionDeadline(i.State, i.Created, prepared, started)
 			}
 			if g := m.guests[i.ID]; g != nil {
 				i.Progress = g.status()
@@ -225,7 +231,7 @@ func (p vmProvider) plan(c pool.Config) pveConfig {
 		Sockets: c.Resources.Sockets, CPUModel: c.Resources.CPUModel, RequireFirewall: c.Resources.RequireFirewall, ReserveGiB: c.Resources.ReserveGiB,
 		VLAN: p.VLAN, Cores: c.Resources.CPUs, MemoryMiB: c.Resources.MemoryMiB,
 		DiskGiB: int64(c.Resources.DiskGiB)},
-		Pilot: proxmox.Pilot{Owner: "runrs", InstanceID: c.InstanceID, FirstVMID: p.VMID, LastVMID: last, ClusterScope: p.Scope, TestedVersion: p.Version}}
+		Pilot: proxmox.Pilot{Lifecycle: c.Lifecycle, Owner: "runrs", InstanceID: c.InstanceID, FirstVMID: p.VMID, LastVMID: last, ClusterScope: p.Scope, TestedVersion: p.Version}}
 }
 
 // vmMu serializes infrastructure commands. Release the general configuration
@@ -442,6 +448,17 @@ func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name s
 		return errVMInvalid
 	}
 	cfg.Automatic = value(r, "automatic") == "yes"
+	l := &cfg.Lifecycle
+	for key, dest := range map[string]*int{
+		"ready_seconds": &l.Ready, "lifetime_seconds": &l.Lifetime,
+		"boot_seconds": &l.Boot, "registration_seconds": &l.Registration,
+		"pickup_seconds": &l.Pickup, "job_seconds": &l.Job,
+		"abort_seconds": &l.Abort, "disposal_seconds": &l.Disposal,
+	} {
+		if value(r, key) != "" {
+			*dest = numberField(r, key)
+		}
+	}
 	cfg.GuestTrust = p.guestTrust()
 	if value(r, "guest_rights") != cfg.GuestTrust {
 		return errGuestTrust
@@ -586,7 +603,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	allowed := " action name revision version infra_revision csrf "
 	switch action {
 	case "infra-provider-manifest":
-		allowed += "trust timezone free_ram min_cpu min_ram min_disk free_disk git curl jq tar unzip nodejs agent_sha256 runner_sha256 "
+		allowed += "root_fs network_check dhcp github_tls guest_cidr trust timezone free_ram min_cpu min_ram min_disk free_disk git curl jq tar unzip nodejs agent_sha256 runner_sha256 "
 	case "infra-provider-libvirt":
 		allowed += "remote node template sha256 bridge disk_limit runner_version agent_version "
 	case "infra-provider":
@@ -594,7 +611,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	case "infra-budget":
 		allowed += "instances creating cpus memory disk ips "
 	case "infra-preview":
-		allowed += "cpu_model sockets reserve_gib require_firewall guest_rights template_test priority provider installation group label cores memory disk max_instances max_creating min_ready automatic idle_seconds clone_seconds "
+		allowed += "ready_seconds lifetime_seconds boot_seconds registration_seconds pickup_seconds job_seconds abort_seconds disposal_seconds cpu_model sockets reserve_gib require_firewall guest_rights template_test priority provider installation group label cores memory disk max_instances max_creating min_ready automatic idle_seconds clone_seconds "
 	case "infra-machine":
 		allowed += "operation instance "
 	}
