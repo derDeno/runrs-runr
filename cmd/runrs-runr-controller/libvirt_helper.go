@@ -30,8 +30,9 @@ type helperRequest struct {
 	Members []string
 }
 type helperReply struct {
-	MAC                  string            `json:",omitempty"`
-	Catalog              *provider.Catalog `json:",omitempty"`
+	Load                 *provider.NodeLoad `json:",omitempty"`
+	MAC                  string             `json:",omitempty"`
+	Catalog              *provider.Catalog  `json:",omitempty"`
 	Version              int
 	Action, UUID, Result string
 	Size                 int64
@@ -77,6 +78,13 @@ func machineUnder(root string, c libvirt.Config) bool {
 }
 func (q helperRequest) handle(ctx context.Context, root string, m *managedServer, r *helperReply) error {
 	cfg := q.Machine
+	if q.Action == "load" && root != "" && cfg.Directory == root {
+		load, err := m.localNodeLoad(ctx)
+		if err == nil {
+			r.Load = &load
+		}
+		return err
+	}
 	if q.Action == "catalog" && root != "" && cfg.Directory == root {
 		cat, err := m.discoverKVM(ctx, root)
 		r.Catalog = &cat

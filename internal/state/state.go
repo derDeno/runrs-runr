@@ -3,9 +3,11 @@ package state
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 
 	"github.com/gofrs/flock"
+	"github.com/minio/sio"
 
 	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/host"
@@ -41,22 +44,37 @@ func lock(path, name string) (*flock.Flock, error) {
 	return l, nil
 }
 
+const secretEntry = "provider-tokens.json"
+
+func archiveConfig(data string) (sio.Config, error) {
+	key, err := readKey(data, os.Getenv(backupKey))
+	if err != nil {
+		return sio.Config{}, fmt.Errorf("RUNRS_BACKUP_KEY_FILE: %w", err)
+	}
+	return sio.Config{MinVersion: sio.Version20, MaxVersion: sio.Version20, Key: key, CipherSuites: []byte{sio.AES_GCM}}, nil
+}
+
+func separateKey(data string, archive sio.Config) ([]byte, error) {
+	key, err := readKey(data, os.Getenv(providerKey))
+	if err != nil || bytes.Equal(key, archive.Key) {
+		return nil, errors.New("set RUNRS_PROVIDER_KEY_FILE to a private key distinct from the backup key")
+	}
+	return key, nil
+}
+
 func Backup(ctx context.Context, data, archive string) error {
-	controller, err := LockController(data)
+	return offline(data, func() error { return backup(ctx, data, archive) })
+}
+func backup(ctx context.Context, data, archive string) error {
+	config, err := archiveConfig(data)
 	if err != nil {
 		return err
 	}
-	defer controller.Close()
-	operator, err := LockOperator(data)
-	if err != nil {
-		return err
-	}
-	defer operator.Close()
 	staging, err := os.MkdirTemp(data, ".backup-")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(staging)
+	defer os.RemoveAll(staging)
 	var names []string
 	for _, name := range databases {
 		source := filepath.Join(data, name)
@@ -71,7 +89,6 @@ func Backup(ctx context.Context, data, archive string) error {
 			return fmt.Errorf("%s is not a regular database file", name)
 		}
 		snapshot := filepath.Join(staging, name)
-		defer os.Remove(snapshot)
 		if err := vacuum(ctx, source, snapshot); err != nil {
 			return err
 		}
@@ -79,6 +96,29 @@ func Backup(ctx context.Context, data, archive string) error {
 	}
 	if len(names) == 0 {
 		return errors.New("no controller databases found")
+	}
+	refs, err := references(ctx, staging)
+	if err != nil {
+		return err
+	}
+	var tokens []byte
+	if len(refs) > 0 {
+		key, err := separateKey(data, config)
+		if err != nil {
+			return err
+		}
+		values, err := loadVault(data, key)
+		if err != nil {
+			return errVault
+		}
+		active, err := selected(refs, values)
+		if err != nil {
+			return err
+		}
+		tokens, err = json.Marshal(active)
+		if err != nil {
+			return err
+		}
 	}
 	out, err := os.OpenFile(archive, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -91,14 +131,27 @@ func Backup(ctx context.Context, data, archive string) error {
 			_ = os.Remove(archive)
 		}
 	}()
-	zip := gzip.NewWriter(out)
+	// Keep ownership of the file so we can sync after the final authenticated block.
+	encrypted, err := sio.EncryptWriter(struct{ io.Writer }{out}, config)
+	if err != nil {
+		return err
+	}
+	zip := gzip.NewWriter(encrypted)
 	tarball := tar.NewWriter(zip)
 	for _, name := range names {
 		if err := add(tarball, filepath.Join(staging, name), name); err != nil {
 			return err
 		}
 	}
-	if err := errors.Join(tarball.Close(), zip.Close(), out.Sync(), out.Close()); err != nil {
+	if len(tokens) > 0 {
+		if err := tarball.WriteHeader(&tar.Header{Name: secretEntry, Mode: 0600, Size: int64(len(tokens)), Typeflag: tar.TypeReg}); err != nil {
+			return err
+		}
+		if _, err := tarball.Write(tokens); err != nil {
+			return err
+		}
+	}
+	if err := errors.Join(tarball.Close(), zip.Close(), encrypted.Close(), out.Sync(), out.Close()); err != nil {
 		return err
 	}
 	ok = true
@@ -136,16 +189,17 @@ func add(w *tar.Writer, path, name string) error {
 }
 
 func Restore(ctx context.Context, data, archive string) error {
-	controller, err := LockController(data)
-	if err != nil {
-		return err
-	}
-	defer controller.Close()
-	operator, err := LockOperator(data)
-	if err != nil {
-		return err
-	}
-	defer operator.Close()
+	return restore(ctx, data, archive, false)
+}
+
+// RestoreLegacy is deliberately explicit. Never downgrade after authentication failure.
+func RestoreLegacy(ctx context.Context, data, archive string) error {
+	return restore(ctx, data, archive, true)
+}
+func restore(ctx context.Context, data, archive string, legacy bool) error {
+	return offline(data, func() error { return restoreLocked(ctx, data, archive, legacy) })
+}
+func restoreLocked(ctx context.Context, data, archive string, legacy bool) error {
 	entries, err := os.ReadDir(data)
 	if err != nil {
 		return err
@@ -159,13 +213,15 @@ func Restore(ctx context.Context, data, archive string) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(staging)
-	for _, name := range databases {
-		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-			defer os.Remove(filepath.Join(staging, name+suffix))
+	defer os.RemoveAll(staging)
+	var config sio.Config
+	if !legacy {
+		config, err = archiveConfig(data)
+		if err != nil {
+			return err
 		}
 	}
-	extracted, err := extract(ctx, archive, staging)
+	extracted, err := extract(ctx, archive, staging, data, config, false)
 	if err != nil {
 		return err
 	}
@@ -174,7 +230,7 @@ func Restore(ctx context.Context, data, archive string) error {
 	}
 	extracted["control.db"] = true
 	var moved []string
-	for _, name := range databases {
+	for _, name := range append([]string{vaultName}, databases...) {
 		if !extracted[name] {
 			continue
 		}
@@ -189,13 +245,38 @@ func Restore(ctx context.Context, data, archive string) error {
 	return nil
 }
 
-func extract(ctx context.Context, archive, staging string) (map[string]bool, error) {
+// Verify authenticates the complete archive and checks each SQLite snapshot
+// and provider reference. It needs no access to the live provider key.
+func Verify(ctx context.Context, data, archive string) error {
+	return offline(data, func() error {
+		config, err := archiveConfig(data)
+		if err != nil {
+			return err
+		}
+		staging, err := os.MkdirTemp(data, ".verify-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(staging)
+		_, err = extract(ctx, archive, staging, data, config, true)
+		return err
+	})
+}
+func extract(ctx context.Context, archive, staging, data string, config sio.Config, verifyOnly bool) (map[string]bool, error) {
 	in, err := os.Open(archive)
 	if err != nil {
 		return nil, err
 	}
 	defer in.Close()
-	zip, err := gzip.NewReader(in)
+	var stream io.Reader = in
+	var tokens secrets
+	if config.Key != nil {
+		stream, err = sio.DecryptReader(in, config)
+		if err != nil {
+			return nil, err
+		}
+	}
+	zip, err := gzip.NewReader(stream)
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +298,13 @@ func extract(ctx context.Context, archive, staging string) (map[string]bool, err
 		if err != nil {
 			return nil, err
 		}
+		if config.Key != nil && header.Name == secretEntry && tokens == nil && header.Typeflag == tar.TypeReg && header.Size > 0 && header.Size <= maxVault {
+			b, err := io.ReadAll(reader)
+			if err != nil || json.Unmarshal(b, &tokens) != nil || len(tokens) == 0 {
+				return nil, errVault
+			}
+			continue
+		}
 		if !allowed[header.Name] || found[header.Name] || header.Typeflag != tar.TypeReg || header.Size <= 0 {
 			return nil, errors.New("unexpected entry in backup")
 		}
@@ -229,9 +317,6 @@ func extract(ctx context.Context, archive, staging string) (map[string]bool, err
 		if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 			return nil, err
 		}
-		if err := check(ctx, path); err != nil {
-			return nil, err
-		}
 		found[header.Name] = true
 	}
 	if _, err := io.Copy(io.Discard, zip); err != nil {
@@ -239,6 +324,37 @@ func extract(ctx context.Context, archive, staging string) (map[string]bool, err
 	}
 	if len(found) == 0 {
 		return nil, errors.New("backup contains no controller databases")
+	}
+	for name := range found {
+		if err := check(ctx, filepath.Join(staging, name)); err != nil {
+			return nil, err
+		}
+	}
+	if config.Key != nil {
+		refs, err := references(ctx, staging)
+		if err != nil {
+			return nil, err
+		}
+		if len(refs) != len(tokens) {
+			return nil, errVault
+		}
+		if len(refs) > 0 {
+			active, err := selected(refs, tokens)
+			if err != nil {
+				return nil, err
+			}
+			if verifyOnly {
+				return found, nil
+			}
+			key, err := separateKey(data, config)
+			if err != nil {
+				return nil, err
+			}
+			if err = saveVault(staging, key, active); err != nil {
+				return nil, err
+			}
+			found[vaultName] = true
+		}
 	}
 	return found, nil
 }

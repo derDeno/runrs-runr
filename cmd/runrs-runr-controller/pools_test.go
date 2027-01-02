@@ -157,6 +157,11 @@ func TestManagedPoolRecoveryWithoutHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "backup.tar.gz")
+	keyPath := filepath.Join(t.TempDir(), "backup.key")
+	if err := state.Keygen(m.data, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RUNRS_BACKUP_KEY_FILE", keyPath)
 	if err := state.Backup(t.Context(), m.data, archive); err != nil {
 		t.Fatal(err)
 	}

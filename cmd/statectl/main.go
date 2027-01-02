@@ -29,13 +29,24 @@ func main() {
 }
 
 func run(ctx context.Context, data string, args []string) error {
+	if len(args) == 1 && args[0] == "migrate-secrets" {
+		return state.Migrate(ctx, data)
+	}
 	if len(args) == 2 {
 		switch args[0] {
+		case "keygen":
+			return state.Keygen(data, args[1])
+		case "rotate-secrets":
+			return state.Rotate(data, args[1])
+		case "restore-legacy":
+			return state.RestoreLegacy(ctx, data, args[1])
+		case "verify":
+			return state.Verify(ctx, data, args[1])
 		case "backup":
 			return state.Backup(ctx, data, args[1])
 		case "restore":
 			return state.Restore(ctx, data, args[1])
 		}
 	}
-	return errors.New("usage: statectl [-data PATH] backup ARCHIVE | restore ARCHIVE")
+	return errors.New("usage: statectl [-data PATH] keygen KEY | migrate-secrets | rotate-secrets NEW_KEY | backup ARCHIVE | verify ARCHIVE | restore ARCHIVE | restore-legacy OLD_ARCHIVE")
 }

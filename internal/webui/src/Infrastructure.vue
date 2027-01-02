@@ -9,10 +9,12 @@ import { admissionReasons, lifecycleFields } from './lifecycle'
 import { trustName } from './guestTrust'
 import VMDiagnostics from './VMDiagnostics.vue'
 import VMMonitoring from './VMMonitoring.vue'
+import VMNodes from './VMNodes.vue'
 import TemplateManifest from './TemplateManifest.vue'
 import LibvirtForm from './LibvirtForm.vue'
 import VMProviderForm from './VMProviderForm.vue'
 import VMPoolForm from './VMPoolForm.vue'
+import VMPoolUpdate from './VMPoolUpdate.vue'
 import { t } from './store'
 import type { Config, Infrastructure, VMInstance, VMPool } from './api'
 const { page, data } = defineProps<{ page: Config; data: Infrastructure }>()
@@ -24,6 +26,7 @@ const tabs = {
   instances: 'Instances',
   monitoring: 'Monitoring',
   diagnostics: 'Runner diagnostics',
+  nodes: 'Nodes',
   budgets: 'Resource budgets',
   recovery: 'Recovery',
 }
@@ -53,6 +56,11 @@ const connected = computed(() =>
   page.Apps?.some((a) => a.Installations?.some((i) => i.runner_group_id > 0)),
 )
 const editing = ref<string>()
+const rolling = computed(() => !!editing.value && !!data.Pools[editing.value]?.Enabled)
+const followers = (provider: string) =>
+  Object.entries(data.Updates ?? {})
+    .filter(([, u]) => u.Follow && u.Draft?.Connection.ID === provider)
+    .map(([name]) => name)
 const driver = ref('proxmox')
 const kvmAvailable = computed(
   () => data.LibvirtAvailable || Object.keys(data.LibvirtRemotes ?? {}).length > 0,
@@ -150,6 +158,7 @@ function ask(op: string) {
   <p v-if="data.Retrying?.length">{{ t('Automatic retry pending for') }} {{ data.Retrying.join(', ') }}</p>
   <VMMonitoring v-if="tab === 'monitoring'" :data="data" @refresh="$emit('refresh')" />
   <VMDiagnostics v-else-if="tab === 'diagnostics'" :data="data" @refresh="$emit('refresh')" />
+  <VMNodes v-else-if="tab === 'nodes'" :data="data" @refresh="$emit('refresh')" />
   <section v-else-if="tab === 'budgets'">
     <h2>{{ t('Resource budgets') }}</h2>
     <p>
@@ -370,6 +379,9 @@ function ask(op: string) {
           <ActionButton class="secondary" name="action" value="infra-provider-check">
             {{ t('Check template') }}
           </ActionButton>
+          <strong v-if="followers(p.Name).length">
+            {{ t('Automatic update on approval') }} ({{ followers(p.Name).join(', ') }})
+          </strong>
           <ActionButton
             v-if="
               p.Checked &&
@@ -378,7 +390,13 @@ function ask(op: string) {
             "
             name="action"
             value="infra-provider-approve"
-            :data-confirm="t('Approve this template digest and Linux manifest?')"
+            :data-confirm="
+              t(
+                followers(p.Name).length
+                  ? 'Approve this template and start the scheduled rolling updates?'
+                  : 'Approve this template digest and Linux manifest?',
+              )
+            "
             :data-confirm-subject="
               p.Manifest?.Trust ? p.Name + ' / ' + trustName(p.Manifest.Trust) : p.Name
             "
@@ -425,7 +443,6 @@ function ask(op: string) {
               ({{ t('Template ID') }} {{ target.TemplateID }}, VMID {{ target.VMID }}–{{ target.VMIDEnd }})
             </template>
           </span>
-          <span>{{ p.Storage }}</span>
           <span v-if="p.Kind === 'libvirt'">{{ p.Resources.Network }}</span>
           <span v-else>{{ p.Resources.Network }} (VLAN {{ p.VLAN }})</span>
         </div>
@@ -482,13 +499,33 @@ function ask(op: string) {
               {{ t('One VM, one clone at a time, no warm instances. Linux without sudo or Docker.') }}
             </span>
           </small>
+          <VMPoolUpdate
+            v-if="data.Updates?.[name]"
+            :update="data.Updates[name]!"
+            :data="data"
+            :name="name"
+          />
           <p v-if="!valid(p)">{{ t('Check and approve the current provider and template first.') }}</p>
           <form class="inline items" method="post" action="/admin/configuration">
             <input type="hidden" name="infra_revision" :value="data.Revision" />
             <input type="hidden" name="name" :value="name" />
             <input type="hidden" name="version" :value="data.Versions[name]" />
+            <Button
+              v-if="p.Enabled && p.Automatic && !p.TemplateTest && !data.Updates?.[name]"
+              type="button"
+              class="secondary"
+              :disabled="data.RestoreLocked"
+              aria-haspopup="dialog"
+              @click="editing = name"
+            >
+              {{ t('Plan rolling update') }}
+            </Button>
             <EditButton
-              v-if="!p.Enabled && !data.Instances?.some((v) => v.Pool === name && v.State !== 'deleted')"
+              v-if="
+                !data.Updates?.[name] &&
+                !p.Enabled &&
+                !data.Instances?.some((v) => v.Pool === name && v.State !== 'deleted')
+              "
               @click="editing = name"
             />
             <ActionButton
@@ -701,13 +738,18 @@ function ask(op: string) {
   </SettingsDialog>
   <SettingsDialog
     v-if="editing !== undefined && tab === 'pools'"
-    :title="t(editing ? 'Edit pool' : 'Create pool')"
-    action="infra-preview"
+    :title="t(rolling ? 'Plan rolling update' : editing ? 'Edit pool' : 'Create pool')"
+    :action="rolling ? 'infra-update-preview' : 'infra-preview'"
     :submit-label="t('Check and save preview')"
     @close="editing = undefined"
   >
     <input type="hidden" name="infra_revision" :value="data.Revision" />
     <input type="hidden" name="version" :value="data.Versions[editing] ?? 0" />
-    <VMPoolForm :page="page" :providers="approved" :item="data.Pools[editing]" :name="editing" />
+    <VMPoolForm
+      :page="page"
+      :providers="rolling ? providers.filter((p) => p.Checked && !p.Locked) : approved"
+      :item="data.Pools[editing]"
+      :name="editing"
+    />
   </SettingsDialog>
 </template>

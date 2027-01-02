@@ -38,11 +38,12 @@ func TestWebLibvirtScaling(t *testing.T) {
 	t.Run("SSH", func(t *testing.T) { webKVM(t, true, false) })
 }
 func TestTemplateWorkflow(t *testing.T)    { webKVM(t, true, true) }
-func TestDynamicKVMPlacement(t *testing.T) { webKVMMode(t, false, false, true) }
+func TestDynamicKVMPlacement(t *testing.T) { webKVMMode(t, false, false, true, false) }
 
-func webKVM(t *testing.T, remote, trial bool) { webKVMMode(t, remote, trial, false) }
+func webKVM(t *testing.T, remote, trial bool) { webKVMMode(t, remote, trial, false, false) }
 
-func webKVMMode(t *testing.T, remote, trial, dynamic bool) {
+func TestRollingKVM(t *testing.T) { webKVMMode(t, false, false, false, true) }
+func webKVMMode(t *testing.T, remote, trial, dynamic, rolling bool) {
 	ctx := t.Context()
 	m := webPoolServer(t, true)
 	registry, e := host.OpenRegistry(ctx, filepath.Join(m.data, "hosts.db"))
@@ -145,12 +146,21 @@ func webKVMMode(t *testing.T, remote, trial, dynamic bool) {
 	form.Set("boot_seconds", "31")
 	form.Set("registration_seconds", "100")
 	form.Set("disposal_seconds", "47")
+	if rolling {
+		form.Set("max_instances", "2")
+		form.Set("min_ready", "2")
+		form.Set("disk", "2")
+	}
 	if dynamic {
-		setupKVMSSH(t, root, &managedServer{kvmOpen: m.kvmOpen, kvmCatalog: m.kvmCatalog})
+		sample := provider.NodeLoad{CPUs: 8, CPUPercent: 25, TotalMiB: 32768, FreeMiB: 16384}
+		setupKVMSSH(t, root, &managedServer{kvmOpen: m.kvmOpen, kvmCatalog: m.kvmCatalog, kvmLoad: func(context.Context) (provider.NodeLoad, error) { return sample, nil }})
 		fields.Set("remote", "lab")
 		call("provider-libvirt", "east", 0, fields, nil)
 		call("provider-check", "east", 1, nil, nil)
 		call("provider-approve", "east", 1, nil, nil)
+		if got, err := m.config.Providers["east"].measure(context.Background(), m); err != nil || got != sample {
+			t.Fatalf("SSH load: %+v %v", got, err)
+		}
 		scope = min(scope, m.config.Providers["east"].Scope)
 		form.Set("disk", "2")
 		form.Set("min_ready", "2")
@@ -181,6 +191,135 @@ func webKVMMode(t *testing.T, remote, trial, dynamic bool) {
 		}
 		return items
 	}
+	if rolling {
+		if len(list()) != 2 {
+			t.Fatal(list())
+		}
+		if err = os.WriteFile(filepath.Join(root, "templates", "updated.raw"), make([]byte, 512), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fields.Set("template", "updated")
+		fields.Set("sha256", strings.Repeat("b", 64))
+		call("provider-libvirt", "next", 0, fields, nil)
+		call("provider-check", "next", 1, nil, nil)
+		form.Set("provider", "next")
+		form.Set("label", "rr-vm-other")
+		call("update-preview", "medium", 2, form, errRollout)
+		form.Set("label", "rr-vm-local")
+		form.Set("memory", "3072")
+		call("update-preview", "medium", 2, form, nil)
+		call("rollout", "medium", 2, nil, errRollout)
+		call("follow", "medium", 2, nil, nil)
+		call("provider-libvirt", "next", 1, fields, errVMBusy)
+		call("update-preview", "medium", 2, form, errVMConflict)
+		if m.config.Updates["medium"].Draft == nil || len(m.config.Pools["medium"]) != 2 {
+			t.Fatal("preview changed active revision")
+		}
+		call("provider-approve", "next", 1, nil, nil)
+		if m.active.Load() != a || m.config.Updates["medium"].Through != 2 {
+			t.Fatal("did not update in place")
+		}
+		call("provider-libvirt", "kvm", 1, fields, errVMBusy)
+		call("update-preview", "medium", 3, form, errVMConflict)
+		for step := 0; step < 4; step++ {
+			worker = m.scaleGroups(a)[scope][0]
+			if err = worker.tick(ctx); err != nil {
+				t.Fatal(step, err)
+			}
+			rows := list()
+			if len(rows) != 1+step%2 {
+				t.Fatal("rollout pace", step, rows)
+			}
+			if step == 1 {
+				var raw []byte
+				if err = m.db.QueryRow("SELECT body FROM managed_config").Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				m.config, err = loadManagedConfig(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				worker = m.scaleGroups(a)[scope][0]
+				if entries, ok := worker.inspect(ctx, true); !ok || len(entries) != 2 {
+					t.Fatal("mixed restore", entries)
+				}
+				call("pause", "medium", 3, nil, nil)
+				call("activate", "medium", 4, nil, nil)
+			}
+		}
+		for _, v := range list() {
+			if v.placement != "next" || v.revision <= 2 {
+				t.Fatal("stale", v)
+			}
+		}
+		if len(m.config.Updates) != 0 {
+			t.Fatal("not complete")
+		}
+		form.Set("max_instances", "1")
+		form.Set("min_ready", "1")
+		form.Set("max_creating", "1")
+		call("update-preview", "medium", 5, form, nil)
+		call("discard-update", "medium", 5, nil, nil)
+		call("update-preview", "medium", 5, form, nil)
+		call("rollout", "medium", 5, nil, nil)
+		worker = m.scaleGroups(a)[scope][0]
+		for range 4 {
+			if err = worker.tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if rows := list(); len(rows) != 1 || rows[0].revision != 6 {
+			t.Fatal("scale down", rows)
+		}
+		// An assigned guest must remain on its original plan until the job finishes.
+		busy := list()[0]
+		if err = worker.step(ctx, busy, "start"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = a.clones.DB.Exec(`INSERT INTO reservations(id,host,generation,installation,organization,profile,phase,changed_at,actual_repository,actual_job)
+ VALUES('working',?,1,100,'lab','vm-medium','registered',1,123,456)`, "vm:"+busy.id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = a.clones.DB.Exec("UPDATE vm_instances SET consumed_at=1 WHERE instance_id=?", busy.id); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		m.guests = map[string]*webGuest{busy.id: {id: busy.id, pool: "medium", done: done}}
+		form.Set("memory", "2048")
+		call("update-preview", "medium", 6, form, nil)
+		call("rollout", "medium", 6, nil, nil)
+		worker = m.scaleGroups(a)[scope][0]
+		if err = worker.tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if rows := list(); len(rows) != 1 || rows[0].id != busy.id || rows[0].state != "running" || !rows[0].busy {
+			t.Fatal("interrupted job", rows)
+		}
+		call("maintain", "next", 1, nil, nil)
+		if err = worker.tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if rows := list(); len(rows) != 1 || rows[0].state != "running" || !rows[0].busy {
+			t.Fatal("maintenance interrupted job", rows)
+		}
+		call("reopen", "next", 1, nil, nil)
+		if m.infrastructure(ctx).Updates["medium"].Remaining != 1 {
+			t.Fatal("lost progress")
+		}
+		close(done)
+		if _, err = a.clones.DB.Exec("UPDATE reservations SET phase='closed' WHERE id='working'"); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			if err = worker.tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if rows := list(); len(rows) != 1 || rows[0].revision != 7 || rows[0].id == busy.id {
+			t.Fatal("finished job not replaced", rows)
+		}
+		return
+	}
 	if dynamic {
 		rows := list()
 		if len(rows) != 2 || rows[0].placement == rows[1].placement || rows[0].state != "prepared" || rows[1].state != "prepared" {
@@ -201,6 +340,30 @@ func webKVMMode(t *testing.T, remote, trial, dynamic bool) {
 			t.Fatal("ambiguous placement released")
 		}
 		pin(rows[0].placement)
+		call("maintain", "kvm", 0, nil, errVMConflict)
+		call("maintain", "kvm", 1, nil, nil)
+		call("maintain", "kvm", 1, nil, errVMConflict)
+		var raw []byte
+		if err = m.db.QueryRow("SELECT body FROM managed_config").Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		restored, err := loadManagedConfig(raw)
+		if err != nil || !restored.Maintenance[p.nodeKey()] {
+			t.Fatal("maintenance lost", err)
+		}
+		if err = worker.tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rows = list()
+		if len(rows) != 2 || rows[0].placement != "east" || rows[1].placement != "east" {
+			t.Fatal("maintenance did not move reserve", rows)
+		}
+		for _, n := range m.nodes(ctx) {
+			if n.Maintenance && n.Booked.Instances != 0 || !n.Maintenance && (n.Booked.Instances != 2 || n.PendingMiB != 8192) {
+				t.Fatal("incorrect bookings", n)
+			}
+		}
+		call("reopen", "kvm", 1, nil, nil)
 		call("drain", "medium", 2, nil, nil)
 		worker = m.scaleGroups(m.active.Load())[scope][0]
 		if err = worker.tick(ctx); err != nil {

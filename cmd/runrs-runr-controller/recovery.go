@@ -88,6 +88,23 @@ func (w realPool) inspect(ctx context.Context, review bool) ([]recoveryEntry, bo
 	if err != nil {
 		return []recoveryEntry{{Pool: w.name, Reason: "Inventory unavailable"}}, false
 	}
+	// A paused, empty trial hands the range to the production pool.
+	// Only the owning pool should report that inventory on restore.
+	if len(group) == 0 && w.item.Kind == "proxmox" && w.item.TemplateTest && !w.item.Enabled && !w.item.Draining {
+		w.m.mu.RLock()
+		claimed := false
+		for name, h := range w.m.config.Pools {
+			current := h[len(h)-1]
+			if name != w.name && !current.TemplateTest && current.Uses(w.p.Name) && current.Overlaps(w.item) {
+				claimed = true
+				break
+			}
+		}
+		w.m.mu.RUnlock()
+		if claimed {
+			return []recoveryEntry{{Pool: w.name, Provider: w.p.Name, Reason: "Verified"}}, true
+		}
+	}
 	targets, err := w.targets(group)
 	if err != nil {
 		return []recoveryEntry{{Pool: w.name, Reason: "Identity mismatch"}}, false
@@ -95,9 +112,34 @@ func (w realPool) inspect(ctx context.Context, review bool) ([]recoveryEntry, bo
 	var all []recoveryEntry
 	ok := true
 	for _, target := range targets {
-		rows, valid := target.inspectTarget(ctx, review, targetMembers(group, target.p.Name))
+		subset := targetMembers(group, target.p.Name)
+		// Each disjoint range needs its own inventory and template check.
+		if target.item.Kind == "proxmox" {
+			var prev *realPool
+			var retiring, current []scaleMember
+			for _, v := range subset {
+				if v.previous != nil && v.previous.item.VMID != target.item.VMID {
+					prev = v.previous
+					retiring = append(retiring, v)
+				} else {
+					current = append(current, v)
+				}
+			}
+			if prev != nil {
+				rows, valid := prev.inspectTarget(ctx, review, retiring)
+				for i := range rows {
+					rows[i].Provider = prev.p.Name
+				}
+				all = append(all, rows...)
+				ok = ok && valid
+				subset = current
+			}
+		}
+		rows, valid := target.inspectTarget(ctx, review, subset)
 		for i := range rows {
-			rows[i].Provider = target.p.Name
+			if rows[i].Provider == "" {
+				rows[i].Provider = target.p.Name
+			}
 		}
 		all = append(all, rows...)
 		ok = ok && valid
@@ -132,14 +174,18 @@ func (w realPool) inspectTarget(ctx context.Context, review bool, group []scaleM
 		delete(live, v.vmid)
 		e := recoveryEntry{Pool: w.name, Instance: v.id, VMID: v.vmid, Node: vm.Node, State: v.state, Consumed: v.consumed}
 		check := func() string {
-			cfg := w.p.plan(w.item)
+			worker := &w
+			if v.previous != nil {
+				worker = v.previous
+			}
+			cfg := worker.p.plan(worker.item)
 			job, err := j.Pilot(ctx, v.id)
 			var plan proxmox.Preview
 			if err != nil || job.Generation != 1 || json.Unmarshal(job.Plan, &plan) != nil || job.RequestID != plan.Approval() || !c.Matches(plan) || plan.Target.VMID != v.vmid {
 				return "Identity mismatch"
 			}
 			if w.item.Automatic {
-				cfg, _, err = boundInstance(ctx, j, w.p, w.name, w.item, v.id)
+				cfg, _, err = boundInstance(ctx, j, worker.p, w.name, worker.item, v.id)
 			} else if w.item.Approval != job.RequestID {
 				return "Identity mismatch"
 			}
@@ -208,6 +254,9 @@ func (w realPool) inspectTarget(ctx context.Context, review bool, group []scaleM
 			e.Reason = "Open registration"
 		} else {
 			e.Reason = "Verified"
+		}
+		if v.previous != nil {
+			e.Provider = v.previous.p.Name
 		}
 		out = append(out, e)
 	}

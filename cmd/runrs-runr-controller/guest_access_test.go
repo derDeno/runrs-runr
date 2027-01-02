@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -75,14 +74,7 @@ func testGuestAccess(t *testing.T, dir string, plan proxmox.Preview, ca, endpoin
 	t.Helper()
 	ctx := t.Context()
 	p := vmProvider{vmDetails: vmDetails{Name: "pve", Scope: "a", Endpoint: endpoint, TokenID: plan.TokenID, ACLTokenID: "acl@pve!bootstrap", VMID: 301, Revision: 1}, SecretRef: "runner", ACLSecretRef: "manager", CA: ca}
-	if err := os.Mkdir(filepath.Join(dir, "provider-secrets"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	for name, secret := range map[string]string{"runner": "pilot-secret", "manager": "acl-secret"} {
-		if err := os.WriteFile(filepath.Join(dir, "provider-secrets", name), []byte(secret), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	testSecrets(t, dir, map[string]string{"runner": "pilot-secret", "manager": "acl-secret"})
 	runner, err := p.client(dir)
 	if err != nil {
 		t.Fatal(err)

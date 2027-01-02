@@ -14,6 +14,8 @@ Mit einem [erweiterten Manifest](template-pruefung.md) steht vor der regulären 
 
 ## Konfigurieren
 
+Vor dem Speichern des ersten Proxmox-Anbieters den [Provider-Schlüssel einrichten](geheimnisse-und-backups.md).
+
 1. Unter **Anbieter** den Proxmox-Endpunkt, Token-ID und Token sowie den TLS-Vertrauensanker angeben. Clusterkennung, Version, Node, Storage, Ressourcenpool, Bridge, VLAN, Vorlagen-ID, erste freie Ziel-VMID, optional die letzte erlaubte VMID und die Disk-Obergrenze festlegen. Architektur und Versionen von Agent und Runner müssen zum Gast passen. Die [Proxmox-Prüfungen](proxmox-pruefung.md) beschreiben die benötigten Rechte.
 2. Speichern und die Verbindung prüfen. Unter **Vorlagen** Rechte, Größe und Digest kontrollieren und die Vorlage freigeben. Änderungen an der Verbindung erfordern eine erneute Prüfung und Freigabe.
 3. Unter **Runner-Pools** den Anbieter, die Installation und die Runner-Gruppe wählen. Ein eindeutiges Label mit Präfix `rr-` vergeben. vCPUs, RAM, Disk und Klonfrist einstellen. Der Pilot übernimmt das Netzwerk vom Anbieter. Im manuellen Modus gelten `minReady=0`, `maxInstances=1` und `maxCreating=1`. Die Disk darf nur wachsen.
@@ -85,9 +87,44 @@ Unter **Runner-Pools** die automatische Skalierung einschalten und bei **Dynamis
 - Bei Proxmox pro Cluster unterschiedliche Kombinationen aus Node und Storage verwenden. VMID-Bereiche dürfen sich innerhalb eines Clusters nicht überschneiden. Für jeden Bereich die benötigten Rechte einrichten. Die Bereiche zählen zusammen, mit höchstens 16 Instanzen je Pool. Bei KVM pro Host ein Ziel verwenden.
 - Die Vorschau prüft jedes Ziel mit der gemeinsamen Hardwarekonfiguration. Vor Änderungen am Zielsatz den Pool leeren und anschließend eine neue Vorschau erstellen.
 
-Bei jedem neuen Klon bevorzugt der Controller den Node mit den wenigsten noch nicht gelöschten VMs im Journal, dann das am wenigsten belegte Ziel. Bei Gleichstand entscheidet die Reihenfolge der Auswahl, beginnend mit dem Hauptziel. Die Berechnung berücksichtigt weitere geplante Klone desselben Durchlaufs. Externe Last und aktuelle CPU-Auslastung fließen nicht in die Rangfolge ein. Für Cluster mit gemeinsam genutzten Ressourcen die Budgets entsprechend festlegen.
+Für jeden neuen Klon bevorzugt der Controller unter den zulässigen Zielen Nodes mit frischen Messwerten und der niedrigsten erwarteten Auslastung. Bei Gleichstand oder fehlenden Messwerten zählt zuerst die Anzahl noch nicht gelöschter VMs auf dem Node, dann die Belegung des einzelnen Ziels und zuletzt die Reihenfolge der Auswahl. Clusterbudgets, Speicherprüfungen und Poolgrenzen gelten weiterhin.
 
 Ein erschöpftes Budget, fehlender Speicherplatz, belegte VMIDs oder ein Fehler bei der Klonvorprüfung können zur Wahl eines anderen freigegebenen Ziels führen. Nach einem Schreibversuch bleibt die Buchung auch bei Antwortverlust dem ursprünglichen Ziel zugeordnet. Bestehende VMs werden nicht verschoben. Bei unklarer Zuordnung oder ungeklärtem Bestand kann der Controller den Wiederanlauf oder den Abgleich sperren. In diesem Fall die Instanzen und das Inventar auf den betroffenen Zielen prüfen.
+
+## Node-Auslastung und Wartung
+
+Unter **Infrastruktur → Nodes** zeigt der Controller Messzeit, CPU-Auslastung, verfügbaren RAM, gebuchte Ressourcen und aktive Zuweisungen. Er fragt geprüfte, entsperrte Verbindungen alle zehn Sekunden ab. Proxmox liefert die Werte über `/nodes`. KVM verwendet zwei Messungen aus `/proc/stat` und `MemAvailable` aus `/proc/meminfo`. Bei Remote-KVM muss der SSH-Helfer auf dem Ziel die Aktion `load` unterstützen. Vor dem Aktivieren der Messpflicht ältere Helfer aktualisieren und die Messzeit prüfen.
+
+Für die Platzierung zählt bei der CPU der höhere Wert aus gemessener Last und dem Anteil gebuchter und geplanter vCPUs. Zum belegten RAM kommen noch nicht laufende VMs, Starts seit der Messung und geplante Klone hinzu. Der höhere der beiden Auslastungsgrade geht voll in die Bewertung ein, der niedrigere zu einem Viertel. Das ist eine Schätzung. Externe Last kann sich zwischen zwei Messungen ändern.
+
+Die Grenzen gelten für alle verwalteten Nodes. Ab der eingestellten CPU-Schwelle oder bei zu wenig verfügbarem RAM für die VM und die Reserve warten neue Klone und Starts. Voreingestellt sind 100 Prozent und 0 MiB Reserve. Ab 30 Sekunden gelten Werte als veraltet. Ohne frische Messwerte arbeitet der Controller standardmäßig anhand der Buchungen weiter. Wer die Lastgrenzen auch bei Messausfällen durchsetzen möchte, aktiviert die Pflicht zu frischen Messwerten. Dann warten neue Klone und Starts auf diesem Node, bis wieder Messwerte eintreffen.
+
+1. **Wartung starten** sperrt neue Klone, Starts und Gastregistrierungen über alle Pools desselben Nodes. Bei Proxmox zählen Clusterkennung und Node, bei KVM die Hostkennung. Die Sperre übersteht einen Neustart.
+2. Zugewiesene Jobs dürfen abschließen. Der automatische Abgleich entfernt ungenutzte automatische VMs dauerhaft und kann Ersatz auf freigegebenen Zielen anlegen, soweit die Budgets reichen. Es findet keine Live-Migration statt.
+3. Vor dem Abschalten Zuweisungen und Instanzen kontrollieren. Pausen, Restore-Sperren, unerreichbare Hosts, manuelle VMs und ungeklärte oder quarantänisierte Instanzen können eine vollständige Leerung verhindern. Der Modus steuert nur den Controller und schaltet den Host selbst nicht ab.
+4. Nach der Wartung Erreichbarkeit und Messwerte prüfen und **Wartung beenden** wählen.
+
+## Schrittweise Aktualisierung
+
+Ein aktiver automatischer Proxmox- oder KVM-Pool kann neue Hardwarewerte, Zeitlimits, Priorität, Reserve, Instanzgrenzen und eine neue Vorlage erhalten. Manuelle Pools und Testläufe bleiben beim bisherigen Verfahren. Ein Wechsel von Installation, Runner-Gruppe, Label, Vertrauensklasse, Netzwerk oder Zielstandorten erfordert weiterhin einen geleerten Pool.
+
+1. Unter **Runner-Pools** beim aktiven Pool **Schrittweise Aktualisierung planen** wählen. Änderungen eintragen, bei privilegierten Gästen die angezeigten Repositories prüfen und die Vorschau speichern. Bis zur Freigabe arbeitet der Pool mit den bisherigen Werten weiter.
+2. Anbieterrevision, Vorlagenkennung, Ressourcen und maximale Belegung kontrollieren. Für eine bereits freigegebene Vorlage **Schrittweise Aktualisierung starten** bestätigen. **Aktualisierung verwerfen** löscht die Vorschau samt vorgemerktem Wechsel. Bis dahin sind die betroffenen Anbieter gegen Bearbeitung gesperrt.
+3. Bei laufender Aktualisierung zeigt die Poolansicht die verbliebenen VMs der alten Revision. Unter **Instanzen** lassen sich die ursprüngliche Poolrevision und der Anbieter jeder VM prüfen. **Pausieren** unterbricht den Austausch. Nach erneuter Aktivierung setzt der Controller ihn fort. Bei einer noch unbestätigten Vorschau verwirft das Pausieren die Planung.
+
+### Automatischer Wechsel bei Vorlagenfreigabe
+
+Die bisherige Vorlage bis zur Entsorgung der letzten alten VM unverändert verfügbar lassen. Für das neue Abbild einen **separaten Anbieter** am gleichen Standort einrichten und prüfen. Beide Verbindungen müssen dieselbe Architektur und Netzwerkzuordnung haben. Bei Proxmox bleiben Endpunkt, TLS-Vertrauen, Token-ID, Ressourcenpool und Storage gleich. Als VMID-Bereich den bisherigen oder einen vollständig getrennten Bereich verwenden. Für neue Vorlagen mit Manifest einen getrennten Bereich vorsehen. Nach dem erfolgreichen Test und der bestätigten Entsorgung den Testpool pausieren. Der Betriebspool kann dann den Bereich desselben Anbieters übernehmen. Bis zur letzten alten VM bleiben auch die bisherigen IDs für den Pool reserviert. Bei KVM bleiben Host und Verzeichnis des Pools gleich. Die Vorlage kann eine andere ID bzw. einen anderen RAW-Dateinamen haben. Bei dynamischer Platzierung bleibt die Liste der zusätzlichen Ziele im Dialog erhalten. Alle Ziele müssen die Kompatibilitätsprüfung bestehen.
+
+Den geprüften Anbieter in der Aktualisierungsvorschau auswählen. **Bei Vorlagenfreigabe aktualisieren** autorisiert einmalig den Wechsel zu dieser konkreten Anbieterrevision mit dem angezeigten Digest. Unter **Vorlagen** stehen die betroffenen Pools vor der Freigabe. Bei Manifesten bleibt ein erfolgreicher Vorlagentest mit bestätigter Entsorgung erforderlich. Die Freigabe prüft die vorgemerkten Pools erneut und speichert Freigabe und Wechsel gemeinsam. Schlägt eine Prüfung fehl, bleibt der bisherige Stand bestehen. Eine spätere Änderung des Anbieters benötigt eine neue Vorschau.
+
+### Ablauf und Rückweg
+
+Neue Klone verwenden nach dem Wechsel die neue Revision. Alte Gäste erhalten keine neuen Jobs. Laufende Zuweisungen behalten ihre bisherigen Fristen. Die Bereinigung erfolgt mit der ursprünglichen Zielbindung und dem zugehörigen Klonplan. Auch unklare VMs zählen bis zur bestätigten Löschung gegen die gemeinsamen Grenzen. Die Proxmox-Vorschau darf bei einer bereits gebuchten ersten VMID die geplanten Werte prüfen. Jeder tatsächliche Klon erfordert eine freie VMID.
+
+Pro Durchlauf gibt der Controller höchstens eine unbenutzte alte Reserve zum Austausch frei. Bei Bedarf wartet er vor dem nächsten Austausch auf die neue Kapazität. Die Reserve kann vorübergehend kleiner werden, insbesondere bei nur einem Platz. Ist ein neues Limit kleiner als die aktuelle Belegung, bleiben laufende Jobs erhalten. Die Fortschrittsanzeige zählt alte VMs bis zur Löschung. Die reguläre Skalierung füllt die Reserve nach Bedarf auf.
+
+Bei einem Problem den Pool pausieren und offene Vorgänge, Quarantäne und Anbieter unter **Wiederanlauf** prüfen. Eine begonnene Aktualisierung kann nicht durch eine zweite überlagert werden. Für den Rückweg nach Abschluss die bisherige freigegebene Vorlage erneut auswählen und bestätigen. Alternativ den Pool kontrolliert leerlaufen lassen und im leeren Zustand neu konfigurieren.
 
 ## Überwachung und Betriebsmetriken
 
@@ -152,7 +189,9 @@ Unter **Einstellungen → Zentraler Cache → Playwright** die Downloadadresse u
 
 ## Token und Wiederherstellung
 
-Der Controller speichert die beiden Token-Geheimnisse getrennt voneinander im Datenverzeichnis unter `provider-secrets/` mit Dateimodus `0600`. In `setup.db` steht eine Referenz. Bei einer Änderung von Adresse, Betriebs-Token-ID oder CA beide verwendeten Geheimnisse erneut eingeben. Bei einem Wechsel der ACL-Token-ID das neue ACL-Geheimnis angeben. Die Dateien separat geschützt sichern und zusammen mit dem passenden Datenstand wiederherstellen. Ohne sie kann der Controller auch eine noch vorhandene VM nicht verwalten. Nach einer Wiederherstellung vor der Freigabe von Schreibzugriffen Instanzen und offene Aufgaben abgleichen.
+Der Controller speichert Betriebs- und ACL-Token unter verschiedenen Referenzen in `provider-secrets.enc`. In `setup.db` stehen die Referenzen. Vor dem ersten Speichern den externen Provider-Schlüssel einrichten. Bestehende Installationen mit `provider-secrets/` vor dem Neustart mit `statectl migrate-secrets` umstellen. Die [Anleitung zu Schlüsseln und Backups](geheimnisse-und-backups.md) beschreibt Migration, Rotation und Wiederherstellung.
+
+Bei einer Änderung von Adresse, Betriebs-Token-ID oder CA beide verwendeten Geheimnisse erneut eingeben. Bei einem Wechsel der ACL-Token-ID das neue ACL-Geheimnis angeben. Nach einer Wiederherstellung vor der Freigabe von Schreibzugriffen Instanzen und offene Aufgaben abgleichen.
 
 ### Normaler Neustart
 
@@ -160,7 +199,7 @@ Der Controller sperrt alte Gastverbindungen und prüft je Cluster zuerst die ges
 
 ### Freigabe nach Backup-Restore
 
-1. Den bisherigen Controller nachweislich stoppen. Scheduling pausiert lassen und die passenden Token-Dateien wiederherstellen.
+1. Den bisherigen Controller nachweislich stoppen. Scheduling pausiert lassen und den zum wiederhergestellten Token-Speicher passenden Provider-Schlüssel bereitstellen.
 2. Unter **Infrastruktur → Wiederanlauf** auf **Bestand prüfen** klicken. Die Prüfung liest Proxmox und GitHub und aktualisiert das lokale Journal. Sie löst keine externen VM- oder ACL-Änderungen aus.
 3. Den Bericht mit Proxmox und GitHub vergleichen. Das Token sieht nur die durch ACLs freigegebenen Objekte in den konfigurierten Poolbereichen. Ein fehlender Eintrag belegt keine Löschung. Nicht erfasste VMs und mögliche Runner ohne Journaleintrag gesondert untersuchen. Sie werden weder übernommen noch gelöscht. Bei offenen Tasks erneut prüfen. Identitätskonflikte, Quarantäne oder unerreichbare Verbindungen vor der Freigabe klären.
 4. **Wiederherstellung freigeben** innerhalb von fünf Minuten bestätigen. Der Controller wiederholt die Prüfung. Abweichungen im Bericht oder geänderte Konfigurations- und Richtlinienrevisionen erfordern eine neue Prüfung. Die Freigabe wird mit einem Prüfwert protokolliert. Der Entzug temporärer Gastleserechte kann jetzt wieder anlaufen.

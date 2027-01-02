@@ -389,6 +389,11 @@ func TestRestoredPilotRetainsActiveReservationsAndStartsPaused(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.scheduler = nil
+	keyPath := filepath.Join(t.TempDir(), "backup.key")
+	if err := state.Keygen(filepath.Dir(f.db), keyPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RUNRS_BACKUP_KEY_FILE", keyPath)
 	if err := state.Backup(t.Context(), filepath.Dir(f.db), archive); err != nil {
 		t.Fatal(err)
 	}

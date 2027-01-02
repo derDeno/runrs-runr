@@ -15,7 +15,8 @@ import (
 func TestOfflineRestorePausesStartsAndInvalidatesReports(t *testing.T) {
 	ctx := t.Context()
 	source, destination := t.TempDir(), t.TempDir()
-	snapshot := filepath.Join(t.TempDir(), "backup.tar.gz")
+	testKey(t, source, backupKey)
+	snapshot := filepath.Join(t.TempDir(), "backup.sio")
 	hosts, err := host.OpenRegistry(ctx, filepath.Join(source, "hosts.db"))
 	if err != nil {
 		t.Fatal(err)

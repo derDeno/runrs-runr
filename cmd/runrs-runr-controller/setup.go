@@ -198,6 +198,10 @@ func (m *managedServer) view(r *http.Request) setupView {
 	}
 	if setupSection(r) == "infrastructure" {
 		view.Infrastructure = m.infrastructure(r.Context())
+		if r.URL.Query().Get("tab") == "nodes" {
+			view.Infrastructure.Nodes = m.nodes(r.Context())
+			view.Infrastructure.NodeLimits = m.config.limits()
+		}
 		if r.URL.Query().Get("tab") == "monitoring" {
 			view.Infrastructure.Monitoring = m.monitor(r.Context(), r.URL.Query().Get("hours"), view.Infrastructure.Thresholds)
 		}

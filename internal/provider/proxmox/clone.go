@@ -100,12 +100,22 @@ func (h Hardware) supported() bool {
 }
 
 func (c *Client) Preview(ctx context.Context, t Target, p Pilot) (Preview, error) {
+	return c.preview(ctx, t, p, false)
+}
+
+// PreviewReplacement permits a read-only plan while an old guest occupies
+// the range. Submit always performs a fresh, strict Preview before claiming.
+func (c *Client) PreviewReplacement(ctx context.Context, t Target, p Pilot) (Preview, error) {
+	return c.preview(ctx, t, p, true)
+}
+
+func (c *Client) preview(ctx context.Context, t Target, p Pilot, replacing bool) (Preview, error) {
 	if !p.Lifecycle.Valid() || !segment.MatchString(p.Owner) || !segment.MatchString(p.InstanceID) || !segment.MatchString(p.ClusterScope) ||
 		p.FirstVMID < 100 || p.LastVMID > 999999999 || t.VMID < p.FirstVMID || t.VMID > p.LastVMID ||
 		(t.TemplateID >= p.FirstVMID && t.TemplateID <= p.LastVMID) || !segment.MatchString(p.TestedVersion) {
 		return Preview{}, provider.ErrInvalid
 	}
-	r, err := c.Check(ctx, t)
+	r, err := c.check(ctx, t, replacing)
 	if err != nil {
 		return Preview{}, err
 	}

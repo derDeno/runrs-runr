@@ -2064,6 +2064,50 @@ it('bounds automatic provisioning by the selected provider range', async () => {
   await nextTick()
   expect(get('input[name=max_creating]').getAttribute('max')).toBe('1')
 })
+it('confirms a rolling template update separately from preview and keeps the routing label fixed', async () => {
+  const lab = infraPage.Infrastructure.Providers.lab
+  const pool = {
+    Enabled: true,
+    Automatic: true,
+    Kind: 'proxmox',
+    Label: 'rr-vm-small',
+    Connection: { ID: 'lab' },
+    Resources: { CPUs: 2, MemoryMiB: 4096, DiskGiB: 32 },
+    MaxCreating: 1,
+    MaxInstances: 1,
+    MinReady: 1,
+    Installation: 100,
+    ProviderRevision: 1,
+  }
+  const page = {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Versions: { small: 2 },
+      Pools: { small: pool },
+      Providers: { lab, next: { ...lab, Name: 'next', Approved: false, TemplateID: 901 } },
+    },
+  }
+  const url = '/admin/configuration?section=infrastructure&tab=pools'
+  await open(url, page)
+  get('li button[aria-haspopup=dialog]').click()
+  await nextTick()
+  expect((get('input[name=label]') as HTMLInputElement).readOnly).toBe(true)
+  expect(get('select[name=provider]').textContent).toContain('next')
+  const draft = { ...pool, Connection: { ID: 'next' }, TemplateRevision: 'new-digest' }
+  const { fetch } = await open(url, {
+    ...page,
+    Infrastructure: { ...page.Infrastructure, Updates: { small: { Draft: draft } } },
+  })
+  expect(get('section').textContent).toContain('new-digest')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  get('button[value=infra-follow]').click()
+  await nextTick()
+  expect(get('#confirmation-question').textContent).toContain('Vorlagenrevision')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
 it('confirms automatic disposal before activating a real pool', async () => {
   const { fetch } = await open('/admin/configuration?section=infrastructure&tab=pools', {
     ...infraPage,
@@ -2093,6 +2137,34 @@ it('confirms automatic disposal before activating a real pool', async () => {
   get('button[value=infra-activate]').click()
   await nextTick()
   expect(get('#confirmation-question').textContent).toContain('permanent disposal')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('shows load and confirms node maintenance in German', async () => {
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=nodes', {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Nodes: [
+        {
+          Provider: 'lab',
+          Fresh: true,
+          At: 123000,
+          Load: { CPUs: 8, CPUPercent: 12.5, TotalMiB: 16384, FreeMiB: 8192 },
+          Booked: { CPUs: 2, MemoryMiB: 4096, DiskGiB: 32, Instances: 1 },
+          PendingMiB: 4096,
+          Busy: 1,
+        },
+      ],
+      NodeLimits: { CPUPercent: 90, ReserveMiB: 1024, RequireFresh: true },
+    },
+  })
+  expect(document.body.textContent).toContain('12.5%')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  get('button[value=infra-maintain]').click()
+  await nextTick()
+  expect(get('#confirmation-question').textContent).toContain('Laufende Jobs')
   expect(fetch).toHaveBeenCalledTimes(1)
 })
 

@@ -419,6 +419,24 @@ Die [dynamische Platzierung](vm-pools-web.md#dynamische-platzierung) verteilt ne
 
 Offline geprüft sind zwei Proxmox-Speicher mit getrennten VMID-Bereichen, Antwortverlust, lokales und entferntes KVM im selben Pool, ein Ausfall vor dem Klonen, Wiederanlauf und Entsorgung. Die Abnahme auf realen Hosts steht aus.
 
+### Phase 18 – Verschlüsselte Provider-Geheimnisse, Schlüsselrotation und Backups
+
+Der Managed Controller verwaltet Betriebs- und ACL-Token in einer verschlüsselten Datei. [statectl](geheimnisse-und-backups.md) migriert bestehende Token-Dateien, tauscht den Provider-Schlüssel und sichert die Datenbanken samt referenzierten Tokens mit einem separaten Backup-Schlüssel. Die Wiederherstellung kann einen neuen Provider-Schlüssel verwenden. Starts und Provider-Schreibzugriffe bleiben nach der Wiederherstellung gesperrt.
+
+Offline geprüft sind Schlüsselwechsel, fehlende oder falsche Schlüssel, beschädigte Archive, unvollständige Token-Bestände, Altarchive und die Wiederherstellung in ein leeres Ziel. Die Betreiber müssen Schlüsselablage, Zugriffsrechte und Wiederherstellungsverfahren für den jeweiligen Einsatz festlegen.
+
+### Phase 19 – Laufende Pool-Änderungen und automatische Template-Wechsel
+
+[Aktive automatische Pools aktualisieren](vm-pools-web.md#schrittweise-aktualisierung) erlaubt eine separate Vorschau und Bestätigung bei unverändertem Routing, Vertrauensbereich und Standort. Für eine geprüfte Folgeverbindung kann die Freigabe der gebundenen Vorlagenrevision den Wechsel automatisch auslösen. Der Controller verwendet für bestehende VMs die bisherige Konfiguration und für neue Klone die bestätigte Revision.
+
+Offline geprüft sind schrittweiser Austausch, Absenkung des Limits, Weiterbetrieb zugewiesener Gäste, Wiederanlauf mit zwei Revisionen, belegte VMIDs und der Freigabedialog. Der Betrieb mit realen Jobs während des Wechsels steht aus.
+
+### Phase 20 – Ressourcenauswertung, Platzierung und Node-Wartung
+
+Die [Node-Ansicht](vm-pools-web.md#node-auslastung-und-wartung) zeigt aktuelle Hostlast, Buchungen und aktive Zuweisungen. Der Controller berücksichtigt CPU, verfügbaren RAM und geplante VMs bei der Zielwahl. Der persistente Wartungsmodus sperrt neue Arbeit auf allen Verbindungen zum selben Node und lässt zugewiesene Gäste auslaufen.
+
+Offline geprüft sind Proxmox-Messwerte am TLS-Testserver, Linux-Messdaten, der SSH-Helfer, veraltete Werte, Lastgrenzen, die Umleitung auf ein zweites Ziel und der Wartungsdialog. Lastverhalten und Entleerung unter realen Jobs stehen aus.
+
 ## 11. Teststrategie und Freigabe
 
 | Ebene | Wiederholbare Prüfung |

@@ -64,6 +64,9 @@ func (h managedHost) profileSlots(name string, defaultSlots int) int {
 }
 
 type managedConfig struct {
+	Maintenance                             map[string]bool        `json:",omitempty"`
+	NodeLimits                              *nodeLimits            `json:",omitempty"`
+	Updates                                 map[string]poolUpdate  `json:",omitempty"`
 	Monitoring                              *monitorLimits         `json:",omitempty"`
 	ClusterBudgets                          map[string]pool.Budget `json:",omitempty"`
 	Providers                               map[string]vmProvider  `json:",omitempty"`
@@ -182,6 +185,7 @@ type managedRuntime struct {
 }
 
 type managedServer struct {
+	samples  map[string]nodeSample
 	ctx      context.Context
 	data     string
 	db       *sql.DB
@@ -204,6 +208,7 @@ type managedServer struct {
 	guests     map[string]*webGuest
 	guestPort  guestListener
 	scaling    map[string]bool
+	kvmLoad    func(context.Context) (provider.NodeLoad, error)
 	kvmCatalog func(context.Context, string) (provider.Catalog, error)
 	kvmOpen    func(libvirt.Config) (localVM, error)
 	manifestMu sync.Mutex
@@ -262,6 +267,16 @@ func runManaged(ctx context.Context, address, publicHTTPS, data string, log *slo
 		server.config, err = loadManagedConfig(raw)
 		if err != nil {
 			return err
+		}
+		for _, p := range server.config.Providers {
+			for _, ref := range []string{p.SecretRef, p.ACLSecretRef} {
+				if ref != "" {
+					if _, err := state.ProviderSecret(data, ref); err != nil {
+						log.Warn("provider secret unavailable, check RUNRS_PROVIDER_KEY_FILE and statectl migrate-secrets", "provider", p.Name)
+						break
+					}
+				}
+			}
 		}
 		active, err := server.open(server.config)
 		if err != nil {

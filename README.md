@@ -451,16 +451,30 @@ The separate CLI pilot runs one explicitly approved Linux VM in its own controll
 
 ## Back up and restore controller state
 
-Stop the controller and finish open `hostctl` commands before taking a snapshot. `statectl` refuses an in-use volume or an existing backup file. The archive contains the SQLite databases, including managed configuration and secrets from browser setup. For file-based deployments, preserve deployment configuration and key files separately using their existing access controls.
+Stop the controller and finish open `hostctl` commands. Create private key files once in a protected directory outside the data volume. Set `RUNRS_PROVIDER_KEY_FILE` for the managed controller if you use Proxmox. Only the operator needs the separate backup key. Keep recovery copies of the keys apart from the volume and archives.
 
 ```sh
-statectl -data=/state backup /backups/controller.tar.gz
-statectl -data=/restored-state restore /backups/controller.tar.gz
+statectl -data=/state keygen /keys/provider-v1.key
+statectl -data=/state keygen /keys/backup-v1.key
+export RUNRS_PROVIDER_KEY_FILE=/keys/provider-v1.key
+export RUNRS_BACKUP_KEY_FILE=/keys/backup-v1.key
+# Only when upgrading an existing provider-secrets/ directory
+statectl -data=/state migrate-secrets
 ```
+
+Migration verifies the encrypted vault before removing the old token files. Keep a protected copy of the previous state until the upgrade has been verified. See the [migration and rotation guide](docs/geheimnisse-und-backups.md).
+
+```sh
+statectl -data=/state backup /backups/controller.sio
+statectl -data=/state verify /backups/controller.sio
+statectl -data=/restored-state restore /backups/controller.sio
+```
+
+Backups now require a key and include the SQLite databases and referenced Proxmox credentials. Restore uses the archive's backup key and encrypts the recovered tokens under the destination provider key. For trusted historical plaintext archives use `restore-legacy` explicitly, then supply and migrate the matching legacy token directory. Preserve external configuration and keys separately.
 
 Restore into an empty volume, then start the controller with the recovered volume and the matching configuration and keys. Restored state pauses new starts and invalidates stored host reports and pending invitations. Verify the fresh reports, runner registrations, and any access changes made since the backup in Administration before resuming starts. Keep agent state directories on their original hosts.
 
-For managed Proxmox pools, stop the previous controller and restore the matching provider secrets. Leave scheduling paused. Under **Infrastructure → Recovery**, check the inventory against Proxmox and GitHub, then release the restore lock. The controller checks again before allowing writes. Resume scheduling separately. See the [VM pool operations guide](docs/vm-pools-web.md#freigabe-nach-backup-restore).
+For managed Proxmox pools, stop the previous controller and configure the destination provider key. Leave scheduling paused. Under **Infrastructure → Recovery**, check the inventory against Proxmox and GitHub, then release the restore lock. The controller checks again before allowing writes. Resume scheduling separately. See the [VM pool operations guide](docs/vm-pools-web.md#freigabe-nach-backup-restore).
 
 ## Build the web UI and run the tests
 

@@ -420,7 +420,27 @@ export interface DiagnosticEntry {
   Categories:
     ('launch' | 'disk' | 'memory' | 'dns' | 'tls' | 'access' | 'timeout' | 'connection' | 'other')[] | null
 }
+export interface PoolUpdate {
+  Draft?: VMPool
+  Follow: boolean
+  Through: number
+  Initial: number
+  Remaining: number
+}
+export interface NodeStatus {
+  Provider: string
+  Maintenance: boolean
+  Fresh: boolean
+  At: number
+  Load: { CPUs: number; TotalMiB: number; FreeMiB: number; CPUPercent: number }
+  Booked: VMBudget
+  PendingMiB: number
+  Busy: number
+}
 export interface Infrastructure {
+  Nodes?: NodeStatus[] | null
+  NodeLimits?: { CPUPercent: number; ReserveMiB: number; RequireFresh: boolean }
+  Updates?: Record<string, PoolUpdate>
   Diagnostics?: {
     Days: number
     Revision: number

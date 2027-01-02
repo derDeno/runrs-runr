@@ -61,7 +61,7 @@ func (w *realPool) cloneLocal(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = w.guard(ctx); err != nil {
+	if err = w.guardNew(ctx); err != nil {
 		return err
 	}
 	if err = w.p.storageCall(ctx, plan.Machine, "mkdir", nil); err != nil {
@@ -186,7 +186,7 @@ func (w *realPool) localSession(ctx context.Context, p kvmPlan, job pool.PilotCl
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if g := m.guests[job.InstanceID]; g != nil || !w.item.Enabled || len(m.config.Pools[w.name]) != w.revision {
+	if g := m.guests[job.InstanceID]; m.config.Maintenance[w.p.nodeKey()] || g != nil || !w.item.Enabled || len(m.config.Pools[w.name]) != w.revision {
 		return errVMBusy
 	}
 	if _, err = m.registry.PreviousGuest(ctx, job.InstanceID, 1); !errors.Is(err, sql.ErrNoRows) {
@@ -207,7 +207,7 @@ func (w *realPool) localSession(ctx context.Context, p kvmPlan, job pool.PilotCl
 	n.Cache = m.config.guestCache(w.name)
 	cfg := nativeConfig{Native: n, Bootstrap: bootstrapConfig{Listen: ":9443"}}
 	bg, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
-	g := &webGuest{limits: w.item.Lifecycle, check: w.p.checkFor(w.item), local: true, pool: w.name, id: job.InstanceID, listener: &m.guestPort, done: make(chan struct{}), cancel: cancel}
+	g := &webGuest{node: w.p.nodeKey(), limits: w.item.Lifecycle, check: w.p.checkFor(w.item), local: true, pool: w.name, id: job.InstanceID, listener: &m.guestPort, done: make(chan struct{}), cancel: cancel}
 	g.progress.Store("Waiting for guest")
 	if m.guests == nil {
 		m.guests = map[string]*webGuest{}
@@ -251,7 +251,11 @@ func (w realPool) inspectLocalGroup(ctx context.Context, review bool, group []sc
 	}
 	var out []recoveryEntry
 	for _, v := range group {
-		plan, c, err := w.boundLocal(ctx, v)
+		worker := &w
+		if v.previous != nil {
+			worker = v.previous
+		}
+		plan, c, err := worker.boundLocal(ctx, v)
 		if err != nil || v.failed {
 			return fail("Identity mismatch")
 		}
@@ -261,7 +265,7 @@ func (w realPool) inspectLocalGroup(ctx context.Context, review bool, group []sc
 			return fail("Manual inspection required")
 		}
 		obs, err := c.Inspect(ctx, c.Spec().Target)
-		if err != nil || obs.UUID != v.external || obs.Identity != (provider.Identity{InstanceID: v.id, Generation: 1, OwnerID: "lv-" + job.RequestID}) || obs.Resources != w.item.Resources || obs.Template || !obs.CloneComplete || obs.TemplateRevision != w.p.Digest || obs.ResourcePool != w.name {
+		if err != nil || obs.UUID != v.external || obs.Identity != (provider.Identity{InstanceID: v.id, Generation: 1, OwnerID: "lv-" + job.RequestID}) || obs.Resources != worker.item.Resources || obs.Template || !obs.CloneComplete || obs.TemplateRevision != worker.p.Digest || obs.ResourcePool != w.name {
 			return fail("Identity mismatch")
 		}
 		if copyPending {
@@ -269,14 +273,14 @@ func (w realPool) inspectLocalGroup(ctx context.Context, review bool, group []sc
 				return fail("Manual inspection required")
 			}
 		} else if v.pending {
-			op, e := w.a.clones.PendingPilot(ctx, job, w.item.Lifecycle)
+			op, e := w.a.clones.PendingPilot(ctx, job, worker.item.Lifecycle)
 			if review || e != nil || op == nil || !(op.Action == "start" && obs.Running || op.Action == "stop" && !obs.Running) {
 				return fail("Manual inspection required")
 			}
 		} else if (v.state == "running") != obs.Running || v.state != "prepared" && v.state != "running" && v.state != "stopped" {
 			return fail("Manual inspection required")
 		}
-		row := recoveryEntry{Pool: w.name, Instance: v.id, UUID: obs.UUID, Node: w.item.Node, State: v.state, Consumed: v.consumed, Digest: job.Digest, Reason: "Verified"}
+		row := recoveryEntry{Provider: worker.p.Name, Pool: w.name, Instance: v.id, UUID: obs.UUID, Node: w.item.Node, State: v.state, Consumed: v.consumed, Digest: job.Digest, Reason: "Verified"}
 		if w.m.registry != nil {
 			prior, e := w.m.registry.PreviousGuest(ctx, v.id, 1)
 			row.Bound = e == nil

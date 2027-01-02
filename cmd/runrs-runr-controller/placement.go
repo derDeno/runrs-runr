@@ -73,10 +73,19 @@ func (m *managedServer) addTargets(ctx context.Context, next *managedConfig, nam
 	return nil
 }
 
-func placementFor(ctx context.Context, j *pool.Clones, c pool.Config, id string) (pool.Config, error) {
+func (m *managedServer) placementFor(ctx context.Context, j *pool.Clones, c pool.Config, name, id string) (pool.Config, error) {
 	var target string
-	if err := j.DB.QueryRowContext(ctx, "SELECT placement_id FROM vm_instances WHERE instance_id=?", id).Scan(&target); err != nil {
+	var revision int
+	if err := j.DB.QueryRowContext(ctx, "SELECT placement_id,pool_revision FROM vm_instances WHERE instance_id=? AND pool_id=?", id, name).Scan(&target, &revision); err != nil {
 		return c, errVMConflict
+	}
+	if revision <= m.config.Updates[name].Through {
+		old, ok := m.config.Pools.Revision(name, int64(revision))
+		if !ok || !m.config.compatibleUpdate(old, c) {
+			return c, errVMConflict
+		}
+		old.Enabled, old.Draining = c.Enabled, c.Draining
+		c = old
 	}
 	t, ok := c.Target(target)
 	if !ok {
@@ -97,6 +106,9 @@ func targetMembers(group []scaleMember, id string) []scaleMember {
 
 // All operations after admission use the persisted target, including restart.
 func (w realPool) targets(group []scaleMember) ([]realPool, error) {
+	if err := w.bindPrevious(group); err != nil {
+		return nil, err
+	}
 	for _, v := range group {
 		if _, ok := w.item.Target(v.placement); !ok {
 			return nil, errVMConflict
@@ -125,11 +137,21 @@ type placementCandidate struct {
 	members              []scaleMember
 	used                 map[int]bool
 	nodeLoad, targetLoad int
+	planned, slots       int
 	verified             bool
 }
 
-// Spread bookings across nodes, then storage targets. Configured order
-// breaks ties. Full clusters are excluded before any provider mutation.
+func (c *placementCandidate) prefer(other *placementCandidate) bool {
+	a := c.worker.capacity.score(c.worker.item.Resources, c.planned)
+	b := other.worker.capacity.score(other.worker.item.Resources, other.planned)
+	if a != b {
+		return a < b
+	}
+	return c.nodeLoad < other.nodeLoad || c.nodeLoad == other.nodeLoad && c.targetLoad < other.targetLoad
+}
+
+// Prefer lower projected pressure, then fewer node and target bookings.
+// Configured order breaks ties. No write before the final live preview.
 func (w realPool) createPlaced(ctx context.Context, workers []realPool, group []scaleMember, count int) error {
 	j := w.a.clones
 	var choices []*placementCandidate
@@ -152,8 +174,12 @@ func (w realPool) createPlaced(ctx context.Context, workers []realPool, group []
 		if remaining[p.Scope] <= 0 {
 			continue
 		}
-		c := &placementCandidate{worker: x, used: map[int]bool{}}
-		if err := j.DB.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE placement_id=?) FROM vm_instances WHERE cluster_scope=? AND node=? AND state!='deleted'`, p.Name, p.Scope, p.Node).Scan(&c.nodeLoad, &c.targetLoad); err != nil {
+		slots := x.capacity.slots(x.item.Resources, count)
+		if slots <= 0 {
+			continue
+		}
+		c := &placementCandidate{worker: x, used: map[int]bool{}, slots: slots}
+		if err := j.DB.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE placement_id=?) FROM vm_instances WHERE cluster_scope=? AND (? OR node=?) AND state!='deleted'`, p.Name, p.Scope, p.Kind == "libvirt", p.Node).Scan(&c.nodeLoad, &c.targetLoad); err != nil {
 			return err
 		}
 		c.members = targetMembers(group, p.Name)
@@ -168,10 +194,10 @@ func (w realPool) createPlaced(ctx context.Context, workers []realPool, group []
 	for len(tasks) < count {
 		var best *placementCandidate
 		for _, c := range choices {
-			if remaining[c.worker.p.Scope] <= 0 || c.used == nil {
+			if remaining[c.worker.p.Scope] <= 0 || c.used == nil || c.planned >= c.slots {
 				continue
 			}
-			if best == nil || c.nodeLoad < best.nodeLoad || c.nodeLoad == best.nodeLoad && c.targetLoad < best.targetLoad {
+			if best == nil || c.prefer(best) {
 				best = c
 			}
 		}
@@ -197,8 +223,9 @@ func (w realPool) createPlaced(ctx context.Context, workers []realPool, group []
 		reserved[storage]++
 		best.targetLoad++
 		for _, c := range choices {
-			if c.worker.p.Scope == x.p.Scope && c.worker.p.Node == x.p.Node {
+			if c.worker.p.nodeKey() == x.p.nodeKey() {
 				c.nodeLoad++
+				c.planned++
 			}
 		}
 	}

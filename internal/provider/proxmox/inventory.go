@@ -70,7 +70,7 @@ type Inventory struct {
 	TemplateDiskBytes int64
 }
 
-func (c *Client) inventory(ctx context.Context, r *Report) error {
+func (c *Client) inventory(ctx context.Context, r *Report, replacing bool) error {
 	t, inv := r.Target, &r.Inventory
 	if err := c.get(ctx, "/nodes", nil, &inv.Nodes); err != nil {
 		return fmt.Errorf("nodes: %w", err)
@@ -117,7 +117,9 @@ func (c *Client) inventory(ctx context.Context, r *Report) error {
 		r.Issues = append(r.Issues, "stopped QEMU template not visible on target node")
 	}
 	if occupied {
-		r.Issues = append(r.Issues, "target VMID in use")
+		if !replacing {
+			r.Issues = append(r.Issues, "target VMID in use")
+		}
 	} else {
 		var next json.Number
 		id := strconv.Itoa(t.VMID)

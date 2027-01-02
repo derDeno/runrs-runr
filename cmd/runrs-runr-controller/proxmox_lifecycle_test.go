@@ -26,6 +26,7 @@ import (
 )
 
 func TestPilotLifecycle(t *testing.T) {
+	testSecrets(t, t.TempDir(), nil)
 	for _, scenario := range []string{"normal", "expired start", "topology", "automatic ACL", "lost resize", "resume start", "failed shutdown", "disk remains", "lost visibility", "wrong uuid", "wrong volume", "snapshot", "running", "foreign disk", "changed digest", "missing capacity", "failed delete", "wrong task", "missing delete response"} {
 		t.Run(scenario, func(t *testing.T) {
 			const uuid = "aaaaaaaa-2222-3333-4444-555555555555"
@@ -424,12 +425,7 @@ func testStartupTask(t *testing.T, dir string, plan proxmox.Preview, ca, endpoin
 		t.Fatal(err)
 	}
 	defer registry.Close()
-	if err := os.MkdirAll(filepath.Join(dir, "provider-secrets"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "provider-secrets", "token"), []byte("pilot-secret"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testSecrets(t, dir, map[string]string{"token": "pilot-secret"})
 	p := vmProvider{SecretRef: "token", CA: ca, vmDetails: vmDetails{Scope: "a", Version: "9.1.1", TokenID: plan.TokenID, Endpoint: endpoint, Node: "n1", VMID: 301, TemplateID: 900, Storage: "local", ResourcePool: "lab", Bridge: "vmbr1"}}
 	item := pool.Config{VMID: 301, InstanceID: "vm1", Approval: plan.Approval(), Connection: provider.Connection{ClusterScope: "a"}, Resources: provider.Resources{CPUs: 4, MemoryMiB: 8192, DiskGiB: 32}}
 	j := &pool.Clones{DB: db, Now: time.Now}

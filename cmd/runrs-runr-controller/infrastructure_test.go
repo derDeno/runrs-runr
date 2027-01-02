@@ -22,12 +22,27 @@ import (
 	"github.com/derDeno/runrs-runr/internal/admin"
 	"github.com/derDeno/runrs-runr/internal/control"
 	"github.com/derDeno/runrs-runr/internal/github"
+	"github.com/derDeno/runrs-runr/internal/state"
 )
 
 func TestInfrastructureLifecycle(t *testing.T) { testWebPool(t, false, false) }
 func TestAutomaticProxmoxRange(t *testing.T)   { testWebPool(t, true, false) }
 
+func testSecrets(t *testing.T, data string, values map[string]string) {
+	t.Helper()
+	if values == nil {
+		path := filepath.Join(t.TempDir(), "provider.key")
+		if err := state.Keygen(data, path); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("RUNRS_PROVIDER_KEY_FILE", path)
+	} else if err := state.UpdateSecrets(data, values); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func webPoolServer(t *testing.T, automatic bool) *managedServer {
+	testSecrets(t, t.TempDir(), nil)
 	transport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	http.DefaultTransport = releaseTransport(func(r *http.Request) (*http.Response, error) {
@@ -107,7 +122,7 @@ func testWebPoolMode(t *testing.T, automatic, trial, dynamic bool) {
 		case "/version":
 			out = map[string]string{"version": "9.1.1"}
 		case "/nodes":
-			out = []any{map[string]string{"node": "n1", "status": "online"}}
+			out = []any{map[string]any{"node": "n1", "status": "online", "cpu": 0.75, "mem": 4 << 30, "maxcpu": 8, "maxmem": 32 << 30}}
 		case "/pools":
 			out = []any{map[string]string{"poolid": "lab"}}
 		case "/access/permissions":
@@ -203,14 +218,15 @@ func testWebPoolMode(t *testing.T, automatic, trial, dynamic bool) {
 		t.Fatal("inventory changed configuration")
 	}
 	saved := m.config.Providers["pve"]
-	info, err := os.Stat(filepath.Join(m.data, "provider-secrets", saved.SecretRef))
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatal("secret file", err)
+	path := filepath.Join(m.data, "provider-secrets.enc")
+	info, err := os.Stat(path)
+	rawVault, readErr := os.ReadFile(path)
+	if err != nil || info.Mode().Perm() != 0600 || readErr != nil || strings.Contains(string(rawVault), secret) || strings.Contains(string(rawVault), "acl-secret") {
+		t.Fatal("unprotected provider secrets")
 	}
 	if automatic {
-		info, err := os.Stat(filepath.Join(m.data, "provider-secrets", saved.ACLSecretRef))
-		if err != nil || info.Mode().Perm() != 0600 || saved.SecretRef == saved.ACLSecretRef {
-			t.Fatal("ACL secret file", err)
+		if saved.SecretRef == saved.ACLSecretRef {
+			t.Fatal("shared ACL reference")
 		}
 		raw, _ := json.Marshal(m.infrastructure(t.Context()))
 		if strings.Contains(string(raw), saved.ACLSecretRef) || strings.Contains(string(raw), "acl-secret") {
@@ -342,6 +358,33 @@ func testWebPoolMode(t *testing.T, automatic, trial, dynamic bool) {
 		if err := m.policy.Change(t.Context(), control.Audit{Actor: "admin", Action: "resume"}, func(s *control.Settings) error { s.StartsPaused = false; return nil }); err != nil {
 			t.Fatal(err)
 		}
+		if dynamic {
+			limits := url.Values{"cpu_percent": {"101"}, "reserve_mib": {"1024"}, "require_fresh": {"yes"}}
+			call("node-limits", "nodes", 0, limits, errNodeLimits)
+			limits.Set("cpu_percent", "75")
+			call("node-limits", "nodes", 0, limits, nil)
+			if err := worker.tick(t.Context()); err != nil || posts.Load() != 0 {
+				t.Fatal("scheduled without telemetry", err)
+			}
+			m.sampleNodes(t.Context())
+			nodes := m.nodes(t.Context())
+			if len(nodes) != 1 || !nodes[0].Fresh || nodes[0].Load.FreeMiB != 28672 || nodes[0].Load.CPUPercent != 75 {
+				t.Fatal(nodes)
+			}
+			if err := worker.tick(t.Context()); err != nil || posts.Load() != 0 {
+				t.Fatal("overloaded node accepted", err)
+			}
+			limits.Set("cpu_percent", "90")
+			call("node-limits", "nodes", 0, limits, nil)
+			call("maintain", "west", 1, nil, nil)
+			if err := worker.tick(t.Context()); err != nil || posts.Load() != 0 {
+				t.Fatal("maintenance bypass via alias", err)
+			}
+			if err := worker.guardNew(t.Context()); err != errNode {
+				t.Fatal("stale worker", err)
+			}
+			call("reopen", "pve", 1, nil, nil)
+		}
 		collision.Store(!dynamic)
 		if err := worker.tick(t.Context()); err == nil {
 			t.Fatal("missed lost clone responses")
@@ -359,6 +402,62 @@ func testWebPoolMode(t *testing.T, automatic, trial, dynamic bool) {
 			_ = worker.tick(t.Context())
 			if posts.Load() != 2 {
 				t.Fatal("retried uncertain clone")
+			}
+			// The first VMID is now occupied. Planning a replacement is read only.
+			collision.Store(true)
+			form.Set("memory", "3072")
+			call("update-preview", "medium", 4, form, nil)
+			call("discard-update", "medium", 4, nil, nil)
+			fields.Set("storage", "local")
+			fields.Set("vmid", "305")
+			fields.Set("last_vmid", "307")
+			call("provider", "future", 0, fields, nil)
+			call("provider-check", "future", 1, nil, nil)
+			call("provider-approve", "future", 1, nil, nil)
+			form.Set("provider", "future")
+			call("update-preview", "medium", 4, form, nil)
+			call("rollout", "medium", 4, nil, nil)
+			updated := m.scaleGroups(m.active.Load())["lab"][0]
+			if err = updated.tick(t.Context()); err != nil || posts.Load() != 2 {
+				t.Fatal("mutated uncertain guests", err)
+			}
+			trial := updated.item.Targets()[0]
+			trial.TemplateTest = true
+			trial.Label = "rr-vm-isolated-test"
+			snapshot, err := m.copyConfig(m.revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot.Pools["isolated"] = append(snapshot.Pools["isolated"], trial)
+			if err := snapshot.routeAllowed("medium", updated.item); err != errVMRoute {
+				t.Fatal("active trial released", err)
+			}
+			trial.Enabled = false
+			snapshot.Pools["isolated"][0] = trial
+			if err := snapshot.routeAllowed("medium", updated.item); err != nil {
+				t.Fatal("paused trial blocked production", err)
+			}
+			if err := snapshot.routeAllowed("isolated", trial); err != errVMRoute {
+				t.Fatal("trial could reclaim active range", err)
+			}
+			if updated.item.VMID != 305 {
+				t.Fatal("range not switched")
+			}
+			conflict := item.Targets()[0]
+			conflict.Label = "rr-vm-conflicting"
+			if err := m.config.routeAllowed("another", conflict); err != errVMRoute {
+				t.Fatal("released retiring VMIDs", err)
+			}
+			entries, ok := updated.inspect(t.Context(), true)
+			if ok || len(entries) < 3 {
+				t.Fatal("missing old range inspection", entries)
+			}
+			pinned, err := m.placementFor(t.Context(), worker.a.clones, updated.item, "medium", rows[0].id)
+			if err != nil || pinned.Resources.MemoryMiB != 4096 {
+				t.Fatal("lost old approval", err)
+			}
+			if _, _, err = boundInstance(t.Context(), worker.a.clones, m.config.Providers[pinned.Connection.ID], "medium", pinned, rows[0].id); err != nil {
+				t.Fatal(err)
 			}
 			return
 		}

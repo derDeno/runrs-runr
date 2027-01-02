@@ -16,6 +16,7 @@ import (
 )
 
 type webGuest struct {
+	node     string
 	limits   provider.Lifecycle
 	check    *templateCheck
 	id, pool string
@@ -68,6 +69,22 @@ func (m *managedServer) machineAction(ctx context.Context, name string, item poo
 			return errVMConflict
 		}
 	case "clone", "configure", "resize", "start", "run":
+		n := m.nodeState(p)
+		if n.Maintenance {
+			return errNode
+		}
+		if op == "clone" || op == "start" {
+			if n.Fresh && n.account(ctx, a.clones, p) != nil {
+				return errNode
+			}
+			pending := n.StartingMiB
+			if op == "clone" {
+				pending = n.PendingMiB
+			}
+			if !n.allows(item.Resources.MemoryMiB + pending) {
+				return errNode
+			}
+		}
 		if m.scopeRecovering(item.Connection.ClusterScope) {
 			return errVMConflict
 		}
@@ -84,7 +101,7 @@ func (m *managedServer) machineAction(ctx context.Context, name string, item poo
 	cfg := p.plan(item)
 	if item.Automatic {
 		original, _ := m.config.Pools.Current(name)
-		original, err = placementFor(ctx, a.clones, original, item.InstanceID)
+		original, err = m.placementFor(ctx, a.clones, original, name, item.InstanceID)
 		if err != nil || original.Connection.ID != p.Name {
 			return errVMConflict
 		}
@@ -197,7 +214,7 @@ func (m *managedServer) webSession(ctx context.Context, a *managedRuntime, journ
 	cfg.Native = n
 	cfg.Bootstrap.Listen = ":9443"
 	background, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
-	g := &webGuest{limits: item.Lifecycle, check: p.checkFor(item), listener: &m.guestPort, id: item.InstanceID, pool: name, cancel: cancel, done: make(chan struct{})}
+	g := &webGuest{node: p.nodeKey(), limits: item.Lifecycle, check: p.checkFor(item), listener: &m.guestPort, id: item.InstanceID, pool: name, cancel: cancel, done: make(chan struct{})}
 	var manager *proxmox.Client
 	if p.ACLTokenID != "" {
 		manager, err = p.aclClient(m.data)

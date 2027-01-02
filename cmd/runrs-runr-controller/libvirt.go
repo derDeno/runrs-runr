@@ -191,7 +191,7 @@ func (p kvmPlan) operate(ctx context.Context, c provider.Provider, j pool.Clones
 			clone.PoolRevision = int64(w.revision)
 			clone.Connection = w.item.Connection
 			clone.Deadline = j.Now().Add(time.Duration(w.item.CloneSeconds) * time.Second)
-			if err = w.guard(ctx); err != nil {
+			if err = w.guardNew(ctx); err != nil {
 				return nil, err
 			}
 		}
@@ -295,7 +295,11 @@ func (p kvmPlan) operate(ctx context.Context, c provider.Provider, j pool.Clones
 	confirmed := action == "stop" && !v.Running || action == "start" && v.Running
 	if pending == nil {
 		if w != nil {
-			if err = w.guard(ctx); err != nil {
+			guard := w.guard
+			if action == "start" {
+				guard = w.guardNew
+			}
+			if err = guard(ctx); err != nil {
 				return nil, err
 			}
 		}

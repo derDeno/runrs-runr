@@ -16,16 +16,40 @@ const installs = computed(() =>
 const installation = ref(item?.Installation ?? installs.value[0]?.id)
 const route = computed(() => installs.value.find((i) => i.id === installation.value))
 const selected = ref(item?.Connection.ID ?? providers[0]?.Name)
+const rolling = !!item?.Enabled
 const choices = computed(() =>
-  providers.filter((p) => !item || (item.Kind === 'libvirt') === (p.Kind === 'libvirt')),
+  providers.filter((p) => {
+    if (!item) return true
+    if ((item.Kind === 'libvirt') !== (p.Kind === 'libvirt')) return false
+    if (!rolling) return true
+    const base = providers.find((q) => q.Name === item.Connection.ID)
+    return (
+      base &&
+      p.Scope === base.Scope &&
+      p.Node === base.Node &&
+      p.Bridge === base.Bridge &&
+      p.VLAN === base.VLAN &&
+      p.Arch === base.Arch &&
+      p.Endpoint === base.Endpoint &&
+      p.TokenID === base.TokenID &&
+      (p.Manifest?.Trust ?? '') === (item.GuestTrust ?? '') &&
+      (!base.Manifest || !!p.Manifest) &&
+      (item.Kind === 'libvirt' ||
+        (((p.VMID === base.VMID && (p.LastVMID || p.VMID) === (base.LastVMID || base.VMID)) ||
+          p.VMID > (base.LastVMID || base.VMID) ||
+          base.VMID > (p.LastVMID || p.VMID)) &&
+          p.Storage === base.Storage &&
+          p.ResourcePool === base.ResourcePool))
+    )
+  }),
 )
 const provider = computed(() => providers.find((p) => p.Name === selected.value))
 const local = computed(() => provider.value?.Kind === 'libvirt')
-const testOnly = computed(() => !!provider.value?.Manifest && !provider.value.Approved)
+const testOnly = computed(() => !rolling && !!provider.value?.Manifest && !provider.value.Approved)
 const automatic = ref(item?.Automatic ?? false)
 const extra = ref(item?.Alternatives?.map((p) => p.Connection.ID) ?? [])
 watch(selected, () => {
-  extra.value = []
+  if (!rolling) extra.value = []
 })
 const compatible = computed(() =>
   choices.value.filter((p) => {
@@ -55,7 +79,7 @@ const slots = computed(() =>
   Math.min(
     16,
     primarySlots.value +
-      compatible.value
+      (rolling ? providers : compatible.value)
         .filter((p) => extra.value.includes(p.Name))
         .reduce((n, p) => n + (p.LastVMID || p.VMID) - p.VMID + 1, 0),
   ),
@@ -75,6 +99,14 @@ const conflict = computed(
 )
 </script>
 <template>
+  <p v-if="rolling">
+    {{
+      t(
+        'The active pool stays unchanged until confirmation. Routing, trust and target locations stay fixed.',
+      )
+    }}
+  </p>
+  <input v-if="rolling && extra.length" type="hidden" name="extra_providers" :value="extra.join(',')" />
   <div class="grid">
     <label>
       {{ t('Name') }}
@@ -109,7 +141,8 @@ const conflict = computed(
   <div class="grid">
     <label>
       {{ t('GitHub installation') }}
-      <select name="installation" v-model="installation" required>
+      <input v-if="rolling" type="hidden" name="installation" :value="installation" />
+      <select name="installation" :disabled="rolling" v-model="installation" required>
         <option v-for="i in installs" :key="i.id" :value="i.id">{{ i.organization }} ({{ i.id }})</option>
       </select>
     </label>
@@ -119,6 +152,7 @@ const conflict = computed(
         name="label"
         required
         v-model="label"
+        :readonly="rolling"
         maxlength="48"
         :pattern="trust ? prefix + '.+' : local ? 'rr-vm-.+' : 'rr-.+'"
       />
@@ -243,7 +277,7 @@ const conflict = computed(
     <strong>{{ t('Template test without JIT') }}</strong>
     <p>{{ t('One activation checks one VM. After approval, pause and edit this pool to accept jobs.') }}</p>
   </template>
-  <template v-else-if="local || trust">
+  <template v-else-if="local || trust || rolling">
     <input type="hidden" name="automatic" value="yes" />
     <p v-if="local">
       {{ t('Automatic scaling with a unique UUID for each VM. Use a dedicated rr-vm- label.') }}
@@ -254,12 +288,12 @@ const conflict = computed(
     {{ t('Automatic scaling') }}
   </label>
   <template v-if="!testOnly && (automatic || local || trust)">
-    <fieldset v-if="compatible.length || extra.length">
+    <fieldset v-if="!rolling && (compatible.length || extra.length)">
       <legend>{{ t('Dynamic placement') }}</legend>
       <p>
         {{
           t(
-            'Select up to seven additional targets. New clones use the least occupied available node, then the least occupied target. Existing VMs stay on their original target.',
+            'Choose up to seven additional targets. Placement considers CPU, memory and existing bookings. Nodes in maintenance receive no new work.',
           )
         }}
       </p>

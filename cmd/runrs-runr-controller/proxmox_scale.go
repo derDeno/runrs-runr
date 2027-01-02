@@ -41,6 +41,9 @@ func boundInstance(ctx context.Context, j *pool.Clones, p vmProvider, name strin
 }
 
 type scaleMember struct {
+	initial                         int
+	revision                        int
+	previous                        *realPool
 	created, prepared, started      int64
 	id, state, external, placement  string
 	vmid                            int
@@ -49,7 +52,7 @@ type scaleMember struct {
 }
 
 func members(ctx context.Context, j *pool.Clones, name string) ([]scaleMember, error) {
-	rows, err := j.DB.QueryContext(ctx, `SELECT placement_id,instance_id,state,external_id,consumed_at IS NOT NULL,coalesce(idle_since,0),`+pool.PilotTimes+`,
+	rows, err := j.DB.QueryContext(ctx, `SELECT pool_revision,placement_id,instance_id,state,external_id,consumed_at IS NOT NULL,coalesce(idle_since,0),`+pool.PilotTimes+`,
  EXISTS(SELECT 1 FROM reservations WHERE host='vm:'||i.instance_id AND phase!='closed'),
  EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=i.instance_id AND result IS NULL),
  EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=i.instance_id AND result='failed') OR EXISTS(SELECT 1 FROM vm_guest_access WHERE instance_id=i.instance_id)
@@ -61,7 +64,7 @@ func members(ctx context.Context, j *pool.Clones, name string) ([]scaleMember, e
 	var out []scaleMember
 	for rows.Next() {
 		var v scaleMember
-		if err := rows.Scan(&v.placement, &v.id, &v.state, &v.external, &v.consumed, &v.idle, &v.created, &v.prepared, &v.started, &v.busy, &v.pending, &v.failed); err != nil {
+		if err := rows.Scan(&v.revision, &v.placement, &v.id, &v.state, &v.external, &v.consumed, &v.idle, &v.created, &v.prepared, &v.started, &v.busy, &v.pending, &v.failed); err != nil {
 			return nil, err
 		}
 		v.vmid, _ = strconv.Atoi(v.external)
@@ -71,6 +74,7 @@ func members(ctx context.Context, j *pool.Clones, name string) ([]scaleMember, e
 }
 
 type realPool struct {
+	capacity nodeState
 	m        *managedServer
 	a        *managedRuntime
 	p        vmProvider
@@ -83,6 +87,7 @@ type realPool struct {
 func (m *managedServer) runScaling(ctx context.Context) {
 	var workers sync.WaitGroup
 	defer workers.Wait()
+	workers.Go(func() { m.watchNodes(ctx) })
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -222,6 +227,44 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 	if err != nil {
 		return err
 	}
+	w.m.mu.RLock()
+	for i := range targets {
+		targets[i].capacity = w.m.nodeState(targets[i].p)
+	}
+	w.m.mu.RUnlock()
+	for i := range targets {
+		x := &targets[i]
+		if x.capacity.Fresh && !x.capacity.Maintenance {
+			if err := x.capacity.account(ctx, j, x.p); err != nil {
+				// Keep cleanup possible, but refuse new work with unknown bookings.
+				x.capacity.Fresh = false
+				x.capacity.limits.RequireFresh = true
+			}
+		}
+	}
+	prior, ready, initial := 0, 0, 0
+	blocked := false
+	for _, v := range group {
+		if v.failed || v.state == "quarantined" || v.state == "unknown" {
+			blocked = true
+		}
+		if v.previous != nil {
+			prior++
+			initial = v.initial
+			if !v.busy && (v.pending || v.state == "stopped") {
+				blocked = true
+			}
+		} else if !v.consumed && !v.pending && (v.state == "prepared" || v.state == "running") {
+			ready++
+		}
+	}
+	if prior == 0 {
+		if err := w.m.finishUpdate(ctx, *w); err != nil {
+			return err
+		}
+	}
+	offline := map[string]bool{}
+	starting := map[string]int{}
 	byProvider := map[string]*realPool{}
 	for i := range targets {
 		byProvider[targets[i].p.Name] = &targets[i]
@@ -231,12 +274,19 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			continue
 		}
 		local := targetMembers(group, x.p.Name)
-		if len(local) == 0 && len(targets) > 1 {
+		if len(local) == 0 && (len(targets) > 1 || x.capacity.Maintenance) {
 			continue
 		}
 		probe, err := x.localPlan(localUUID())
 		if err != nil {
 			return err
+		}
+		if x.capacity.Maintenance && len(targets) > 1 {
+			work, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err = x.p.storageCall(work, probe.Machine, "files", local)
+			cancel()
+			offline[x.p.Name] = err != nil
+			continue
 		}
 		if err = x.p.storageCall(ctx, probe.Machine, "files", local); err != nil {
 			return err
@@ -282,6 +332,9 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 	if w.item.Enabled {
 		target = min(w.item.MaxInstances, demand+w.item.MinReady)
 	}
+	// Retire one reserve at a time. Wait for its replacement when the
+	// requested reserve would otherwise lose another slot.
+	retire := w.item.Draining || !blocked && !cooling && ready >= min(target, max(0, min(initial, w.item.MaxInstances)-prior))
 	used := map[int]bool{}
 	creating, available := 0, 0
 	for _, v := range group {
@@ -292,19 +345,26 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 	var tasks []func() error
 	for _, v := range group {
 		used[v.vmid] = true
-		worker := w
+		worker := &targets[0]
 		if len(targets) > 1 {
 			worker = byProvider[v.placement]
 			if worker == nil {
 				return errVMConflict
 			}
 		}
+		if offline[worker.p.Name] {
+			continue
+		}
+		maintenance := worker.capacity.Maintenance
+		if v.previous != nil {
+			worker = v.previous
+		}
 		if v.state == "quarantined" || v.failed {
 			continue
 		}
 		if v.pending {
 			tasks = append(tasks, func() error { return worker.step(ctx, v, "status") })
-			if v.state != "unknown" && !v.consumed && v.state != "running" && v.state != "stopped" {
+			if !maintenance && v.previous == nil && v.state != "unknown" && !v.consumed && v.state != "running" && v.state != "stopped" {
 				available++
 			}
 			continue
@@ -336,6 +396,23 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			}
 			continue
 		}
+		if maintenance || v.previous != nil {
+			if active {
+				g.blocked.Store(true)
+				continue
+			}
+			if maintenance || retire {
+				op := "delete"
+				if v.state == "running" {
+					op = "stop"
+				} else if v.state != "cloned" && v.state != "configured" && v.state != "prepared" {
+					continue
+				}
+				tasks = append(tasks, func() error { return worker.step(ctx, v, op) })
+				retire = w.item.Draining
+			}
+			continue
+		}
 		// Expired reserves are retired even when demand or minReady would
 		// otherwise keep them. The old slot is charged until verified deletion.
 		deadline, _ := w.item.Lifecycle.AdmissionDeadline(v.state, v.created, v.prepared, v.started)
@@ -357,6 +434,11 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			continue
 		}
 		if v.state == "running" || v.state == "prepared" {
+			key := worker.p.nodeKey()
+			canStart := worker.capacity.allows(w.item.Resources.MemoryMiB + worker.capacity.StartingMiB + starting[key])
+			if v.state == "prepared" && !canStart && available < demand {
+				continue
+			}
 			available++
 			excess := available > target || v.state == "running" && available > demand
 			if excess && v.idle == 0 || !excess && v.idle != 0 {
@@ -379,7 +461,8 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 				}
 				tasks = append(tasks, func() error { return worker.step(ctx, v, op) })
 			} else if v.state == "prepared" {
-				if !cooling && available <= demand && creating < w.item.MaxCreating && w.item.Enabled {
+				if canStart && !cooling && available <= demand && creating < w.item.MaxCreating && w.item.Enabled {
+					starting[key] += w.item.Resources.MemoryMiB
 					creating++
 					tasks = append(tasks, func() error { return worker.step(ctx, v, "start") })
 				}
@@ -399,6 +482,9 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 		}
 	}
 	count := min(target-available, w.item.MaxInstances-len(group), w.item.MaxCreating-creating)
+	if len(targets) == 1 && count > 0 {
+		count = targets[0].capacity.slots(w.item.Resources, count)
+	}
 	if b, ok := j.Budgets[w.p.Scope]; len(targets) == 1 && ok && count > 0 {
 		used, err := j.ClusterUsage(ctx, w.p.Scope)
 		if err != nil {
@@ -444,6 +530,9 @@ func (w *realPool) step(ctx context.Context, v scaleMember, op string) error {
 		return err
 	}
 	cfg.beforeWrite = func() error {
+		if op == "start" {
+			return w.guardNew(ctx)
+		}
 		if err := w.guard(ctx); err != nil {
 			return err
 		}
@@ -555,7 +644,7 @@ func (w *realPool) prepareProxmox(ctx context.Context, used map[int]bool, count 
 
 func (w *realPool) clone(ctx context.Context, cfg pveConfig, approval string) error {
 	cfg.automaticPool = &w.item
-	cfg.beforeWrite = func() error { return w.guard(ctx) }
+	cfg.beforeWrite = func() error { return w.guardNew(ctx) }
 	c, err := w.p.client(w.m.data)
 	if err != nil {
 		return err

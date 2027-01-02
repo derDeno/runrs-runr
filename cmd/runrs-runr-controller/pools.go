@@ -51,6 +51,9 @@ func updatePool(r *http.Request, next *managedConfig) error {
 }
 
 func (cfg managedConfig) validatePools() error {
+	if cfg.NodeLimits != nil && !cfg.NodeLimits.valid() {
+		return errNodeLimits
+	}
 	if cfg.Monitoring != nil && !cfg.Monitoring.valid() {
 		return errMonitorLimits
 	}
@@ -68,6 +71,22 @@ func (cfg managedConfig) validatePools() error {
 	for scope, b := range cfg.ClusterBudgets {
 		if !vmSegment.MatchString(scope) || !b.Valid() {
 			return errVMInvalid
+		}
+	}
+	for id, u := range cfg.Updates {
+		current, ok := cfg.Pools.Current(id)
+		if !ok {
+			return errRollout
+		}
+		if u.Draft != nil {
+			if u.Through != 0 || !current.Enabled || !cfg.compatibleUpdate(current, *u.Draft) {
+				return errRollout
+			}
+		} else {
+			old, ok := cfg.Pools.Revision(id, int64(u.Through))
+			if !ok || u.Through >= len(cfg.Pools[id]) || !old.Enabled || !cfg.compatibleUpdate(old, current) || current.Enabled && !cfg.matchesTargets(old) {
+				return errRollout
+			}
 		}
 	}
 	if err := cfg.Pools.Validate(); err != nil {

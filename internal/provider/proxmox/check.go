@@ -60,7 +60,8 @@ type Report struct {
 
 // Check is diagnostic only. Even a successful check cannot reserve a VMID,
 // guarantee complete inventory or authorize a later write.
-func (c *Client) Check(ctx context.Context, t Target) (Report, error) {
+func (c *Client) Check(ctx context.Context, t Target) (Report, error) { return c.check(ctx, t, false) }
+func (c *Client) check(ctx context.Context, t Target, replacing bool) (Report, error) {
 	r := Report{At: time.Now().UTC(), Target: t}
 	if !t.valid() {
 		return Report{}, provider.ErrInvalid
@@ -76,7 +77,7 @@ func (c *Client) Check(ctx context.Context, t Target) (Report, error) {
 	if err := c.permissions(ctx, &r); err != nil {
 		return r, fmt.Errorf("permissions: %w", err)
 	}
-	if err := c.inventory(ctx, &r); err != nil {
+	if err := c.inventory(ctx, &r, replacing); err != nil {
 		return r, err
 	}
 	for _, p := range r.Permissions {

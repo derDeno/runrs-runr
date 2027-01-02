@@ -131,7 +131,13 @@ func (m *managedServer) checkLocal(ctx context.Context, p vmProvider, name strin
 	if poolCheck {
 		if a := m.active.Load(); a != nil && a.clones != nil {
 			group, err = members(ctx, a.clones, name)
-			group = targetMembers(group, p.Name)
+			current, _ := m.config.Pools.Current(name)
+			for _, t := range current.Targets() {
+				if t.Connection.ClusterScope == p.Scope {
+					group = targetMembers(group, t.Connection.ID)
+					break
+				}
+			}
 			if err != nil {
 				return 0, errLocalCheck
 			}

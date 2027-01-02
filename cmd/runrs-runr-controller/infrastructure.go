@@ -3,11 +3,9 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -19,19 +17,21 @@ import (
 	"github.com/derDeno/runrs-runr/internal/provider"
 	"github.com/derDeno/runrs-runr/internal/provider/proxmox"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
+	"github.com/derDeno/runrs-runr/internal/state"
 	"github.com/derDeno/runrs-runr/internal/webui"
 )
 
 var (
-	errVMProvider = errors.New("Check and approve the current provider and template first.")
-	errVMConflict = errors.New("The provider, pool or instance has changed. Reload this page.")
-	errVMInvalid  = errors.New("Check the placement, hardware, routing and pilot limits.")
-	errVMBusy     = errors.New("Finish the current guest session and dispose of the VM before editing.")
-	errVMCheck    = errors.New("Proxmox verification failed. Check TLS, token, template, VMID and placement.")
-	errVMRole     = errors.New("Check the ACL token and the dedicated RunrsGuestRead role.")
-	errVMRights   = errors.New("The Proxmox token lacks required permissions.")
-	errVMRoute    = errors.New("Choose a connected installation with a private runner group and a unique label.")
-	vmSegment     = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+	errVMProvider  = errors.New("Check and approve the current provider and template first.")
+	errVMConflict  = errors.New("The provider, pool or instance has changed. Reload this page.")
+	errVMInvalid   = errors.New("Check the placement, hardware, routing and pilot limits.")
+	errVMBusy      = errors.New("Finish the current guest session and dispose of the VM before editing.")
+	errSecretStore = errors.New("Provider secrets unavailable. Check RUNRS_PROVIDER_KEY_FILE and migrate legacy tokens with statectl.")
+	errVMCheck     = errors.New("Proxmox verification failed. Check TLS, token, template, VMID and placement.")
+	errVMRole      = errors.New("Check the ACL token and the dedicated RunrsGuestRead role.")
+	errVMRights    = errors.New("The Proxmox token lacks required permissions.")
+	errVMRoute     = errors.New("Choose a connected installation with a private runner group and a unique label.")
+	vmSegment      = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 )
 
 // Only this projection can reach the browser. The token lives outside setup.db.
@@ -77,6 +77,8 @@ type vmInstance struct {
 }
 
 type vmView struct {
+	Nodes            []nodeState
+	NodeLimits       nodeLimits
 	Diagnostics      *diagnosticView `json:",omitempty"`
 	Monitoring       *monitorReport  `json:",omitempty"`
 	Thresholds       monitorLimits
@@ -90,6 +92,7 @@ type vmView struct {
 	Providers        map[string]vmDetails
 	Pools            map[string]pool.Config
 	Versions         map[string]int
+	Updates          map[string]poolUpdate
 	Instances        []vmInstance
 
 	RestoreLocked bool
@@ -97,6 +100,17 @@ type vmView struct {
 
 func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 	v := &vmView{Revision: m.config.InfraRevision, Providers: map[string]vmDetails{}, Pools: map[string]pool.Config{}, Versions: map[string]int{}}
+	v.Updates = maps.Clone(m.config.Updates)
+	for id, u := range v.Updates {
+		if u.Through > 0 {
+			if a := m.active.Load(); a != nil && a.clones != nil {
+				if err := a.clones.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM vm_instances WHERE pool_id=? AND pool_revision<=? AND state!='deleted'", id, u.Through).Scan(&u.Remaining); err != nil {
+					u.Remaining = u.Initial
+				}
+				v.Updates[id] = u
+			}
+		}
+	}
 	v.Thresholds = defaultMonitorLimits()
 	if m.config.Monitoring != nil {
 		v.Thresholds = *m.config.Monitoring
@@ -209,11 +223,11 @@ func (p vmProvider) client(root string) (*proxmox.Client, error) {
 	if !setupName.MatchString(strings.ToLower(p.SecretRef)) || filepath.Base(p.SecretRef) != p.SecretRef {
 		return nil, errVMCheck
 	}
-	token, err := os.ReadFile(filepath.Join(root, "provider-secrets", p.SecretRef))
+	token, err := state.ProviderSecret(root, p.SecretRef)
 	if err != nil {
-		return nil, errors.New("Re-enter the provider token on this controller.")
+		return nil, errSecretStore
 	}
-	c, err := proxmox.New(p.Endpoint, p.TokenID, string(token), byteOrNil(p.CA))
+	c, err := proxmox.New(p.Endpoint, p.TokenID, token, byteOrNil(p.CA))
 	if err != nil {
 		return nil, errVMCheck
 	}
@@ -262,6 +276,12 @@ func (m *managedServer) checkVM(ctx context.Context, p vmProvider, c pool.Config
 	defer client.Close()
 	cfg := p.plan(c)
 	var plan proxmox.Preview
+	var occupied bool
+	if a := m.active.Load(); a != nil && a.clones != nil && (c.Automatic || c.InstanceID == "probe") {
+		if err := a.clones.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM vm_instances WHERE cluster_scope=? AND node=? AND external_id=? AND state!='deleted')", p.Scope, p.Node, strconv.Itoa(p.VMID)).Scan(&occupied); err != nil {
+			return plan, errVMCheck
+		}
+	}
 	err = m.externalVMCall(func() error {
 		if p.ACLTokenID != "" {
 			manager, err := p.aclClient(m.data)
@@ -278,7 +298,11 @@ func (m *managedServer) checkVM(ctx context.Context, p vmProvider, c pool.Config
 			}
 		}
 		var checkErr error
-		plan, checkErr = client.Preview(ctx, cfg.Target, cfg.Pilot)
+		if occupied {
+			plan, checkErr = client.PreviewReplacement(ctx, cfg.Target, cfg.Pilot)
+		} else {
+			plan, checkErr = client.Preview(ctx, cfg.Target, cfg.Pilot)
+		}
 		return checkErr
 	})
 	if errors.Is(err, errVMRole) {
@@ -388,21 +412,18 @@ func (m *managedServer) saveProvider(r *http.Request, next *managedConfig, name 
 			return errVMCheck
 		}
 		c.Close()
-		dir := filepath.Join(m.data, "provider-secrets")
-		if os.MkdirAll(dir, 0700) != nil {
-			return errVMCheck
-		}
 		p.SecretRef = rand.Text()
-		if err := os.WriteFile(filepath.Join(dir, p.SecretRef), []byte(secret), 0600); err != nil {
-			return errVMCheck
-		}
+	}
+	add := map[string]string{}
+	if secret != "" {
+		add[p.SecretRef] = secret
 	}
 	if aclSecret != "" {
 		p.ACLSecretRef = rand.Text()
-		if err := os.WriteFile(filepath.Join(m.data, "provider-secrets", p.ACLSecretRef), []byte(aclSecret), 0600); err != nil {
-			m.discardProviderSecrets(p, old)
-			return errVMCheck
-		}
+		add[p.ACLSecretRef] = aclSecret
+	}
+	if len(add) > 0 && state.UpdateSecrets(m.data, add) != nil {
+		return errSecretStore
 	}
 	if next.Providers == nil {
 		next.Providers = map[string]vmProvider{}
@@ -412,10 +433,14 @@ func (m *managedServer) saveProvider(r *http.Request, next *managedConfig, name 
 }
 
 func (m *managedServer) discardProviderSecrets(drop, keep vmProvider) {
+	var remove []string
 	for _, ref := range []string{drop.SecretRef, drop.ACLSecretRef} {
-		if ref != "" && ref != keep.SecretRef && ref != keep.ACLSecretRef && setupName.MatchString(strings.ToLower(ref)) {
-			os.Remove(filepath.Join(m.data, "provider-secrets", ref))
+		if ref != "" && ref != keep.SecretRef && ref != keep.ACLSecretRef {
+			remove = append(remove, ref)
 		}
+	}
+	if len(remove) > 0 && state.UpdateSecrets(m.data, nil, remove...) != nil && m.log != nil {
+		m.log.Warn("could not retire unused provider secrets")
 	}
 }
 
@@ -435,7 +460,14 @@ func (m *managedServer) livePool(ctx context.Context, id string) bool {
 func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name string) error {
 	p := next.Providers[value(r, "provider")]
 	old, exists := next.Pools.Current(name)
-	if exists && (!old.ManagedVM() || (old.Kind == "libvirt") != (p.Kind == "libvirt") || old.Enabled || m.livePool(r.Context(), name)) {
+	rolling := value(r, "action") == "infra-update-preview"
+	if rolling {
+		if !exists || !old.Enabled || !old.Automatic || old.TemplateTest || next.Updates[name].Draft != nil || next.Updates[name].Through != 0 || !p.Checked || p.Locked {
+			return errVMConflict
+		}
+		// Allow a checked successor to be staged. Activation always requires real approval.
+		p.Approved = true
+	} else if exists && (!old.ManagedVM() || (old.Kind == "libvirt") != (p.Kind == "libvirt") || old.Enabled || m.livePool(r.Context(), name)) {
 		return errVMBusy
 	}
 	cfg := pool.Config{Version: 1, Kind: "proxmox", Connection: provider.Connection{ID: p.Name,
@@ -509,6 +541,9 @@ func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name s
 			return errVMRoute
 		}
 	}
+	if rolling && (!cfg.Automatic || cfg.TemplateTest || cfg.Label != old.Label || cfg.Installation != old.Installation || cfg.RunnerGroupID != old.RunnerGroupID || cfg.GuestTrust != old.GuestTrust) {
+		return errRollout
+	}
 	if !cfg.ValidTargetLimits() || value(r, "extra_providers") == "" && !cfg.ValidLimits() {
 		return errVMInvalid
 	}
@@ -550,6 +585,23 @@ func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name s
 			return err
 		}
 	}
+	if rolling {
+		if samePoolPlan(old, cfg) {
+			return errUnchanged
+		}
+		if !next.compatibleUpdate(old, cfg) {
+			return errRollout
+		}
+		if err := (pool.Catalog{name: {cfg}}).Validate(); err != nil {
+			return errVMInvalid
+		}
+		if next.Updates == nil {
+			next.Updates = map[string]poolUpdate{}
+		}
+		next.Updates[name] = poolUpdate{Draft: &cfg}
+		return nil
+	}
+	delete(next.Updates, name)
 	if next.Pools == nil {
 		next.Pools = pool.Catalog{}
 	}
@@ -571,7 +623,14 @@ func (c managedConfig) routeAllowed(name string, cfg pool.Config) error {
 		if other == name {
 			continue
 		}
-		if strings.EqualFold(o.Label, cfg.Label) || cfg.Overlaps(o) {
+		// A paused one-shot test can hand its exact provider range to a
+		// production pool. Activation still requires successful trial disposal
+		// and approval. The test itself cannot restart over a production range.
+		released := o.TemplateTest && !o.Enabled && !o.Draining && !cfg.TemplateTest && cfg.Uses(o.Connection.ID) && o.ProviderRevision == c.Providers[o.Connection.ID].Revision
+		if old, ok := c.Pools.Revision(other, int64(c.Updates[other].Through)); ok && cfg.Overlaps(old) {
+			return errVMRoute
+		}
+		if strings.EqualFold(o.Label, cfg.Label) || cfg.Overlaps(o) && !released {
 			return errVMRoute
 		}
 	}
@@ -616,10 +675,10 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	p := next.Providers[name]
 	item, exists := next.Pools.Current(name)
 	version := len(next.Pools[name])
-	if strings.HasPrefix(action, "infra-provider") || action == "infra-budget" {
+	if strings.HasPrefix(action, "infra-provider") || action == "infra-budget" || action == "infra-maintain" || action == "infra-reopen" {
 		version = p.Revision
 	}
-	if action == "infra-monitor" || action == "infra-retention" {
+	if action == "infra-monitor" || action == "infra-retention" || action == "infra-node-limits" {
 		version = 0
 	}
 	if numberField(r, "version") != version {
@@ -635,11 +694,13 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		allowed += "endpoint token_id token acl_token_id acl_token scope pve_version node storage resource_pool bridge vlan template_id vmid last_vmid disk_limit arch runner_version agent_version ca system_ca "
 	case "infra-retention":
 		allowed += "days policy_revision "
+	case "infra-node-limits":
+		allowed += "cpu_percent reserve_mib require_fresh "
 	case "infra-monitor":
 		allowed += "wait clone boot jit job cleanup pending errors "
 	case "infra-budget":
 		allowed += "instances creating cpus memory disk ips "
-	case "infra-preview":
+	case "infra-preview", "infra-update-preview":
 		allowed += "extra_providers ready_seconds lifetime_seconds boot_seconds registration_seconds pickup_seconds job_seconds abort_seconds disposal_seconds cpu_model sockets reserve_gib require_firewall guest_rights template_test priority provider installation group label cores memory disk max_instances max_creating min_ready automatic idle_seconds clone_seconds "
 	case "infra-machine":
 		allowed += "operation instance "
@@ -650,6 +711,22 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	stateOnly := false
+	if (action == "infra-provider" || action == "infra-provider-libvirt") && p.Name != "" && next.Maintenance[p.nodeKey()] {
+		return errNode
+	}
+	if action == "infra-provider" || action == "infra-provider-libvirt" || action == "infra-provider-manifest" {
+		for id := range next.Updates {
+			if draft := next.Updates[id].Draft; draft != nil && draft.Uses(name) {
+				return errVMBusy
+			}
+			if next.retiring(id, name) {
+				return errVMBusy
+			}
+		}
+		if p.Name == "" || action == "infra-provider-manifest" {
+			stateOnly = true
+		}
+	}
 	switch action {
 	case "infra-retention":
 		a := m.active.Load()
@@ -665,6 +742,32 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		}
 		webui.Navigate(w, "/admin/configuration?section=infrastructure&tab=diagnostics&notice=saved")
 		return nil
+	case "infra-node-limits", "infra-maintain", "infra-reopen":
+		page = "nodes"
+		stateOnly = true
+		policy, e := m.policy.Read(r.Context())
+		if e != nil || policy.ProviderRestoreLock {
+			return errVMConflict
+		}
+		if action == "infra-node-limits" {
+			limits := nodeLimits{CPUPercent: numberField(r, "cpu_percent"), ReserveMiB: numberField(r, "reserve_mib"), RequireFresh: value(r, "require_fresh") == "yes"}
+			if name != "nodes" || !limits.valid() || r.PostForm.Has("require_fresh") && !limits.RequireFresh {
+				return errNodeLimits
+			}
+			next.NodeLimits = &limits
+		} else {
+			if p.Name == "" || next.Maintenance[p.nodeKey()] == (action == "infra-maintain") {
+				return errVMConflict
+			}
+			if next.Maintenance == nil {
+				next.Maintenance = map[string]bool{}
+			}
+			if action == "infra-maintain" {
+				next.Maintenance[p.nodeKey()] = true
+			} else {
+				delete(next.Maintenance, p.nodeKey())
+			}
+		}
 	case "infra-monitor":
 		limits := monitorLimits{
 			Wait: numberField(r, "wait"), Clone: numberField(r, "clone"), Boot: numberField(r, "boot"),
@@ -736,6 +839,16 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 			p.Approved = true
 		}
 		next.Providers[name] = p
+		stateOnly = true
+		if action == "infra-provider-approve" {
+			for id, u := range next.Updates {
+				if u.Follow && u.Draft != nil && u.Draft.Connection.ID == name {
+					if err := m.beginUpdate(r.Context(), &next, id); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		page = "templates"
 	case "infra-provider-lock", "infra-provider-unlock":
 		if p.Name == "" || p.Locked == (action == "infra-provider-lock") {
@@ -745,13 +858,40 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		next.Providers[name] = p
 		for id, history := range next.Pools {
 			pool := history[len(history)-1]
-			if pool.ManagedVM() && pool.Uses(name) && pool.Enabled {
+			if draft := next.Updates[id].Draft; draft != nil && draft.Uses(name) {
+				delete(next.Updates, id)
+			}
+			if pool.ManagedVM() && (pool.Uses(name) || next.retiring(id, name)) && pool.Enabled {
+				if next.Updates[id].Draft != nil {
+					delete(next.Updates, id)
+				}
 				pool.Enabled = false
 				next.Pools[id] = append(history, pool)
 			}
 		}
 		stateOnly = true
-	case "infra-preview":
+	case "infra-rollout", "infra-follow", "infra-discard-update":
+		page = "pools"
+		stateOnly = true
+		update := next.Updates[name]
+		if update.Draft == nil || !item.Enabled {
+			return errVMConflict
+		}
+		switch action {
+		case "infra-discard-update":
+			delete(next.Updates, name)
+		case "infra-follow":
+			q := next.Providers[update.Draft.Connection.ID]
+			if q.Approved || !q.Checked || q.Locked || q.Revision != update.Draft.ProviderRevision || update.Follow {
+				return errVMConflict
+			}
+			update.Follow = true
+			next.Updates[name] = update
+		case "infra-rollout":
+			err = m.beginUpdate(r.Context(), &next, name)
+		}
+	case "infra-preview", "infra-update-preview":
+		stateOnly = action == "infra-update-preview"
 		page = "pools"
 		err = m.saveWebPool(r, &next, name)
 	case "infra-activate", "infra-pause", "infra-drain":
@@ -809,6 +949,9 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		} else if !item.Enabled && !item.Draining && action != "infra-drain" {
 			return errVMConflict
 		}
+		if next.Updates[name].Draft != nil {
+			delete(next.Updates, name)
+		}
 		item.Enabled = action == "infra-activate"
 		item.Draining = action == "infra-drain"
 		next.Pools[name] = append(next.Pools[name], item)
@@ -834,7 +977,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 			if a == nil || a.clones == nil {
 				return errVMConflict
 			}
-			item, err = placementFor(r.Context(), a.clones, item, value(r, "instance"))
+			item, err = m.placementFor(r.Context(), a.clones, item, name, value(r, "instance"))
 			if err != nil {
 				return err
 			}
@@ -865,25 +1008,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	if stateOnly {
 		// State transitions never change credentials, labels or the simulator catalog.
 		// In particular, pausing cannot wait for an active assignment to finish.
-		if err = next.validatePools(); err == nil {
-			var raw []byte
-			raw, err = json.Marshal(next)
-			if err == nil {
-				_, err = m.db.ExecContext(r.Context(), "UPDATE managed_config SET body=? WHERE id=1", raw)
-			}
-			if err == nil {
-				m.config = next
-				m.revision++
-				if action != "infra-monitor" {
-					for _, g := range m.guests {
-						current, _ := next.Pools.Current(g.pool)
-						if !current.Enabled {
-							g.blocked.Store(true)
-						}
-					}
-				}
-			}
-		}
+		err = m.savePoolState(r.Context(), next)
 	} else {
 		err = m.apply(r.Context(), next, action)
 	}
