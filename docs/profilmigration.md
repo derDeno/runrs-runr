@@ -1,6 +1,47 @@
-# Phase 5 – General und Android lokal vergleichen
+# Migration der Linux-Jobs
 
-Die beiden Beispiele liegen außerhalb von `.github/workflows` und starten nur manuell. In den aktiven Workflows dieses Repositorys gibt es keine direkten Verweise auf `rr-general` oder `rr-android`. Externe Projekte, Verantwortliche und produktive Warteschlangen sind noch offen. Beide bisherigen Profile bleiben verfügbar.
+## Phase 8 – Von Containern zu VM-Pools
+
+Die aktiven Workflows dieses Repositorys verwenden GitHub-gehostete Runner. Für externe Projekte liegen hier keine bestätigten Laufdaten, Freigaben oder Abschalttermine vor. Die folgenden Pools und Labels sind Vorschläge. Der Controller legt sie durch diese Beispiele nicht an. Selbst verwaltete Macs behalten ihren bisherigen Ausführungsweg.
+
+| Projekt und Job | Bisherige Labels zur Auswahl | Pool und neues Label | Pool-Revision und Template-Digest | Vergleich am selben Commit | Rückweg |
+|---|---|---|---|---|---|
+| General / node | `rr-general`, `rr-linux` | linux-medium / `rr-vm-linux-medium` | offen | [General](../examples/pilot-general-migration.yml) und VM / node, ausstehend | Node-Workflow mit bisherigem Label |
+| General / setup | `rr-general`, `rr-linux-setup` | linux-setup / `rr-vm-linux-setup` | offen | General und VM / setup, ausstehend | Systempakete und Browser-Setup samt Label zurücksetzen |
+| General / docker | `rr-general`, `rr-linux-docker` | linux-docker / `rr-vm-linux-docker` | offen | General und VM / docker, ausstehend | Workflow mit privatem Daemon und bisherigem Label |
+| Flutter-Projekt / debug-apk | `rr-android`, ggf. `rr-linux-setup` | android / `rr-vm-android` | offen | [Android](../examples/pilot-android-migration.yml) und VM / android, ausstehend | freigegebenes SDK, Workflow und altes Label wiederherstellen |
+
+### Einen Job vergleichen
+
+1. Für jede tatsächlich genutzte Route im Zielprojekt den bisherigen Workflow-Commit, die Konfiguration, den Image-Digest und den Runner-Vertrag sichern. [Pool einrichten](vm-pools-web.md), die private Gruppe und eindeutige Labels prüfen. Die Pool-Revision und den 40-stelligen Template-Digest des verwendeten Gasts unter **Instanzen** ablesen. Ein erneuter Template-Bau oder eine geänderte Pool-Revision erfordert einen neuen Vergleich.
+2. [VM-Pilot](../examples/pilot-vm-migration.yml) und den passenden bisherigen Vergleich nach `.github/workflows/` des freigegebenen Projekts übernehmen. Die Skripte und Lockfiles unter `examples/profile-migration/` mitnehmen. `rr-pilot` und die festen Labels an die tatsächliche Installation anpassen. Nur von geprüften Commits auslösen. Keine Veröffentlichungen oder Produktivzugriffe freischalten.
+3. Am gleichen Commit erst das bisherige Label und danach genau eine VM-Variante starten. Im General-Beispiel denselben Wert für `workload` auswählen, da `all` weiterhin die gesamte Container-Matrix startet. Dort wählt `legacy=true` General, sonst die universellen Containerprofile. Beim Android-Beispiel wählt `candidate=false` Android. Beide Lauf-IDs, Job-IDs, Versuche, Architektur, Laufzeit, Ressourcenverbrauch, Cachezustand und Artefakte festhalten. Danach die realen Projektjobs einschließlich seltener Trigger vergleichen. Ein erfolgreicher Beispieljob allein genügt nicht.
+4. Erst nach fachlicher Freigabe den Projektworkflow mit allen benötigten Setup-Schritten und dem neuen Label gemeinsam umstellen. Den alten Weg verfügbar halten. Bei einer Regression den geprüften Workflow-Stand samt Label wiederherstellen, ausstehende neue Aufträge prüfen und den betroffenen Pool über **Leerlaufen** zurückfahren. Bei gemeinsam genutzten Pools vorher alle Nutzer koordinieren. Laufende Jobs, Bereinigung und VM-Entsorgung kontrollieren. Auf dem alten Weg einen neuen Lauf prüfen.
+
+### Reihenfolge und Voraussetzungen
+
+- **Node** zuerst ohne zusätzliche Rechte testen. Das Gastkonto bleibt unprivilegiert. Bei schreibgeschütztem System muss der Toolcache im beschreibbaren Runner-Verzeichnis liegen.
+- **Setup** erst nach Node freigeben. Python 3, `tree` und die Systembibliotheken für Chromium im Template bereitstellen. Der Job installiert den Browser in sein eigenes Verzeichnis. Jobs mit weiterem Bedarf an sudo bleiben bis zur gesonderten Prüfung auf dem alten Weg.
+- **Docker** erst nach Setup freigeben. Das Standardtemplate bietet keinen Daemon. Der Vergleich benötigt eine gesondert geprüfte, nur in dieser VM laufende Rootless-Engine am benutzereigenen Socket `/run/user/<UID>/docker.sock`, Docker CLI, Compose und Buildx. Erst dann `RUNRS_VM_ROOTLESS_DOCKER_APPROVED=true` setzen. Keinen Hostsocket einbinden und keine Gruppenrechte hinzufügen. Der Test baut ein Image. Services, Compose und Container-Jobs projektbezogen abnehmen.
+- **Android** zuletzt auf AMD64 prüfen. Die [SDK- und Lizenzvorgaben](#android-vor-der-umstellung-prüfen) gelten auch im Gast. Zusätzlich `RUNRS_ANDROID_PACKAGE` auf die erwartete Paketkennung der Debug-Variante setzen. Beide Projekt-APKs auf Lesbarkeit, Paketkennung und Inhalt prüfen und beide SHA-256-Werte aufzeichnen. Die Digests müssen bei nicht reproduzierbaren Builds nicht identisch sein. CPU, RAM und Disk unter Last messen und gegen das Poolbudget prüfen.
+
+### Nachweise vor der Entfernung prüfen
+
+Eine Kopie der [Inventur](../examples/profile-migration/inventory.json) pro gemeinsam auszumusterndem Bestand pflegen. Die vier Beispielzeilen durch alle tatsächlich betroffenen Kombinationen aus Repository, Workflow, Job und Trigger ersetzen. Matrixvarianten im Jobnamen unterscheiden. Für jeden Eintrag in `evidence` auf Vergleichsbericht, verantwortliches Team, geprüfte Rechte, Ressourcenmessung und Freigabe verweisen. In `rollback_config` den gesicherten Konfigurationsstand inklusive Vertrag angeben. Keine Geheimnisse eintragen.
+
+Die Zeitpunkte mit Zeitzone angeben, beispielsweise `2027-02-01T10:00:00Z`. Nach Ablauf der angekündigten Frist die Zahlen aus GitHub, **Runners**, **Assignments** und **Instanzen** abgleichen. Auch ausstehende Bereinigungen, unterbrochene Vorgänge und widersprüchliche Inventare prüfen. Bei fehlendem Zugriff Zähler unbekannt lassen. Für `history_readable` historische Veröffentlichungen und Snapshots einschließlich alter Varianten ohne Cache prüfen.
+
+```sh
+python3 examples/profile-migration/retirement.py pfad/zur/inventur.json
+```
+
+Der lokale Prüfer liest ausschließlich die Datei. Er kann die Vollständigkeit des Inventars, externe Laufdaten und Teamfreigaben nicht selbst bestätigen. Als lokale Vorsichtsmaßnahme akzeptiert er die Schlusszählung höchstens 15 Minuten lang. Bei neuen Aufträgen sofort erneut prüfen. Exitcode 1 bedeutet fehlende oder widersprüchliche Nachweise, 2 einen Lesefehler oder ungültiges JSON. Exitcode 0 erlaubt die separate Release-Prüfung. Das Werkzeug ändert keine Routen und entfernt keine Komponenten.
+
+Bis zur [gesonderten inkompatiblen Veröffentlichung](#veröffentlichung-und-rückweg) bleiben alle bestehenden Labels, Images, Runner-Verträge und Wiederherstellungsmöglichkeiten erhalten.
+
+## Bisheriger Containervergleich (Phase 5)
+
+Die beiden Containerbeispiele liegen außerhalb von `.github/workflows` und starten nur manuell. In den aktiven Workflows dieses Repositorys gibt es keine direkten Verweise auf `rr-general` oder `rr-android`. Externe Projekte, Verantwortliche und produktive Warteschlangen sind noch offen. Beide bisherigen Profile bleiben verfügbar.
 
 ## Welches Label braucht der Job?
 

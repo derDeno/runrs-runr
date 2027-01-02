@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -111,7 +112,44 @@ type AgentUpdate struct {
 	Digest string `json:"digest"`
 }
 
+const nativeCleanupPending = "Native workspace cleanup not confirmed"
+
+// A failed cleanup affects every slot until a subsequent report clears it.
+// The v2 phase and reason also cover agents predating this controller.
+func (s Status) cleanupBlocked() bool {
+	return s.Phase == Blocked || s.Phase == Exited && s.Reason != ""
+}
+
+func (p Poll) CleanupBlocked() bool {
+	return p.Resources.ToolchainError == nativeCleanupPending || slices.ContainsFunc(p.Statuses, Status.cleanupBlocked)
+}
+
+func (p Poll) permits(a Assignment) bool {
+	if a.action() == Stop || a.action() == Cancel {
+		return true
+	}
+	if p.CleanupBlocked() {
+		return false
+	}
+	r := p.Resources
+	if r.OS != "darwin" {
+		return a.Profile != "macos"
+	}
+	if a.Profile != "macos" || r.Parallel != 1 || r.ToolchainError != "" || !slices.Contains(r.Profiles, "macos") || !slices.Contains(r.Installations, a.InstallationID) {
+		return false
+	}
+	for _, s := range p.Statuses {
+		if s.ID != a.ID && s.Phase != Cleaned && s.Phase != Rejected {
+			return false
+		}
+	}
+	return true
+}
+
 func (p Poll) Idle() bool {
+	if p.CleanupBlocked() {
+		return false
+	}
 	for _, status := range p.Statuses {
 		if status.Phase != Cleaned && status.Phase != Rejected {
 			return false

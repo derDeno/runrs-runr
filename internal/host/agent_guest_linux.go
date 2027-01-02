@@ -82,6 +82,8 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 		}
 	}()
 	var profile string
+	var cacheEnv []string
+	var cacheBlocked bool
 	for {
 		if process != nil {
 			select {
@@ -103,6 +105,17 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 		if err := stream.Receive(&reply, 40*time.Second); err != nil {
 			return err
 		}
+		report.CacheResult = ""
+		if policy := reply.Cache; policy != nil {
+			if reply.Finished || reply.Assignment != nil || report.ID != "" || policy.Mode == "" || !policy.Valid() {
+				return errors.New("unexpected guest cache policy")
+			}
+			result, env := probeGuestCache(ctx, *policy, manifest.RunnerDir)
+			report.CacheResult = result
+			cacheEnv = env
+			cacheBlocked = !policy.Allows(result)
+			continue
+		}
 		if reply.Finished {
 			if report.Phase != Exited || reply.Assignment != nil {
 				return errors.New("unexpected guest completion")
@@ -113,7 +126,7 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 			return nil
 		}
 		if a := reply.Assignment; a != nil {
-			if !a.Valid() || report.ID != "" && (report.ID != a.ID || profile != a.Profile) {
+			if cacheBlocked || !a.Valid() || report.ID != "" && (report.ID != a.ID || profile != a.Profile) {
 				return errors.New("invalid guest assignment")
 			}
 			switch a.Action {
@@ -127,6 +140,7 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 					return errors.New("unexpected runner launch")
 				}
 				cmd := guestCommand(context.Background(), manifest.RunnerDir, "run")
+				cmd.Env = append(cmd.Env, cacheEnv...)
 				cmd.Env = append(cmd.Env, "ACTIONS_RUNNER_INPUT_JITCONFIG="+a.JIT)
 				if err := cmd.Start(); err != nil {
 					report.Phase, report.ExitCode = Exited, 125

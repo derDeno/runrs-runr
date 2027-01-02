@@ -563,11 +563,25 @@ func TestMacRoutingRequiresAnAccountAndLeavesLinuxAvailable(t *testing.T) {
 	}}
 	queue := []github.Demand{unmapped, mapped, general}
 	hosts := []host.HostRecord{f.host.record, mac}
-	job, agent, ok := s.selectJob(queue, nil, hosts)
+	pool := []reservation{{id: "pool-job", host: "vm:linux", profile: "vm-small"}}
+	s.config.MacInstallations = map[string][]int64{"mac": {100}}
+	if _, _, ok := s.selectJob(queue[:2], pool, hosts); ok {
+		t.Fatal("accepted account missing from local or controller configuration")
+	}
+	s.config.MacInstallations["mac"] = []int64{200}
+	mac.Poll.Statuses = []host.Status{{ID: "old", Phase: host.Exited, Reason: "cleanup not confirmed"}}
+	if job, agent, ok := s.selectJob(queue, pool, hosts); !ok || job != general || agent.Name != "linux" {
+		t.Fatal("cleanup lock must only block the affected host")
+	}
+	mac.Poll.Statuses = nil
+	job, agent, ok := s.selectJob(queue, pool, hosts)
 	if !ok || job != mapped || agent.Name != mac.Name {
 		t.Fatalf("expected the Mac to take the first job with a local account: %+v on %s", job, agent.Name)
 	}
 	active := []reservation{{id: "active-mac", host: mac.Name, profile: "macos", installation: mapped.Installation}}
+	if job, agent, ok := s.selectJob(queue, append(active, pool...), hosts); !ok || job != general || agent.Name != "linux" {
+		t.Fatal("expected a Linux job alongside Mac and pool jobs")
+	}
 	if s.hostHasRoom(mac, "macos", active, "", s.policy) {
 		t.Fatal("an occupied Mac exposed another slot")
 	}

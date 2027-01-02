@@ -3,7 +3,13 @@
 set -eu
 profile=$1
 job=$2
-test "$(id -un)" = runner
+case "$profile" in
+  vm-node|vm-setup|vm-docker)
+    test "$profile" = "vm-$job"
+    test "$(id -u)" != 0
+    grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status ;;
+  *) test "$(id -un)" = runner ;;
+esac
 case "$profile" in
   rr-linux)
     test "$job" = node
@@ -15,10 +21,18 @@ case "$profile" in
   rr-linux-docker)
     test "$job" = docker
     sudo -n true ;;
+  vm-node|vm-setup|vm-docker) ;;
   rr-general) sudo -n true ;;
   *) exit 2 ;;
 esac
 case "$profile" in
+  vm-docker)
+    socket="/run/user/$(id -u)/docker.sock"
+    test -S "$socket"
+    test "$(stat -c %u "$socket")" = "$(id -u)"
+    unset DOCKER_CONTEXT
+    export DOCKER_HOST="unix://$socket"
+    docker info --format '{{json .SecurityOptions}}' | grep -q 'name=rootless' ;;
   rr-general|rr-linux-docker)
     test "${DOCKER_HOST:-}" = unix:///rr-engine/docker.sock
     test -S /rr-engine/docker.sock
@@ -34,11 +48,17 @@ case "$job" in
     npm ci --no-fund --no-audit --ignore-scripts
     npm test
     if [ "$job" = setup ]; then
-      sudo -n apt-get update -qq
-      sudo -n apt-get install -y --no-install-recommends python3 tree
+      if [ "$profile" != vm-setup ]; then
+        sudo -n apt-get update -qq
+        sudo -n apt-get install -y --no-install-recommends python3 tree
+      fi
       python3 -c 'import json,subprocess; assert json.loads(subprocess.check_output(["tree","-J","-L","1","."]))[0]["type"] == "directory"'
       export PLAYWRIGHT_BROWSERS_PATH="$PWD/.pilot-browsers"
-      ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+      if [ "$profile" = vm-setup ]; then
+        ./node_modules/.bin/playwright install --only-shell chromium
+      else
+        ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+      fi
       npm run browser
     fi ;;
   docker)

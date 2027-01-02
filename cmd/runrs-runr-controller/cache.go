@@ -30,9 +30,20 @@ func (c managedConfig) cacheFor(name string) string {
 	return ""
 }
 
+func (c managedConfig) guestCache(name string) host.GuestCachePolicy {
+	if mode := c.CachePools[name]; mode != "" {
+		return host.GuestCachePolicy{Mode: mode, Origin: c.CacheOrigin}
+	}
+	return host.GuestCachePolicy{}
+}
+
 type cacheHost struct {
 	Mode, Desired, Reported    string
 	Fallback, Fresh, Supported bool
+}
+
+type poolCacheStats struct {
+	Mirror, Direct, Blocked int
 }
 
 type cacheView struct {
@@ -43,6 +54,8 @@ type cacheView struct {
 	Origin                           string
 	Preferred, Available, Compatible bool
 	Hosts                            map[string]cacheHost
+	Pools                            map[string]string
+	GuestStats                       map[string]poolCacheStats
 	Pins                             map[string]string
 	Status                           api.Status
 	Objects                          api.List
@@ -85,7 +98,7 @@ func (v *cacheView) callCache(ctx context.Context, path string, body *api.Reques
 	return nil
 }
 
-// These settings affect future bundles only. Updating them does not require
+// These settings affect future bundles and new guest sessions. Updating them does not require
 // restarting the scheduler or live relay.
 func (m *managedServer) saveCache(r *http.Request, update func(*managedConfig) error) error {
 	m.mu.Lock()
@@ -131,7 +144,28 @@ func (m *managedServer) cacheAction(r *http.Request, v *cacheView) error {
 					return cacheError
 				}
 			}
-			if (need || c.CacheOrigin != "") && !host.ValidCacheOrigin(c.CacheOrigin) {
+			if c.CachePools == nil {
+				c.CachePools = map[string]string{}
+			}
+			for key, vals := range form {
+				name, ok := strings.CutPrefix(key, "pool.")
+				if !ok {
+					continue
+				}
+				item, exists := c.Pools.Current(name)
+				if !exists || !item.ManagedVM() || len(vals) != 1 {
+					return cacheError
+				}
+				switch vals[0] {
+				case "off":
+					delete(c.CachePools, name)
+				case "preferred", "required":
+					c.CachePools[name] = vals[0]
+				default:
+					return cacheError
+				}
+			}
+			if (need || len(c.CachePools) > 0 || c.CacheOrigin != "") && !host.ValidCacheOrigin(c.CacheOrigin) {
 				return errors.New("Enter an HTTPS origin without a path.")
 			}
 			return nil
@@ -248,6 +282,37 @@ func (m *managedServer) cachePage(w http.ResponseWriter, r *http.Request) {
 	v.Revision = m.revision
 	v.Origin = c.CacheOrigin
 	v.Preferred = c.CachePreferred
+	v.Pools = map[string]string{}
+	for name := range c.Pools {
+		item, _ := c.Pools.Current(name)
+		if item.ManagedVM() {
+			mode := c.CachePools[name]
+			if mode == "" {
+				mode = "off"
+			}
+			v.Pools[name] = mode
+		}
+	}
+	if a := m.active.Load(); source == "playwright" && a != nil && a.clones != nil && len(v.Pools) > 0 {
+		rows, err := a.clones.DB.QueryContext(ctx, `SELECT pool_id,count(*) FILTER(WHERE cache_decision='mirror'),count(*) FILTER(WHERE cache_decision='direct'),count(*) FILTER(WHERE cache_decision='blocked')
+ FROM vm_instances WHERE cache_checked_at>=? GROUP BY pool_id`, time.Now().Add(-24*time.Hour).UnixMilli())
+		if err == nil {
+			v.GuestStats = map[string]poolCacheStats{}
+			for rows.Next() {
+				var name string
+				var stats poolCacheStats
+				if rows.Scan(&name, &stats.Mirror, &stats.Direct, &stats.Blocked) != nil {
+					v.GuestStats = nil
+					break
+				}
+				v.GuestStats[name] = stats
+			}
+			rows.Close()
+			if rows.Err() != nil {
+				v.GuestStats = nil
+			}
+		}
+	}
 	v.Pins = map[string]string{}
 	for key, p := range c.CachePins {
 		if key == api.SourceKey(source, p) {

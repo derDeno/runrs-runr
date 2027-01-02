@@ -1,0 +1,74 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import type { VMProvider } from './api'
+import { t } from './store'
+const props = defineProps<{ item?: VMProvider; available?: boolean; remotes?: Record<string, string> }>()
+const names = Object.keys(props.remotes ?? {}).sort()
+const target = ref(props.item ? (props.item.Remote ?? '') : props.available ? '' : (names[0] ?? ''))
+</script>
+<template>
+  <p>
+    {{ t('The selected Linux x64 host checks the RAW image in its approved templates directory.') }}
+  </p>
+  <div class="grid">
+    <label>
+      {{ t('Name') }}
+      <input
+        name="name"
+        required
+        maxlength="48"
+        :value="item?.Name"
+        :readonly="!!item"
+        placeholder="kvm-lab"
+      />
+    </label>
+    <label>
+      {{ t('KVM host') }}
+      <select v-if="!item" v-model="target" name="remote">
+        <option v-if="available" value="">{{ t('Local host') }}</option>
+        <option v-for="name in names" :key="name" :value="name">SSH / {{ name }}</option>
+      </select>
+      <template v-else>
+        <input readonly :value="target ? 'SSH / ' + target : t('Local host')" />
+        <input type="hidden" name="remote" :value="target" />
+      </template>
+    </label>
+    <label>
+      {{ t('Host name reported by virsh') }}
+      <input
+        name="node"
+        required
+        :key="target"
+        :readonly="!!target"
+        :value="item?.Node ?? remotes?.[target]"
+        placeholder="kvm01"
+      />
+    </label>
+    <label>
+      {{ t('Active libvirt network') }}
+      <input name="bridge" required :value="item?.Bridge" placeholder="rr-isolated" />
+    </label>
+    <label>
+      {{ t('RAW template name without extension') }}
+      <input name="template" required maxlength="48" :value="item?.Storage" placeholder="linux" />
+    </label>
+    <label>
+      {{ t('Maximum disk size (GiB)') }}
+      <input name="disk_limit" type="number" min="1" max="65536" required :value="item?.DiskGiB ?? 40" />
+    </label>
+  </div>
+  <label>
+    {{ t('Expected SHA-256 of the RAW image') }}
+    <input name="sha256" pattern="[a-fA-F0-9]{64}" required :value="item?.Digest" />
+  </label>
+  <div class="grid">
+    <label>
+      {{ t('Agent version') }}
+      <input name="agent_version" required :value="item?.AgentVersion" />
+    </label>
+    <label>
+      {{ t('Actions Runner version') }}
+      <input name="runner_version" required :value="item?.RunnerVersion" />
+    </label>
+  </div>
+</template>

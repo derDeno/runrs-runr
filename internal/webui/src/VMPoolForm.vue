@@ -14,10 +14,14 @@ const installs = computed(() =>
 const installation = ref(item?.Installation ?? installs.value[0]?.id)
 const route = computed(() => installs.value.find((i) => i.id === installation.value))
 const selected = ref(item?.Connection.ID ?? providers[0]?.Name)
+const choices = computed(() =>
+  providers.filter((p) => !item || (item.Kind === 'libvirt') === (p.Kind === 'libvirt')),
+)
 const provider = computed(() => providers.find((p) => p.Name === selected.value))
+const local = computed(() => provider.value?.Kind === 'libvirt')
 const automatic = ref(item?.Automatic ?? false)
 const slots = computed(() =>
-  provider.value?.LastVMID ? provider.value.LastVMID - provider.value.VMID + 1 : 1,
+  local.value ? 16 : provider.value?.LastVMID ? provider.value.LastVMID - provider.value.VMID + 1 : 1,
 )
 const label = ref(item?.Label ?? 'rr-vm-linux')
 const conflict = computed(
@@ -36,7 +40,8 @@ const conflict = computed(
         autofocus
         name="name"
         required
-        maxlength="45"
+        :maxlength="local ? 41 : 45"
+        :pattern="local ? '[a-z][a-z0-9\\-]*' : undefined"
         :value="name"
         :readonly="!!name"
         placeholder="linux-medium"
@@ -45,15 +50,17 @@ const conflict = computed(
     <label>
       {{ t('Provider') }}
       <select name="provider" v-model="selected" required>
-        <option v-for="p in providers" :key="p.Name" :value="p.Name">{{ p.Name }} ({{ p.Node }})</option>
+        <option v-for="p in choices" :key="p.Name" :value="p.Name">{{ p.Name }} ({{ p.Node }})</option>
       </select>
     </label>
   </div>
   <div v-if="provider" class="items">
-    <strong>{{ t('Template ID') }} {{ provider.TemplateID }}</strong>
+    <strong v-if="local">libvirt/KVM</strong>
+    <strong v-else>{{ t('Template ID') }} {{ provider.TemplateID }}</strong>
     <span>Linux {{ provider.Arch }}</span>
     <span>{{ provider.Storage }}</span>
-    <span>{{ provider.Bridge }} (VLAN {{ provider.VLAN }})</span>
+    <span v-if="local">{{ provider.Bridge }}</span>
+    <span v-else>{{ provider.Bridge }} (VLAN {{ provider.VLAN }})</span>
   </div>
   <div class="grid">
     <label>
@@ -64,7 +71,7 @@ const conflict = computed(
     </label>
     <label>
       {{ t('Routing label') }}
-      <input name="label" required v-model="label" maxlength="48" pattern="rr-.+" />
+      <input name="label" required v-model="label" maxlength="48" :pattern="local ? 'rr-vm-.+' : 'rr-.+'" />
     </label>
   </div>
   <p role="alert" v-if="conflict">{{ t('This label is already in use.') }}</p>
@@ -113,11 +120,19 @@ const conflict = computed(
       />
     </label>
   </div>
-  <label class="items">
+  <template v-if="local">
+    <input type="hidden" name="automatic" value="yes" />
+    <p>{{ t('Automatic scaling with a unique UUID for each VM. Use a dedicated rr-vm- label.') }}</p>
+  </template>
+  <label v-else class="items">
     <input type="checkbox" name="automatic" value="yes" v-model="automatic" />
     {{ t('Automatic scaling') }}
   </label>
-  <template v-if="automatic">
+  <template v-if="automatic || local">
+    <label>
+      {{ t('Priority (0–100, highest first)') }}
+      <input type="number" name="priority" min="0" max="100" required :value="item?.Priority ?? 0" />
+    </label>
     <p>
       {{
         t(
@@ -164,7 +179,7 @@ const conflict = computed(
         />
       </label>
     </div>
-    <small v-if="provider">VMID {{ provider.VMID }} – {{ provider.VMID + slots - 1 }}</small>
+    <small v-if="provider && !local">VMID {{ provider.VMID }} – {{ provider.VMID + slots - 1 }}</small>
   </template>
   <template v-else>
     <input type="hidden" name="max_instances" value="1" />

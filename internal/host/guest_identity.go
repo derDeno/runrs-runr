@@ -45,3 +45,15 @@ func (r *Registry) GuestActive(ctx context.Context, b GuestBinding) (bool, error
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM guest_identities WHERE instance_id=? AND generation=? AND plan_id=? AND uuid=? AND fingerprint=? AND revoked=0 AND verified_at<=? AND expires_at>?)`, b.InstanceID, b.Generation, b.PlanID, b.UUID, b.Fingerprint, now, now).Scan(&active)
 	return active, err
 }
+
+// Transport sessions do not survive a controller restart. Keep tombstones
+// so a previous generation can never be issued fresh credentials.
+func (r *Registry) InvalidateGuests(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE guest_identities SET revoked=1 WHERE revoked=0")
+	return err
+}
+func (r *Registry) PreviousGuest(ctx context.Context, id string, generation int64) (GuestBinding, error) {
+	var b GuestBinding
+	err := r.db.QueryRowContext(ctx, "SELECT instance_id,generation,plan_id,uuid,fingerprint FROM guest_identities WHERE instance_id=? AND generation=?", id, generation).Scan(&b.InstanceID, &b.Generation, &b.PlanID, &b.UUID, &b.Fingerprint)
+	return b, err
+}

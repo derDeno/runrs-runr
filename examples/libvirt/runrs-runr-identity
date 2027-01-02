@@ -1,0 +1,12 @@
+#!/bin/sh
+# A fresh public identity is read before and after the mutual TLS handshake.
+set -eu
+file=/run/runrs-runr/identity.json
+port=/dev/virtio-ports/org.runrs.identity.0
+while :; do
+  if [ -c "$port" ] && [ -s "$file" ]; then
+    # A disconnected host port can return EPIPE. Retry for the second read.
+    (head -c 513 "$file" && printf '\n') >"$port" || :
+  fi
+  sleep 1
+done

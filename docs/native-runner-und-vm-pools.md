@@ -353,17 +353,23 @@ Jede Phase endet mit einer eigenen Abnahme. Entwicklungs- und CI-Tests laufen st
 
 ### Phase 7 – Bestehende Hosts und macOS
 
+[Betrieb, Vertrauensbereiche und Bereinigung](selbst-verwaltete-hosts.md). Der gemeinsame Live-Test mit Mac, Linux-Host und Proxmox-Pool steht noch aus.
+
 - Bestehende Hosts in der Oberfläche als selbst verwaltet kennzeichnen. Ein dauerhafter Agent bleibt zuständig. Für physische Macs einen Slot, getrennte CI-Konten, isolierte Arbeitsverzeichnisse, kontrollierten Schlüsselbund und dokumentierte Bereinigung beibehalten.
 - Bei unsicherem Cleanup die Maschine sperren. Native Ausführung auf langlebigen Maschinen nur für passende Vertrauensbereiche zulassen. Bestehende Linux-Mehrslot-Hosts laufen während der Migration im alten Modus.
 - **Abnahme** macOS- und Container-Aufträge funktionieren parallel zu neuen Pools. Provider-Ausfälle beeinträchtigen keine selbst verwalteten Hosts. Kein dauerhaft verwalteter Host gelangt in die automatische VM-Löschung.
 
 ### Phase 8 – Migration und spätere Entfernung
 
+[VM-Vergleich und Abschaltprüfung](profilmigration.md#phase-8--von-containern-zu-vm-pools) sind vorbereitet. Projektläufe, Teamfreigaben und Frist stehen aus. Die Ausführungswege bleiben verfügbar.
+
 - Pro Projekt die [Migrationstabelle](profilmigration.md) um Pool, Template-Revision, Vergleichslauf und Rückweg ergänzen. Zuerst eigene Labels wie `rr-vm-linux-medium` verwenden. Alte Labels, Images und Verträge während der Übergangsfrist erhalten.
 - Zuerst unprivilegierte Jobs, anschließend Setup, Docker und zuletzt Android migrieren. Für Android echte Projekt-APK, SDK-Lizenzen, Ressourcenbedarf und Artefaktprüfung voraussetzen. Bei Regression Workflow und Label gemeinsam zurücksetzen, neuen Pool leerlaufen lassen.
 - **Abnahme** Alle betroffenen Teams haben zugestimmt. Auch seltene Jobs wurden geprüft. Keine wartenden oder laufenden Jobs, offenen Reservierungen oder ungeklärten VMs. Erst nach angekündigter Frist die Entfernung in einer gesonderten inkompatiblen Veröffentlichung vornehmen. Historische Snapshots und Tags lesbar halten.
 
 ### Phase 9 – Weitere Provider und virtuelle Macs
+
+[libvirt/KVM](libvirt-pilot.md) unterstützt die Webverwaltung und automatische Skalierung lokal und auf entfernten KVM-Hosts mit SSH-Helfer. Der separate CLI-Pilot bleibt für einen Slot verfügbar. Für [virtuelle Macs](virtuelle-macs.md) liegt ein separater Versuchsplan vor. Die gemeinsame Live-Abnahme mit Proxmox und die Freigabe auf Apple-Hardware stehen aus.
 
 - Einen zweiten echten Adapter anhand der Infrastrukturpriorität auswählen, etwa libvirt oder vSphere. Die gemeinsame Testsuite ohne Änderungen am Scheduler ausführen. Abweichende Netz-, Storage-, Identitäts- und Taskmodelle im Adapter behandeln.
 - Für macOS auf Apple-Hardware einen getrennten Versuch mit einer geeigneten VM-Lösung planen. Lizenzbedingungen, Gerätebindung, VM-Parallelität, Xcode, Simulatoren, Signierung und Wiederherstellung vor einer Entscheidung prüfen.

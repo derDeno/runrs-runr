@@ -65,7 +65,7 @@ func RunAgent(ctx context.Context, configPath, data string, selfUpdate bool) err
 	profiles := map[string]Profile{"macos": config.Profile}
 	return runAgent(ctx, config.agentConnection, data, profiles, 1, updater, func(_ string, data string) agentEngine {
 		return &nativeEngine{
-			data: data, work: config.WorkRoot, program: []string{program}, accounts: accounts,
+			data: data, work: config.WorkRoot, program: []string{program}, accounts: accounts, lookup: macAccount,
 			template: nativeJob{Runner: config.Runner, Flutter: config.Flutter, DeveloperDir: config.DeveloperDir, ExtraPath: config.ExtraPath},
 		}
 	})
@@ -116,7 +116,7 @@ func loadMacConfig(path, data string) (macConfig, map[int64]nativeAccount, error
 		}
 	}
 	p := &config.Profile
-	if p.CPUs <= 0 || p.MemoryBytes == 0 || p.MinFreeBytes == 0 || !identifier.MatchString(p.CacheVersion) ||
+	if p.Parallel < 0 || p.Parallel > 1 || p.PlaywrightCache != "" || p.CPUs <= 0 || p.MemoryBytes == 0 || p.MinFreeBytes == 0 || !identifier.MatchString(p.CacheVersion) ||
 		p.Image != "" || p.DockerImage != "" || p.DockerRAM != 0 || p.DockerMilliCPU != 0 || p.CacheKind != "" || p.Execution != nil || p.RequireUniversal {
 		return config, nil, errors.New("macOS profile needs native resource limits and a cache version")
 	}
@@ -224,6 +224,13 @@ func (n *nativeEngine) report(ctx context.Context, _ map[string]Profile) (Resour
 	snapshot.FreeRAM = min(snapshot.TotalRAM, macAvailableRAM(string(raw), uint64(os.Getpagesize())))
 	if time.Since(n.probed) >= inventoryInterval {
 		// Avoid starting inventory commands in an account running a workflow.
+		for _, saved := range n.accounts {
+			current, err := macAccount(saved.Name)
+			if err != nil || current != saved {
+				snapshot.ToolchainError = "Native CI account changed"
+				return snapshot, nil
+			}
+		}
 		account := n.accounts[snapshot.Installations[0]]
 		if busy, err := nativeAccountBusy(ctx, account); err == nil && !busy {
 			n.toolchains, n.toolchainError = n.template.probe(ctx, n.work, account)

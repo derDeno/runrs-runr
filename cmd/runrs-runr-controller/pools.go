@@ -50,6 +50,17 @@ func updatePool(r *http.Request, next *managedConfig) error {
 }
 
 func (cfg managedConfig) validatePools() error {
+	for name := range cfg.CachePools {
+		item, exists := cfg.Pools.Current(name)
+		if !exists || !item.ManagedVM() || !cfg.guestCache(name).Valid() {
+			return errVMInvalid
+		}
+	}
+	for scope, b := range cfg.ClusterBudgets {
+		if !vmSegment.MatchString(scope) || !b.Valid() {
+			return errVMInvalid
+		}
+	}
 	if err := cfg.Pools.Validate(); err != nil {
 		return err
 	}
@@ -58,7 +69,7 @@ func (cfg managedConfig) validatePools() error {
 		if current.Automatic && current.Enabled && cfg.AgentOrigin == "" {
 			return errors.New("Configure the agent HTTPS address before enabling automatic scaling.")
 		}
-		if current.Kind == "proxmox" && current.Enabled && !cfg.Providers[current.Connection.ID].matches(current) {
+		if current.ManagedVM() && current.Enabled && !cfg.Providers[current.Connection.ID].matches(current) {
 			return errVMProvider
 		}
 		if !current.Enabled && !(current.Kind == "simulation" && current.Draining) {
@@ -109,7 +120,7 @@ func (m *managedServer) poolRuntime(cfg managedConfig) *pool.Clones {
 			registry[rev.Connection] = clusters[scope]
 		}
 	}
-	return &pool.Clones{Providers: registry, Catalog: cfg.Pools, Now: time.Now}
+	return &pool.Clones{Budgets: cfg.ClusterBudgets, Providers: registry, Catalog: cfg.Pools, Now: time.Now}
 }
 
 // Observation continues even when scaling is paused or restore-locked.

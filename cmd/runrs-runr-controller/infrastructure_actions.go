@@ -16,6 +16,7 @@ import (
 
 type webGuest struct {
 	id, pool string
+	local    bool
 	listener *guestListener
 	access   *guestAccess
 	done     chan struct{}
@@ -64,6 +65,9 @@ func (m *managedServer) machineAction(ctx context.Context, name string, item poo
 			return errVMConflict
 		}
 	case "clone", "configure", "resize", "start", "run":
+		if m.scopeRecovering(item.Connection.ClusterScope) {
+			return errVMConflict
+		}
 		enabled, explicit := policy.PilotEnabled[item.Installation]
 		if (explicit && !enabled) || !item.Enabled || item.Draining || policy.StartsPaused || policy.ProviderRestoreLock || policy.Installation(item.Installation) != "active" {
 			return errors.New("Enable the pool, installation and scheduling before starting.")
@@ -121,7 +125,7 @@ func (m *managedServer) webSession(ctx context.Context, a *managedRuntime, journ
 		return errVMConflict
 	}
 	pinned := proxmox.Machine{UUID: job.UUID, Volume: job.Volume, Digest: job.Digest}
-	n := scheduler.GuestConfig{PoolLimit: item.MaxInstances, InstallationID: item.Installation, Profile: "vm-" + name,
+	n := scheduler.GuestConfig{Cache: m.config.guestCache(name), PoolLimit: item.MaxInstances, InstallationID: item.Installation, Profile: "vm-" + name,
 		Budget: scheduler.Profile{CPUs: 1, Parallel: 1, MemoryBytes: 256 << 20,
 			MinFreeBytes: 1 << 30},
 		Manifest: host.GuestManifest{OS: "linux", Arch: p.Arch, RunnerVersion: p.RunnerVersion, AgentVersion: p.AgentVersion, RunnerDir: "/opt/runrs-runr/runner"}}

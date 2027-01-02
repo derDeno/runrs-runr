@@ -27,6 +27,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
 	"github.com/derDeno/runrs-runr/internal/pool"
+	"github.com/derDeno/runrs-runr/internal/provider/libvirt"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
 	"github.com/derDeno/runrs-runr/internal/sqlite"
 	"github.com/derDeno/runrs-runr/internal/state"
@@ -62,12 +63,14 @@ func (h managedHost) profileSlots(name string, defaultSlots int) int {
 }
 
 type managedConfig struct {
-	Providers                               map[string]vmProvider `json:",omitempty"`
+	ClusterBudgets                          map[string]pool.Budget `json:",omitempty"`
+	Providers                               map[string]vmProvider  `json:",omitempty"`
 	InfraRevision                           int
 	Pools                                   pool.Catalog `json:",omitempty"`
 	CacheOrigin                             string
 	CachePreferred                          bool
 	CacheHosts                              map[string]string
+	CachePools                              map[string]string `json:",omitempty"`
 	CachePins                               map[string]string
 	Salt, Password                          []byte
 	CACert, CAKey                           []byte
@@ -127,13 +130,23 @@ func (cfg managedConfig) runtimeSettings() (github.Settings, scheduler.Config, e
 	}
 	var apps []github.ManagedApp
 	pilot := scheduler.Config{
-		Hosts:           make(map[string][]string),
-		Profiles:        cfg.Profiles,
-		ParallelPerHost: cfg.Parallel,
-		HostSlots:       make(map[string]int),
-		ProfileSlots:    make(map[string]map[string]int),
+		MacInstallations: make(map[string][]int64),
+		Hosts:            make(map[string][]string),
+		Profiles:         cfg.Profiles,
+		ParallelPerHost:  cfg.Parallel,
+		HostSlots:        make(map[string]int),
+		ProfileSlots:     make(map[string]map[string]int),
 	}
 	for name, h := range cfg.Hosts {
+		if h.Platform == "darwin-arm64" {
+			pilot.MacInstallations[name] = []int64{}
+			for id, account := range h.Accounts {
+				if account != "" {
+					pilot.MacInstallations[name] = append(pilot.MacInstallations[name], id)
+				}
+			}
+			slices.Sort(pilot.MacInstallations[name])
+		}
 		pilot.Hosts[name] = h.Profiles
 		pilot.HostSlots[name] = h.runnerSlots(cfg.Parallel)
 		pilot.ProfileSlots[name] = make(map[string]int)
@@ -143,7 +156,7 @@ func (cfg managedConfig) runtimeSettings() (github.Settings, scheduler.Config, e
 	}
 	for name := range cfg.Pools {
 		item, _ := cfg.Pools.Current(name)
-		if item.Kind == "proxmox" || item.Enabled && item.Budget != (pool.Budget{}) {
+		if item.ManagedVM() || item.Enabled && item.Budget != (pool.Budget{}) {
 			labels["vm-"+name] = item.Label
 			pilot.VMOnly = len(cfg.Hosts) == 0
 		}
@@ -181,11 +194,15 @@ type managedServer struct {
 	active   atomic.Pointer[managedRuntime]
 	deadline time.Time
 
+	recovery   map[string][]recoveryEntry
+	retries    map[string]poolRetry
+	review     *restoreReview
 	vmMu       sync.Mutex
 	vmIO       bool
 	guests     map[string]*webGuest
 	guestPort  guestListener
 	scaling    map[string]bool
+	kvmOpen    func(libvirt.Config) (localVM, error)
 	manifestMu sync.Mutex
 	manifests  map[string]manifestRequest
 	installers sync.Map // One-time bearer token to pendingInstaller.
@@ -247,6 +264,11 @@ func runManaged(ctx context.Context, address, publicHTTPS, data string, log *slo
 		if err != nil {
 			return err
 		}
+		if err := registry.InvalidateGuests(ctx); err != nil {
+			active.close()
+			return err
+		}
+		server.beginRecovery()
 		server.active.Store(active)
 		active.start()
 	default:

@@ -244,3 +244,50 @@ func TestMacAvailableRAMFromVMStat(t *testing.T) {
 		t.Fatalf("available RAM: %d", got)
 	}
 }
+
+func TestNativeCleanupRequiresKnownWorkspaceAndAccount(t *testing.T) {
+	ctx := t.Context()
+	a := nativeAccount{UID: 60831, GID: 60831, Name: "fixture-ci"}
+	current := a
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := nativeEngine{data: filepath.Join(base, "data"), work: filepath.Join(base, "work"), accounts: map[int64]nativeAccount{10: a}, lookup: func(string) (nativeAccount, error) { return current, nil }}
+	p := Profile{CacheKind: "macos", CacheVersion: "fixture"}
+	p.sandbox = cacheKey(Assignment{InstallationID: 10, Profile: "macos"}, p)
+	if _, err := n.Create(ctx, "first", p); err != nil {
+		t.Fatal(err)
+	}
+	statuses := []Status{{ID: "first", Phase: Starting}}
+	if !n.workspaceReady(statuses) || n.workspaceReady(nil) {
+		t.Fatal("expected only the tracked job to be accepted")
+	}
+	current.UID++
+	if n.workspaceReady(statuses) || n.Clean(ctx, "first") == nil {
+		t.Fatal("accepted a reassigned CI account")
+	}
+	if _, err := readNativeJob(n.data, "first"); err != nil {
+		t.Fatal(err)
+	}
+	current = a
+	if err := n.Clean(ctx, "first"); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(n.work, "jobs", "old", "home", "Library", "Keychains", "runrs-runr.keychain-db")
+	if err := os.MkdirAll(filepath.Dir(key), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if n.workspaceReady(nil) || n.Clean(ctx, "old") == nil {
+		t.Fatal("untracked workspace considered clean")
+	}
+	if _, err := n.Create(ctx, "second", p); err == nil {
+		t.Fatal("allowed another job")
+	}
+	if _, err := os.Stat(key); err != nil {
+		t.Fatal("removed unverified data")
+	}
+}

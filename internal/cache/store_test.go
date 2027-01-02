@@ -355,3 +355,51 @@ func TestReadOnlyIndexPreservesVerifiedHits(t *testing.T) {
 		t.Fatal("storage did not recover")
 	}
 }
+
+func TestFreshGuestsShareOnlyCompleteArchives(t *testing.T) {
+	data := fixture(t, "public browser")
+	var calls atomic.Int32
+	store := newStore(t, func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.Write(data[:len(data)/2])
+			return
+		case 2:
+			w.Header().Set("Content-Digest", "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:")
+		}
+		w.Write(data)
+	})
+	server := httptest.NewTLSServer(http.HandlerFunc(store.Download))
+	defer server.Close()
+	for i := range 4 {
+		// Each guest has its own transport and empty, disposable working directory.
+		guest := &http.Client{Transport: server.Client().Transport.(*http.Transport).Clone()}
+		dir := t.TempDir()
+		resp, err := guest.Get(server.URL + "/playwright/" + path1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		guest.CloseIdleConnections()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < 2 {
+			if resp.StatusCode != 502 || store.Status().Used != 0 || calls.Load() != int32(i+1) {
+				t.Fatal("published or retried a failed archive", store.Status())
+			}
+			continue
+		}
+		if resp.StatusCode != 200 || !bytes.Equal(raw, data) {
+			t.Fatal("wrong archive")
+		}
+		if err := os.WriteFile(filepath.Join(dir, "browser.zip"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 3 || store.Status().Hits != 1 || store.Status().Failed != 2 {
+		t.Fatal(calls.Load(), store.Status())
+	}
+}

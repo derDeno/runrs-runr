@@ -1,0 +1,80 @@
+name: Compare one job on a disposable VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      workload:
+        description: Select one approved pilot
+        type: choice
+        required: true
+        default: node
+        options: [node, setup, docker, android]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on:
+      group: rr-pilot
+      labels: ${{ fromJSON('{"node":"rr-vm-linux-medium","setup":"rr-vm-linux-setup","docker":"rr-vm-linux-docker","android":"rr-vm-android"}')[inputs.workload] }}
+    timeout-minutes: 60
+    steps:
+      - name: Check guest isolation and approvals
+        env:
+          WORKLOAD: ${{ inputs.workload }}
+          DOCKER_APPROVED: ${{ vars.RUNRS_VM_ROOTLESS_DOCKER_APPROVED }}
+          LICENSES_APPROVED: ${{ vars.RUNRS_ANDROID_LICENSES_APPROVED }}
+        run: |
+          set -eu
+          test "$RUNNER_OS" = Linux
+          test "$(id -u)" != 0
+          grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
+          test ! -S /var/run/docker.sock
+          test ! -S /run/podman/podman.sock
+          test -z "${DOCKER_HOST:-}"
+          case "$WORKLOAD" in
+            node|setup) ;;
+            docker) test "$DOCKER_APPROVED" = true ;;
+            android)
+              test "$RUNNER_ARCH" = X64
+              test "$LICENSES_APPROVED" = true ;;
+            *) exit 2 ;;
+          esac
+          if [ "$WORKLOAD" != docker ]; then
+            test ! -S "/run/user/$(id -u)/docker.sock"
+          fi
+          printf 'Commit %s, workload %s, arch %s, run %s, attempt %s\n' \
+            "$GITHUB_SHA" "$WORKLOAD" "$RUNNER_ARCH" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        if: inputs.workload == 'node' || inputs.workload == 'setup'
+        with:
+          node-version-file: examples/profile-migration/.node-version
+          package-manager-cache: false
+      - name: Run the General comparison
+        if: inputs.workload != 'android'
+        working-directory: examples/profile-migration
+        env:
+          WORKLOAD: ${{ inputs.workload }}
+        run: sh general.sh "vm-$WORKLOAD" "$WORKLOAD"
+      - id: project
+        if: inputs.workload == 'android'
+        run: |
+          version=$(jq -er '.jdk | select(test("^[0-9]+$"))' examples/profile-migration/android.json)
+          echo "jdk=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        if: inputs.workload == 'android'
+        with:
+          distribution: temurin
+          java-version: ${{ steps.project.outputs.jdk }}
+      - name: Build and verify the project APK
+        if: inputs.workload == 'android'
+        env:
+          RUNRS_ANDROID_LICENSES_APPROVED: ${{ vars.RUNRS_ANDROID_LICENSES_APPROVED }}
+          RUNRS_ANDROID_SDK_URL: ${{ vars.RUNRS_ANDROID_SDK_URL }}
+          RUNRS_ANDROID_SDK_SHA256: ${{ vars.RUNRS_ANDROID_SDK_SHA256 }}
+          RUNRS_ANDROID_PACKAGE: ${{ vars.RUNRS_ANDROID_PACKAGE }}
+        run: sh examples/profile-migration/android.sh apk rr-vm-android

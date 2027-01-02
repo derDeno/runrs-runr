@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strconv"
 
 	"github.com/derDeno/runrs-runr/internal/provider"
@@ -94,9 +95,12 @@ func admitAutomatic(ctx context.Context, tx *sql.Tx, job Clone) error {
 	cfg := job.AutomaticPool
 	s := job.Request.Spec
 	id, err := strconv.Atoi(s.Target.ExternalID)
-	if err != nil || strconv.Itoa(id) != s.Target.ExternalID || !cfg.Automatic || !cfg.ValidLimits() ||
-		cfg.Kind != "proxmox" || !cfg.Enabled || cfg.Draining || id < cfg.VMID || id > cfg.LastVMID() ||
-		job.Connection.ClusterScope != cfg.Connection.ClusterScope || s.Target.Node != cfg.Node || s.Storage != cfg.Storage ||
+	targetOK := cfg.Kind == "proxmox" && err == nil && strconv.Itoa(id) == s.Target.ExternalID && id >= cfg.VMID && id <= cfg.LastVMID() && s.Storage == cfg.Storage
+	if cfg.Kind == "libvirt" {
+		targetOK = job.Connection == cfg.Connection && s.Target.ExternalID != "" && job.Request.Identity.InstanceID == "lv-"+s.Target.ExternalID && s.ResourcePool == job.PoolID
+	}
+	if !targetOK || !cfg.Automatic || !cfg.ValidLimits() || !cfg.Enabled || cfg.Draining ||
+		job.Connection.ClusterScope != cfg.Connection.ClusterScope || s.Target.Node != cfg.Node ||
 		s.TemplateRevision != cfg.TemplateRevision || s.ResourcePool != cfg.ResourcePool {
 		return provider.ErrInvalid
 	}
@@ -110,4 +114,81 @@ func admitAutomatic(ctx context.Context, tx *sql.Tx, job Clone) error {
 		return provider.ErrCapacity
 	}
 	return nil
+}
+
+func (b Budget) Valid() bool {
+	return b.valid() && b.CPUs <= 1<<24 && b.MemoryMiB <= 1<<40 && b.DiskGiB <= 1<<40 && b.IPs <= 10000
+}
+
+func (b Budget) Contains(u Budget) bool {
+	return u.Instances <= b.Instances && u.Creating <= b.Creating && u.CPUs <= b.CPUs && u.MemoryMiB <= b.MemoryMiB && u.DiskGiB <= b.DiskGiB && u.IPs <= b.IPs
+}
+
+// Reconstruct the booked capacity from the immutable, approved plan. This
+// includes manual pilots and earlier revisions even after the pool is edited.
+func plannedResources(raw []byte) (provider.Resources, error) {
+	var plan struct {
+		Machine  struct{ Resources provider.Resources }
+		Target   struct{ Cores, MemoryMiB, DiskGiB int }
+		Template struct{ Cores, MemoryMiB int }
+	}
+	if json.Unmarshal(raw, &plan) != nil {
+		return provider.Resources{}, provider.ErrConflict
+	}
+	t := plan.Target
+	if m := plan.Machine.Resources; m.CPUs != 0 {
+		t.Cores, t.MemoryMiB, t.DiskGiB = m.CPUs, m.MemoryMiB, m.DiskGiB
+	}
+	if t.Cores == 0 {
+		t.Cores = plan.Template.Cores
+	}
+	if t.MemoryMiB == 0 {
+		t.MemoryMiB = plan.Template.MemoryMiB
+	}
+	if t.Cores <= 0 || t.MemoryMiB <= 0 || t.DiskGiB <= 0 || t.Cores > 1<<24 || t.MemoryMiB > 1<<40 || t.DiskGiB > 1<<40 {
+		return provider.Resources{}, provider.ErrConflict
+	}
+	return provider.Resources{CPUs: t.Cores, MemoryMiB: t.MemoryMiB, DiskGiB: t.DiskGiB}, nil
+}
+
+type usageReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func clusterUsage(ctx context.Context, db usageReader, scope string) (Budget, error) {
+	var used Budget
+	rows, err := db.QueryContext(ctx, `SELECT o.clone_plan,i.state NOT IN ('running','stopped','prepared')
+ OR EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=i.instance_id AND action='pilot-start' AND result IS NULL)
+ FROM vm_instances i JOIN vm_operations o USING(instance_id,generation)
+ WHERE o.action='pilot-clone' AND i.cluster_scope=? AND i.state!='deleted'`, scope)
+	if err != nil {
+		return used, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		var building bool
+		if err := rows.Scan(&raw, &building); err != nil {
+			return used, err
+		}
+		r, err := plannedResources(raw)
+		if err != nil {
+			return used, err
+		}
+		used.add(r, building)
+	}
+	return used, rows.Err()
+}
+
+func (c Clones) ClusterUsage(ctx context.Context, scope string) (Budget, error) {
+	return clusterUsage(ctx, c.DB, scope)
+}
+
+// Remaining bounds speculative provider checks. The transactional claim
+// recomputes usage because another start may have taken the last slot.
+func (b Budget) Remaining(u Budget, r provider.Resources) int {
+	if !b.Valid() || !b.Contains(u) || r.CPUs <= 0 || r.MemoryMiB <= 0 || r.DiskGiB <= 0 {
+		return 0
+	}
+	return min(b.Instances-u.Instances, b.Creating-u.Creating, b.IPs-u.IPs, (b.CPUs-u.CPUs)/r.CPUs, (b.MemoryMiB-u.MemoryMiB)/r.MemoryMiB, (b.DiskGiB-u.DiskGiB)/r.DiskGiB)
 }

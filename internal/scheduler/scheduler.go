@@ -64,7 +64,7 @@ func (s *Scheduler) SetOperator(store *control.Store) { s.operator = store }
 
 // OpenStore also supports VM reconciliation without any permanent runner hosts.
 func OpenStore(ctx context.Context, path string) (*sql.DB, error) {
-	return sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema, vmClonesSchema, clonePlanSchema, pilotIdentitySchema, vmIdleSchema, guestAccessSchema)
+	return sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema, vmClonesSchema, clonePlanSchema, pilotIdentitySchema, vmIdleSchema, guestAccessSchema, guestCacheSchema)
 }
 
 // Store is shared by reservations and VM provisioning. Scheduler owns its lifetime.
@@ -479,7 +479,7 @@ func smallest(values ...uint64) uint64 {
 func (s *Scheduler) fits(agent host.HostRecord, profile string, installation int64, policy control.Snapshot) bool {
 	budget, ok := s.config.Profiles[profile]
 	_, enabledByOperator := policy.HostProfiles[agent.Name][profile]
-	if !ok || agent.Poll == nil || policy.DrainingHosts[agent.Name] ||
+	if !ok || agent.Poll == nil || agent.Poll.CleanupBlocked() || strings.HasPrefix(agent.Name, "vm:") != (s.guestGate != nil) || policy.DrainingHosts[agent.Name] ||
 		(!slices.Contains(s.config.Hosts[agent.Name], profile) && !enabledByOperator) {
 		return false
 	}
@@ -499,7 +499,8 @@ func (s *Scheduler) fits(agent host.HostRecord, profile string, installation int
 		platform = platform && slices.Contains(res.Installations, installation)
 	} else if profile == "macos" {
 		primaryDisk = res.WorkRoot
-		platform = res.OS == "darwin" && res.ToolchainError == "" && slices.Contains(res.Installations, installation)
+		accounts, managed := s.config.MacInstallations[agent.Name]
+		platform = res.OS == "darwin" && res.Parallel == 1 && res.ToolchainError == "" && slices.Contains(res.Installations, installation) && (!managed || slices.Contains(accounts, installation))
 	}
 	if !slices.Contains(res.Profiles, profile) || !platform ||
 		res.CPUs < budget.CPUs || !covers(uint64(res.CPUs-budget.CPUs), uint64(hostLimits.ReserveCPU), uint64(profileLimits.ReserveCPU), uint64(localLimits.ReserveCPU)) ||

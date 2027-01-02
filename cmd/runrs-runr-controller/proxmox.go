@@ -153,6 +153,30 @@ func runPilot(ctx context.Context, client *proxmox.Client, cfg pveConfig, data, 
 	}
 	defer db.Close()
 	journal := pool.Clones{DB: db, Now: time.Now}
+	// The offline pilot shares the managed controller's journal and limits.
+	if mode == "clone" || mode == "start" {
+		path := filepath.Join(data, "setup.db")
+		if _, err := os.Stat(path); err == nil {
+			setup, err := sql.Open("sqlite", path)
+			if err != nil {
+				return nil, err
+			}
+			defer setup.Close()
+			var raw []byte
+			err = setup.QueryRowContext(ctx, "SELECT body FROM managed_config WHERE id=1").Scan(&raw)
+			if err == nil {
+				managed, err := loadManagedConfig(raw)
+				if err != nil {
+					return nil, err
+				}
+				journal.Budgets = managed.ClusterBudgets
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
 	return executePilot(ctx, journal, client, cfg, data, mode, approval, "", 1, 15*time.Minute)
 }
 

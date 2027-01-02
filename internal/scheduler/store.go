@@ -41,6 +41,9 @@ var vmIdleSchema string
 //go:embed 010_guest_access.sql
 var guestAccessSchema string
 
+//go:embed 011_guest_cache.sql
+var guestCacheSchema string
+
 type phase string
 
 const (

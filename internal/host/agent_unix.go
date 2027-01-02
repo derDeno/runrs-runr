@@ -238,6 +238,10 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 	if err != nil {
 		return false, err
 	}
+	if native, ok := backend.(interface{ workspaceReady([]Status) bool }); ok && !native.workspaceReady(statuses) {
+		snapshot.Profiles = nil
+		snapshot.ToolchainError = nativeCleanupPending
+	}
 	var response Reply
 	report := Poll{Version: Version, Resources: snapshot, Statuses: statuses,
 		Inventory: &Inventory{Agent: buildinfo.Current(), Runners: snapshot.runnerBuilds, UniversalLinux: snapshot.OS == "linux", CacheSupported: snapshot.OS == "linux", CacheFallback: snapshot.cacheFallback}}
@@ -275,6 +279,9 @@ func runCycle(ctx context.Context, client hostClient, transport *http.Client, ba
 		*lastMaintenance = time.Time{}
 	}
 	if response.Assignment != nil {
+		if !report.permits(*response.Assignment) {
+			return false, errors.New("host cannot accept a new runner")
+		}
 		current, err := backend.report(ctx, exec.profiles)
 		if err != nil {
 			return false, err

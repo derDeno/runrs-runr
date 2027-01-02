@@ -1,0 +1,221 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/derDeno/runrs-runr/internal/bootstrap"
+	"github.com/derDeno/runrs-runr/internal/control"
+	"github.com/derDeno/runrs-runr/internal/host"
+	"github.com/derDeno/runrs-runr/internal/provider"
+	"github.com/derDeno/runrs-runr/internal/provider/libvirt"
+	"github.com/derDeno/runrs-runr/internal/provider/simulation"
+)
+
+func (f kvmFixture) Spec() provider.Spec {
+	c, _ := libvirt.New(f.machine)
+	return c.Spec()
+}
+func (f kvmFixture) VerifyTemplate(context.Context) error { return nil }
+func (f kvmFixture) Identity(context.Context, provider.InstanceRequest) (bootstrap.Identity, error) {
+	return bootstrap.Identity{}, bootstrap.ErrIdentity
+}
+
+func TestWebLibvirtScaling(t *testing.T) {
+	t.Run("local", func(t *testing.T) { webKVM(t, false) })
+	t.Run("SSH", func(t *testing.T) { webKVM(t, true) })
+}
+func webKVM(t *testing.T, remote bool) {
+	ctx := t.Context()
+	m := webPoolServer(t, true)
+	registry, e := host.OpenRegistry(ctx, filepath.Join(m.data, "hosts.db"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer registry.Close()
+	m.registry = registry
+	root, err := os.MkdirTemp("/tmp", "rr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"templates", "pools"} {
+		if err = os.Mkdir(filepath.Join(root, dir), 0750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = os.WriteFile(filepath.Join(root, "templates", "linux.raw"), make([]byte, 512), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var clusters sync.Map
+	m.kvmOpen = func(cfg libvirt.Config) (localVM, error) {
+		c, _ := clusters.LoadOrStore(cfg.UUID, simulation.New(simulation.Config{Node: cfg.Node, Storage: cfg.Directory, ResourcePool: cfg.Pool}, time.Now))
+		return kvmFixture{c.(*simulation.Cluster), cfg}, nil
+	}
+	call := func(action, name string, version int, fields url.Values, want error) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/admin/configuration", nil)
+		r.PostForm = url.Values{"action": {"infra-" + action}, "name": {name}, "version": {strconv.Itoa(version)}, "revision": {strconv.Itoa(m.revision)}, "infra_revision": {strconv.Itoa(m.config.InfraRevision)}}
+		for k, v := range fields {
+			r.PostForm[k] = v
+		}
+		if err := m.change(httptest.NewRecorder(), r); err != want {
+			t.Fatalf("%s: %v, want %v", action, err, want)
+		}
+	}
+	fields := url.Values{"template": {"linux"}, "node": {"kvm01"}, "bridge": {"isolated"}, "disk_limit": {"64"}, "agent_version": {"devel"}, "runner_version": {"2.339.1"}, "sha256": {strings.Repeat("a", 64)}}
+	t.Setenv("RUNRS_LIBVIRT_ROOT", "")
+	call("provider-libvirt", "kvm", 0, fields, errVMInvalid)
+	if remote {
+		setupKVMSSH(t, root, &managedServer{kvmOpen: m.kvmOpen})
+		m.kvmOpen = nil
+		fields.Set("remote", "missing")
+		call("provider-libvirt", "kvm", 0, fields, errVMInvalid)
+		fields.Set("remote", "lab")
+	} else {
+		t.Setenv("RUNRS_LIBVIRT_ROOT", root)
+	}
+	fields.Set("template", "../secret")
+	call("provider-libvirt", "kvm", 0, fields, errVMInvalid)
+	fields.Set("template", "linux")
+	call("provider-libvirt", "kvm", 0, fields, nil)
+	p := m.config.Providers["kvm"]
+	scope := p.Scope
+	if remote && (!strings.HasPrefix(scope, remoteScopePrefix) || p.RemotePin == "") {
+		t.Fatal("unbound remote")
+	}
+	call("provider-approve", "kvm", 1, nil, errVMProvider)
+	call("provider-check", "kvm", 1, nil, nil)
+	call("provider-approve", "kvm", 1, nil, nil)
+	call("budget", "kvm", 1, url.Values{"instances": {"2"}, "creating": {"2"}, "cpus": {"4"}, "memory": {"8192"}, "disk": {"64"}, "ips": {"2"}}, nil)
+	form := url.Values{"provider": {"kvm"}, "installation": {"100"}, "group": {"10"}, "label": {"rr-vm-local"}, "cores": {"2"}, "memory": {"4096"}, "disk": {"32"}, "max_instances": {"3"}, "max_creating": {"2"}, "min_ready": {"1"}, "idle_seconds": {"60"}, "clone_seconds": {"900"}, "priority": {"60"}}
+	call("preview", "medium", 0, form, errVMInvalid)
+	form.Set("automatic", "yes")
+	call("preview", "medium", 0, form, nil)
+	call("activate", "medium", 1, nil, nil)
+	if err = m.policy.Change(ctx, control.Audit{Actor: "admin", Action: "resume"}, func(s *control.Settings) error { s.StartsPaused = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	a := m.active.Load()
+	groups := m.scaleGroups(a)
+	if len(groups[scope]) != 1 {
+		t.Fatal("missing local worker", groups)
+	}
+	worker := groups[scope][0]
+	if err = worker.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list := func() []scaleMember {
+		items, err := members(ctx, a.clones, "medium")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	if rows := list(); len(rows) != 1 || rows[0].state != "prepared" {
+		t.Fatal("warm clone", rows)
+	}
+	// The last step of a synchronous clone may have been lost. Recover
+	// the existing UUID without copying or sending a second creation request.
+	first := list()[0]
+	if _, err = a.clones.DB.ExecContext(ctx, "UPDATE vm_operations SET result=NULL,finished_at=NULL WHERE instance_id=?", first.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.clones.DB.ExecContext(ctx, "UPDATE vm_instances SET state='cloning',guest_uuid=NULL,pilot_digest='',pilot_volume='' WHERE instance_id=?", first.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := worker.inspect(ctx, true); ok {
+		t.Fatal("restore released with unfinished clone")
+	}
+	if entries, ok := worker.inspect(ctx, false); !ok {
+		t.Fatal("completed local copy not recognized", entries)
+	}
+	if err = worker.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); len(got) != 1 || got[0].id != first.id || got[0].state != "prepared" {
+		t.Fatal("did not recover copy", got)
+	}
+	if err = worker.balance(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	rows := list()
+	if len(rows) != 2 || rows[0].external == rows[1].external {
+		t.Fatal("expected 2 unique UUIDs", rows)
+	}
+	if entries, ok := worker.inspect(ctx, true); !ok || len(entries) != 2 {
+		t.Fatal("recovery", entries)
+	}
+	if used, err := a.clones.ClusterUsage(ctx, scope); err != nil || used.CPUs != 4 || used.Instances != 2 {
+		t.Fatal("budget", used, err)
+	}
+	for _, row := range rows {
+		if row.state != "running" {
+			continue
+		}
+		job, e := a.clones.Pilot(ctx, row.id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = registry.BindGuest(ctx, row.id, 1, job.RequestID, bootstrap.Identity{UUID: row.external, Key: make([]byte, 32)}, time.Now().Add(time.Minute))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = worker.step(ctx, row, "run"); e != nil {
+			t.Fatal(e)
+		}
+		latest, e := a.clones.Pilot(ctx, row.id)
+		if e != nil || latest.State != "stopped" {
+			t.Fatal("reused an old guest binding", latest.State, e)
+		}
+	}
+	raw, _ := json.Marshal(m.infrastructure(ctx))
+	if strings.Contains(string(raw), root) || remote && (strings.Contains(string(raw), p.RemotePin) || strings.Contains(string(raw), "127.0.0.1") || strings.Contains(string(raw), "ssh-ed25519")) {
+		t.Fatal("storage root exposed")
+	}
+	call("pause", "medium", 2, nil, nil)
+	if err = worker.guard(ctx); err == nil {
+		t.Fatal("stale worker after pause")
+	}
+	if len(m.scaleGroups(a)) != 0 {
+		t.Fatal("paused worker active")
+	}
+	call("drain", "medium", 3, nil, nil)
+	worker = m.scaleGroups(a)[scope][0]
+	for range 4 {
+		if err = worker.tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows = list(); len(rows) != 0 {
+		t.Fatal("drain", rows)
+	}
+	orphan := filepath.Join(root, "pools", "medium", "untracked.raw")
+	if err = os.WriteFile(orphan, []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := worker.inspect(ctx, true); ok {
+		t.Fatal("ignored foreign disk")
+	}
+	call("activate", "medium", 4, nil, errLocalCheck)
+	if _, err = os.Stat(orphan); err != nil {
+		t.Fatal(err)
+	}
+	call("provider-lock", "kvm", 1, nil, nil)
+	if len(m.scaleGroups(a)) != 0 {
+		t.Fatal("locked provider active")
+	}
+}

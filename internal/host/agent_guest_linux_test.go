@@ -169,3 +169,77 @@ func TestGuestLostConnection(t *testing.T) {
 		t.Fatal("process group not stopped")
 	}
 }
+
+func TestGuestCacheEnvironment(t *testing.T) {
+	for _, mode := range []string{"off", "preferred", "required"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "bin"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			script := `#!/bin/sh
+[ -z "$PLAYWRIGHT_DOWNLOAD_HOST$NODE_EXTRA_CA_CERTS$RUNRS_CACHE_TOKEN$NPM_CONFIG_REGISTRY" ] || exit 2
+[ "$ACTIONS_RUNNER_INPUT_JITCONFIG" = dGVzdA== ] || exit 3
+echo launched > result
+`
+			if err := os.WriteFile(filepath.Join(dir, "bin", "Runner.Listener"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"PLAYWRIGHT_DOWNLOAD_HOST", "NODE_EXTRA_CA_CERTS", "RUNRS_CACHE_TOKEN", "NPM_CONFIG_REGISTRY"} {
+				t.Setenv(key, "private")
+			}
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			done := make(chan error, 1)
+			go func() { done <- runGuestSession(t.Context(), client, GuestManifest{RunnerDir: dir}) }()
+			stream := NewGuestStream(server)
+			receive := func() GuestReport {
+				t.Helper()
+				var p GuestReport
+				if err := stream.Receive(&p, 6*time.Second); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			send := func(r GuestReply) {
+				t.Helper()
+				if err := stream.Send(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			receive()
+			if mode != "off" {
+				srv := httptest.NewTLSServer(nil)
+				srv.Close()
+				send(GuestReply{Cache: &GuestCachePolicy{Mode: mode, Origin: srv.URL}})
+				if report := receive(); report.CacheResult != GuestUnavailable || report.ID != "" {
+					t.Fatal(report)
+				}
+			}
+			a := Assignment{ID: "rr-test", Profile: "general", Action: Prepare}
+			send(GuestReply{Assignment: &a})
+			if mode == "required" {
+				if err := <-done; err == nil {
+					t.Fatal("accepted preparation without a verified source")
+				}
+				return
+			}
+			if p := receive(); p.Phase != Prepared || p.CacheResult != "" {
+				t.Fatal(p)
+			}
+			a.Action, a.JIT = Start, "dGVzdA=="
+			send(GuestReply{Assignment: &a})
+			if p := receive(); p.Phase != Exited || p.ExitCode != 0 {
+				t.Fatal(p)
+			}
+			send(GuestReply{Finished: true})
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "result")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

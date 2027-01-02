@@ -13,6 +13,7 @@ import (
 )
 
 type Clones struct {
+	Budgets   map[string]Budget
 	DB        *sql.DB
 	Providers provider.Registry
 	Now       func() time.Time
@@ -94,6 +95,21 @@ func (c Clones) record(ctx context.Context, job Clone, plan []byte) error {
 		return err
 	}
 	defer tx.Rollback()
+	if plan != nil {
+		if b, ok := c.Budgets[job.Connection.ClusterScope]; ok {
+			used, err := clusterUsage(ctx, tx, job.Connection.ClusterScope)
+			if err != nil {
+				return err
+			}
+			resources, err := plannedResources(plan)
+			if err != nil {
+				return err
+			}
+			if !b.fits(used, resources) {
+				return provider.ErrCapacity
+			}
+		}
+	}
 	if job.AutomaticPool != nil {
 		if plan == nil {
 			return provider.ErrInvalid

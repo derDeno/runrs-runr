@@ -75,6 +75,7 @@ function openApproval(name: string) {
           <tr v-for="host in page.Hosts" :key="host.name">
             <td>
               <strong>{{ host.name }}</strong>
+              <small>{{ t('Self-managed') }}</small>
               <small v-if="host.report">
                 {{ host.report.resources.os }} / {{ host.report.resources.arch }}
               </small>
@@ -99,6 +100,9 @@ function openApproval(name: string) {
                 <time :datetime="host.enrollment_expires">
                   {{ new Date(host.enrollment_expires).toLocaleTimeString(ui.lang) }}
                 </time>
+              </small>
+              <small v-if="host.CleanupBlocked" role="status">
+                {{ t('New jobs blocked until cleanup is confirmed.') }}
               </small>
               <small v-if="host.Draining">{{ t('Draining') }}</small>
               <small v-if="host.AgentUpdate">{{ t(host.AgentUpdate) }}</small>

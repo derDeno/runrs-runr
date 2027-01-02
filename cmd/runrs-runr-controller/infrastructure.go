@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +35,8 @@ var (
 
 // Only this projection can reach the browser. The token lives outside setup.db.
 type vmDetails struct {
+	Remote                                              string `json:",omitempty"`
+	Kind                                                string `json:",omitempty"`
 	ACLTokenID                                          string
 	Name, Endpoint, TokenID, Scope, Version             string
 	Node, Storage, Bridge, ResourcePool                 string
@@ -46,11 +50,15 @@ type vmDetails struct {
 }
 
 type vmProvider struct {
+	RemotePin string `json:",omitempty"`
 	vmDetails
 	SecretRef, ACLSecretRef, CA string
+	LocalRoot                   string `json:",omitempty"`
 }
 
 type vmInstance struct {
+	CacheMode, CacheResult, CacheDecision, TemplateRevision              string
+	CacheCheckedAt, PoolRevision                                         int64
 	AccessPending                                                        bool
 	Progress                                                             string
 	CloneMS, StartMS, JITMS, DeleteMS, PendingMS                         *int64
@@ -60,19 +68,41 @@ type vmInstance struct {
 }
 
 type vmView struct {
-	Revision  int
-	Providers map[string]vmDetails
-	Pools     map[string]pool.Config
-	Versions  map[string]int
-	Instances []vmInstance
+	LibvirtRemotes   map[string]string
+	LibvirtAvailable bool
+	Budgets, Usage   map[string]pool.Budget
+	Recovery         map[string][]recoveryEntry
+	Review           *restoreReview
+	Retrying         []string
+	Revision         int
+	Providers        map[string]vmDetails
+	Pools            map[string]pool.Config
+	Versions         map[string]int
+	Instances        []vmInstance
 
 	RestoreLocked bool
 }
 
 func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 	v := &vmView{Revision: m.config.InfraRevision, Providers: map[string]vmDetails{}, Pools: map[string]pool.Config{}, Versions: map[string]int{}}
+	v.LibvirtAvailable = localRoot() != ""
+	v.LibvirtRemotes = map[string]string{}
+	for name, r := range kvmRemotes() {
+		v.LibvirtRemotes[name] = r.Node
+	}
+	v.Budgets = m.config.ClusterBudgets
+	v.Usage = map[string]pool.Budget{}
+	v.Recovery = maps.Clone(m.recovery)
+	v.Review = m.review
+	for name := range m.retries {
+		v.Retrying = append(v.Retrying, name)
+	}
+	sort.Strings(v.Retrying)
 	for name, p := range m.config.Providers {
 		v.Providers[name] = p.vmDetails
+		if a := m.active.Load(); a != nil && a.clones == nil {
+			v.Usage[p.Scope] = pool.Budget{}
+		}
 	}
 	for name, history := range m.config.Pools {
 		v.Pools[name] = history[len(history)-1]
@@ -82,7 +112,17 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 	v.RestoreLocked = err != nil || policy.ProviderRestoreLock
 
 	if a := m.active.Load(); a != nil && a.clones != nil {
-		rows, err := a.clones.DB.QueryContext(ctx, `SELECT i.instance_id,i.pool_id,i.provider_id,i.node,i.external_id,i.state,i.generation,i.consumed_at IS NOT NULL,
+		for _, p := range m.config.Providers {
+			if _, ok := v.Usage[p.Scope]; ok {
+				continue
+			}
+			used, e := a.clones.ClusterUsage(ctx, p.Scope)
+			if e != nil {
+				continue
+			}
+			v.Usage[p.Scope] = used
+		}
+		rows, err := a.clones.DB.QueryContext(ctx, `SELECT i.cache_mode,i.cache_result,i.cache_decision,coalesce(i.cache_checked_at,0),i.pool_revision,i.template_revision,i.instance_id,i.pool_id,i.provider_id,i.node,i.external_id,i.state,i.generation,i.consumed_at IS NOT NULL,
  o.started_at,coalesce(i.last_seen,0),coalesce(op.action,''),op.request_id IS NOT NULL,coalesce(r.id,''),coalesce(r.phase,''),coalesce(r.runner_id,0),coalesce(r.actual_job,0),
  CASE WHEN o.result='verified' THEN o.finished_at-o.started_at END,
  (SELECT finished_at-started_at FROM vm_operations WHERE instance_id=i.instance_id AND action='pilot-start' AND result='verified' ORDER BY started_at DESC LIMIT 1),
@@ -101,11 +141,11 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 		defer rows.Close()
 		for rows.Next() {
 			var i vmInstance
-			if rows.Scan(&i.ID, &i.Pool, &i.Provider, &i.Node, &i.ExternalID, &i.State, &i.Generation, &i.Consumed, &i.Created, &i.Seen, &i.Task, &i.Pending, &i.Assignment, &i.Phase, &i.Runner, &i.Job, &i.CloneMS, &i.StartMS, &i.JITMS, &i.DeleteMS, &i.PendingMS, &i.AccessPending) != nil {
+			if rows.Scan(&i.CacheMode, &i.CacheResult, &i.CacheDecision, &i.CacheCheckedAt, &i.PoolRevision, &i.TemplateRevision, &i.ID, &i.Pool, &i.Provider, &i.Node, &i.ExternalID, &i.State, &i.Generation, &i.Consumed, &i.Created, &i.Seen, &i.Task, &i.Pending, &i.Assignment, &i.Phase, &i.Runner, &i.Job, &i.CloneMS, &i.StartMS, &i.JITMS, &i.DeleteMS, &i.PendingMS, &i.AccessPending) != nil {
 				v.RestoreLocked = true
 				break
 			}
-			if current, ok := m.config.Pools.Current(i.Pool); ok && current.Kind == "proxmox" && (current.InstanceID == i.ID || current.Automatic) {
+			if current, ok := m.config.Pools.Current(i.Pool); ok && current.ManagedVM() && (current.InstanceID == i.ID || current.Automatic) {
 				i.Provider = current.Connection.ID
 			}
 			if g := m.guests[i.ID]; g != nil {
@@ -122,10 +162,13 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 }
 
 func (p vmProvider) matches(c pool.Config) bool {
+	if (p.Kind == "libvirt") != (c.Kind == "libvirt") {
+		return false
+	}
 	return p.Name == c.Connection.ID && p.Scope == c.Connection.ClusterScope && p.Approved &&
 		p.Checked && !p.Locked && p.Revision == c.ProviderRevision && p.Digest == c.TemplateRevision &&
 		p.TemplateID == c.TemplateID && p.VMID == c.VMID && c.LastVMID() <= max(p.VMID, p.LastVMID) && p.Node == c.Node && p.Storage == c.Storage &&
-		p.ResourcePool == c.ResourcePool && p.Bridge == c.Resources.Network && p.VLAN == c.VLAN &&
+		(p.Kind == "libvirt" || p.ResourcePool == c.ResourcePool) && p.Bridge == c.Resources.Network && p.VLAN == c.VLAN &&
 		int64(c.Resources.DiskGiB) >= p.TemplateGiB && c.Resources.DiskGiB <= p.DiskGiB
 }
 
@@ -229,6 +272,9 @@ func numberField(r *http.Request, key string) int {
 
 func (m *managedServer) saveProvider(r *http.Request, next *managedConfig, name string) error {
 	old := next.Providers[name]
+	if old.Kind == "libvirt" || (value(r, "scope") == localScope || strings.HasPrefix(value(r, "scope"), remoteScopePrefix)) && old.Scope != value(r, "scope") {
+		return errVMInvalid
+	}
 	p := vmProvider{vmDetails: vmDetails{Name: name, Endpoint: value(r, "endpoint"),
 		TokenID: value(r, "token_id"), Scope: value(r, "scope"), Version: value(r, "pve_version"),
 		Node: value(r, "node"), Storage: value(r, "storage"), ResourcePool: value(r, "resource_pool"),
@@ -352,7 +398,7 @@ func (m *managedServer) livePool(ctx context.Context, id string) bool {
 func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name string) error {
 	p := next.Providers[value(r, "provider")]
 	old, exists := next.Pools.Current(name)
-	if exists && (old.Kind != "proxmox" || old.Enabled || m.livePool(r.Context(), name)) {
+	if exists && (!old.ManagedVM() || (old.Kind == "libvirt") != (p.Kind == "libvirt") || old.Enabled || m.livePool(r.Context(), name)) {
 		return errVMBusy
 	}
 	cfg := pool.Config{Version: 1, Kind: "proxmox", Connection: provider.Connection{ID: p.Name,
@@ -364,10 +410,24 @@ func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name s
 		Label: value(r, "label"), MaxInstances: numberField(r, "max_instances"),
 		MaxCreating: numberField(r, "max_creating"), MinReady: numberField(r, "min_ready"),
 		CloneSeconds: numberField(r, "clone_seconds"), InstanceID: "vm-" + strings.ToLower(rand.Text())}
+	if value(r, "priority") != "" {
+		cfg.Priority = numberField(r, "priority")
+		if cfg.Priority < 0 || cfg.Priority > 100 {
+			return errVMInvalid
+		}
+	}
 	if value(r, "automatic") == "yes" {
 		cfg.Automatic = true
 		cfg.VMIDEnd = max(p.VMID, p.LastVMID)
 		cfg.IdleSeconds = numberField(r, "idle_seconds")
+	}
+	if p.Kind == "libvirt" {
+		cfg.Kind = "libvirt"
+		cfg.ResourcePool = name
+		cfg.InstanceID = ""
+		if !strings.HasPrefix(cfg.Label, "rr-vm-") {
+			return errVMRoute
+		}
 	}
 	if !cfg.ValidLimits() {
 		return errVMInvalid
@@ -384,14 +444,21 @@ func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name s
 	if err := next.routeAllowed(name, cfg); err != nil {
 		return err
 	}
-	plan, err := m.checkVM(r.Context(), p, cfg)
-	if err != nil {
-		return err
+	if cfg.Kind == "libvirt" {
+		if _, err := m.checkLocal(r.Context(), p, name, cfg.Resources); err != nil {
+			return err
+		}
+		cfg.Approval = localApproval(p, cfg)
+	} else {
+		plan, err := m.checkVM(r.Context(), p, cfg)
+		if err != nil {
+			return err
+		}
+		if plan.Template.Digest != p.Digest {
+			return errVMProvider
+		}
+		cfg.Approval = plan.Approval()
 	}
-	if plan.Template.Digest != p.Digest {
-		return errVMProvider
-	}
-	cfg.Approval = plan.Approval()
 	if next.Pools == nil {
 		next.Pools = pool.Catalog{}
 	}
@@ -438,6 +505,9 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		_, err := w.Write(m.config.CACert)
 		return err
 	}
+	if action == "infra-review" || action == "infra-release" {
+		return m.reviewRestore(w, r, action)
+	}
 	if !setupName.MatchString(name) || numberField(r, "infra_revision") != m.config.InfraRevision {
 		return errVMConflict
 	}
@@ -449,7 +519,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	p := next.Providers[name]
 	item, exists := next.Pools.Current(name)
 	version := len(next.Pools[name])
-	if strings.HasPrefix(action, "infra-provider") {
+	if strings.HasPrefix(action, "infra-provider") || action == "infra-budget" {
 		version = p.Revision
 	}
 	if numberField(r, "version") != version {
@@ -457,10 +527,14 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	}
 	allowed := " action name revision version infra_revision csrf "
 	switch action {
+	case "infra-provider-libvirt":
+		allowed += "remote node template sha256 bridge disk_limit runner_version agent_version "
 	case "infra-provider":
 		allowed += "endpoint token_id token acl_token_id acl_token scope pve_version node storage resource_pool bridge vlan template_id vmid last_vmid disk_limit arch runner_version agent_version ca system_ca "
+	case "infra-budget":
+		allowed += "instances creating cpus memory disk ips "
 	case "infra-preview":
-		allowed += "provider installation group label cores memory disk max_instances max_creating min_ready automatic idle_seconds clone_seconds "
+		allowed += "priority provider installation group label cores memory disk max_instances max_creating min_ready automatic idle_seconds clone_seconds "
 	case "infra-machine":
 		allowed += "operation instance "
 	}
@@ -471,6 +545,21 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	}
 	stateOnly := false
 	switch action {
+	case "infra-budget":
+		if p.Name == "" {
+			return errVMInvalid
+		}
+		b := pool.Budget{Instances: numberField(r, "instances"), Creating: numberField(r, "creating"), CPUs: numberField(r, "cpus"), MemoryMiB: numberField(r, "memory"), DiskGiB: numberField(r, "disk"), IPs: numberField(r, "ips")}
+		if !b.Valid() {
+			return errVMInvalid
+		}
+		if next.ClusterBudgets == nil {
+			next.ClusterBudgets = map[string]pool.Budget{}
+		}
+		next.ClusterBudgets[p.Scope] = b
+		page = "budgets"
+	case "infra-provider-libvirt":
+		err = m.saveLocal(r, &next, name)
 	case "infra-provider":
 		err = m.saveProvider(r, &next, name)
 	case "infra-provider-check", "infra-provider-approve":
@@ -480,18 +569,26 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		if action == "infra-provider-approve" && !p.Checked {
 			return errVMProvider
 		}
-		plan, checkErr := m.checkVM(r.Context(), p, pool.Config{InstanceID: "probe", Resources: provider.Resources{DiskGiB: p.DiskGiB}})
-		if checkErr != nil {
-			return checkErr
-		}
-		if p.Checked && p.Digest != plan.Template.Digest {
-			return errors.New("Template changed. Save the provider again and repeat verification.")
+		if p.Kind == "libvirt" {
+			size, e := m.checkLocal(r.Context(), p, "", provider.Resources{CPUs: 1, MemoryMiB: 512, DiskGiB: p.DiskGiB, Network: p.Bridge})
+			if e != nil {
+				return e
+			}
+			p.TemplateGiB = size
+		} else {
+			plan, checkErr := m.checkVM(r.Context(), p, pool.Config{InstanceID: "probe", Resources: provider.Resources{DiskGiB: p.DiskGiB}})
+			if checkErr != nil {
+				return checkErr
+			}
+			if p.Checked && p.Digest != plan.Template.Digest {
+				return errors.New("Template changed. Save the provider again and repeat verification.")
+			}
+			p.Permissions = plan.Permissions
+			p.Digest = plan.Template.Digest
+			p.TemplateGiB = (plan.Template.DiskBytes + (1 << 30) - 1) >> 30
 		}
 		p.Checked = true
-		p.Permissions = plan.Permissions
 		p.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-		p.Digest = plan.Template.Digest
-		p.TemplateGiB = (plan.Template.DiskBytes + (1 << 30) - 1) >> 30
 		if action == "infra-provider-approve" {
 			p.Approved = true
 		}
@@ -505,7 +602,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		next.Providers[name] = p
 		for id, history := range next.Pools {
 			pool := history[len(history)-1]
-			if pool.Kind == "proxmox" && pool.Connection.ID == name && pool.Enabled {
+			if pool.ManagedVM() && pool.Connection.ID == name && pool.Enabled {
 				pool.Enabled = false
 				next.Pools[id] = append(history, pool)
 			}
@@ -516,7 +613,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		err = m.saveWebPool(r, &next, name)
 	case "infra-activate", "infra-pause", "infra-drain":
 		page = "pools"
-		if !exists || item.Kind != "proxmox" {
+		if !exists || !item.ManagedVM() {
 			return errVMConflict
 		}
 		if action == "infra-activate" {
@@ -545,7 +642,14 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 			if err != nil || m.externalVMCall(func() error { return gh.VerifyGroup(r.Context(), item.Installation) }) != nil {
 				return errVMRoute
 			}
-			if !m.livePool(r.Context(), name) {
+			if item.Kind == "libvirt" {
+				if item.Approval != localApproval(target, item) {
+					return errVMConflict
+				}
+				if _, err := m.checkLocal(r.Context(), target, name, item.Resources); err != nil {
+					return err
+				}
+			} else if !m.livePool(r.Context(), name) {
 				plan, err := m.checkVM(r.Context(), target, item)
 				if err != nil {
 					return err
@@ -562,6 +666,15 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		next.Pools[name] = append(next.Pools[name], item)
 		stateOnly = true
 	case "infra-machine":
+		if item.Kind == "libvirt" {
+			g := m.guests[value(r, "instance")]
+			if value(r, "operation") != "cancel" || g == nil || g.pool != name || g.finished() {
+				return errVMConflict
+			}
+			g.cancel()
+			webui.Navigate(w, "/admin/configuration?section=infrastructure&tab=instances&notice=saved")
+			return nil
+		}
 		if item.Automatic {
 			if item.Draining && value(r, "operation") != "cancel" {
 				return errVMConflict

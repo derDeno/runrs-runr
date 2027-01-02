@@ -234,7 +234,7 @@ func (e *executor) accept(ctx context.Context, command Assignment, resources Res
 	switch {
 	case !allowed:
 		status.Reason = "profile is not allowed"
-	case resources.OS == "darwin" && (!slices.Contains(resources.Profiles, command.Profile) || !slices.Contains(resources.Installations, command.InstallationID)):
+	case resources.OS == "darwin" && (command.Profile != "macos" || resources.ToolchainError != "" || !slices.Contains(resources.Profiles, command.Profile) || !slices.Contains(resources.Installations, command.InstallationID)):
 		status.Reason = "native toolchain or installation account unavailable"
 	case profile.NeedsStorage() && command.InstallationID <= 0:
 		status.Reason = "managed cache requires a GitHub installation"
@@ -297,7 +297,7 @@ func (e *executor) accept(ctx context.Context, command Assignment, resources Res
 }
 
 func (e *executor) fits(ctx context.Context, command Assignment, profile Profile, resources Resources, diskPath string) (string, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT profile, phase FROM tasks WHERE id != ? AND phase NOT IN ('cleaned','rejected')`, command.ID)
+	rows, err := e.db.QueryContext(ctx, `SELECT profile, phase, reason FROM tasks WHERE id != ? AND phase NOT IN ('cleaned','rejected')`, command.ID)
 	if err != nil {
 		return "", err
 	}
@@ -305,9 +305,15 @@ func (e *executor) fits(ctx context.Context, command Assignment, profile Profile
 	count, cpu, memory, pendingMemory, pendingDisk := 0, profile.CPUs, profile.MemoryBytes, profile.MemoryBytes, profile.MinFreeBytes
 	same := 0
 	for rows.Next() {
-		var name, phase string
-		if err := rows.Scan(&name, &phase); err != nil {
+		var name, phase, reason string
+		if err := rows.Scan(&name, &phase, &reason); err != nil {
 			return "", err
+		}
+		if (Status{Phase: phase, Reason: reason}).cleanupBlocked() {
+			return "host cleanup not confirmed", nil
+		}
+		if resources.OS == "darwin" {
+			return "host slots are occupied", nil
 		}
 		if name == command.Profile {
 			same++

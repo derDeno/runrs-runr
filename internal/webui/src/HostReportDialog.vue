@@ -9,6 +9,7 @@ defineEmits<{ close: [] }>()
 </script>
 <template>
   <SettingsDialog v-if="host.report" :title="t('Details') + ' (' + host.name + ')'" @close="$emit('close')">
+    <p v-if="host.CleanupBlocked" role="status">{{ t('New jobs blocked until cleanup is confirmed.') }}</p>
     <HostReport
       :report="host.report"
       :runner-report-fresh="host.Fresh && host.RunnerReportFresh"

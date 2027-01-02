@@ -299,6 +299,8 @@ The [pilot guide](docs/universelle-runner-und-cache.md#pilotbetrieb-für-phase-3
 
 In **Settings → Central cache**, enter the runner-facing HTTPS origin and select **Preferred** on the pilot hosts. Update the agent first, then apply the host profile update and check the reported origin. The agent sets `PLAYWRIGHT_DOWNLOAD_HOST` only after a successful health check. Project-level environment variables can override it. Install Playwright's system dependencies separately. The cache does not handle private registries, Docker builds or separate job containers.
 
+For native Linux guests, set a separate Playwright policy for each Proxmox pool on the same page. **Off** is the default. **Preferred** permits direct downloads during temporary outages. **Required** blocks registration if the check fails. Update the agent in the VM template before enabling either mode. See the [guest cache guide](docs/cache-pilot.md#native-linux-gäste).
+
 For opt-in npm, Ubuntu APT, PyPI and Node.js downloads, see the [source configuration and pilot measurements](docs/cache-pilot.md). Each source requires an explicit catalog entry and workflow configuration. Leave private registries and project credentials out of these probes.
 
 ## Prepare Linux client images
@@ -317,7 +319,7 @@ Linux and General support amd64 and arm64. Use Android on Linux amd64. Setup, Do
 
 ## General and Android profiles
 
-See the [local migration guide](docs/profilmigration.md) for profile selection, prerequisites and rollback. The manual [General comparison](examples/pilot-general-migration.yml) and [Flutter Android check](examples/pilot-android-migration.yml) are examples only.
+See the [local migration guide](docs/profilmigration.md) for profile selection, prerequisites and rollback. For VM pools, use the manual [single-job VM comparison](examples/pilot-vm-migration.yml) and [retirement evidence checklist](docs/profilmigration.md#phase-8--von-containern-zu-vm-pools). The manual [General comparison](examples/pilot-general-migration.yml) and [Flutter Android check](examples/pilot-android-migration.yml) are examples only.
 
 To build the images from source, run the following on a Linux Docker host and use the resulting tags in the agent settings. The Android image targets Linux x64 and accepts the Android SDK licenses during the build.
 
@@ -429,6 +431,14 @@ Use a Mac with Apple silicon. Each Mac serves one `macos` assignment at a time a
 
 Each job has its own home, temp directory and working tree. Pub downloads and SwiftPM caches persist per installation and toolchain cache version. Pass `-clonedSourcePackagesDirPath "$RUNRS_RUNR_SWIFT_PACKAGES"` and `-derivedDataPath "$RUNRS_RUNR_DERIVED_DATA"` when calling `xcodebuild` directly. Use `$RUNRS_RUNR_KEYCHAIN` for job-scoped keychain files. Job cleanup removes the private home including those keychain files and derived build data. Bump `cache_version` when changing the toolchain. Drain the Mac and let the job finish before changing the account mappings or service directories.
 
+Self-managed hosts keep their persistent agent alongside VM pools. An unresolved runner state or failed cleanup blocks new assignments across all slots on that host. See [host isolation and cleanup recovery (German)](docs/selbst-verwaltete-hosts.md).
+
+## Additional VM pilots
+
+The managed controller supports [local and remote libvirt/KVM pools](docs/libvirt-pilot.md#webverwaltung-und-automatische-skalierung) alongside Proxmox. On a Linux KVM host with virsh, set `RUNRS_LIBVIRT_ROOT` to a dedicated directory containing `templates` and `pools`. For [remote hosts](docs/libvirt-pilot.md#remote-kvm-über-ssh), set `RUNRS_LIBVIRT_REMOTES` on the controller and run the same controller binary as a restricted SSH helper on each host. Check and approve the RAW template in Infrastructure before enabling automatic scaling.
+
+The separate CLI pilot runs one explicitly approved Linux VM in its own controller process. It requires a dedicated state directory, GitHub installation, label and guest network. Start with the [example plan](examples/libvirt-pilot.json). The [virtual Mac evaluation](docs/virtuelle-macs.md) is a test plan for Apple hardware. Existing physical Mac hosts remain available.
+
 ## Back up and restore controller state
 
 Stop the controller and finish open `hostctl` commands before taking a snapshot. `statectl` refuses an in-use volume or an existing backup file. The archive contains the SQLite databases, including managed configuration and secrets from browser setup. For file-based deployments, preserve deployment configuration and key files separately using their existing access controls.
@@ -439,6 +449,8 @@ statectl -data=/restored-state restore /backups/controller.tar.gz
 ```
 
 Restore into an empty volume, then start the controller with the recovered volume and the matching configuration and keys. Restored state pauses new starts and invalidates stored host reports and pending invitations. Verify the fresh reports, runner registrations, and any access changes made since the backup in Administration before resuming starts. Keep agent state directories on their original hosts.
+
+For managed Proxmox pools, stop the previous controller and restore the matching provider secrets. Leave scheduling paused. Under **Infrastructure → Recovery**, check the inventory against Proxmox and GitHub, then release the restore lock. The controller checks again before allowing writes. Resume scheduling separately. See the [VM pool operations guide](docs/vm-pools-web.md#freigabe-nach-backup-restore).
 
 ## Build the web UI and run the tests
 

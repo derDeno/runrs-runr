@@ -231,6 +231,10 @@ func TestPilotLifecycle(t *testing.T) {
 			cfg := pveConfig{Endpoint: srv.URL, TokenID: token, TokenFile: "token", CAFile: "ca",
 				Target: proxmox.Target{Node: "n1", Bridge: "vmbr1", Storage: "local", Pool: "lab", TemplateID: 900, VMID: 301, DiskGiB: 32, Cores: 4, MemoryMiB: 8192},
 				Pilot:  proxmox.Pilot{Owner: "test", InstanceID: "vm1", TestedVersion: "9.1.1", ClusterScope: "a", FirstVMID: 300, LastVMID: 399}}
+			if scenario == "resume start" {
+				cfg.Pilot.Owner = "runrs"
+				cfg.Pilot.FirstVMID, cfg.Pilot.LastVMID = 301, 301
+			}
 			body, _ := json.Marshal(cfg)
 			for name, b := range map[string][]byte{"config": body, "token": []byte("pilot-secret"), "ca": ca} {
 				if err := os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
@@ -281,6 +285,7 @@ func TestPilotLifecycle(t *testing.T) {
 			if scenario == "resume start" {
 				run("start", "prepared", true)
 				run("start", "prepared", true)
+				testStartupTask(t, dir, plan, string(ca), srv.URL, id)
 				run("status", "running", false)
 			} else {
 				run("start", "running", false)
@@ -353,5 +358,59 @@ func seedPilot(t *testing.T, dir string, plan proxmox.Preview, uuid, volume, dig
 	clone.Volume, clone.Digest = volume, digest
 	if err = j.FinishPilot(t.Context(), clone, "cloned", uuid); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func testStartupTask(t *testing.T, dir string, plan proxmox.Preview, ca, endpoint string, id bootstrap.Identity) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := scheduler.OpenStore(ctx, filepath.Join(dir, "pilot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	registry, err := host.OpenRegistry(ctx, filepath.Join(dir, "hosts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	if err := os.MkdirAll(filepath.Join(dir, "provider-secrets"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "provider-secrets", "token"), []byte("pilot-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := vmProvider{SecretRef: "token", CA: ca, vmDetails: vmDetails{Scope: "a", Version: "9.1.1", TokenID: plan.TokenID, Endpoint: endpoint, Node: "n1", VMID: 301, TemplateID: 900, Storage: "local", ResourcePool: "lab", Bridge: "vmbr1"}}
+	item := pool.Config{VMID: 301, InstanceID: "vm1", Approval: plan.Approval(), Connection: provider.Connection{ClusterScope: "a"}, Resources: provider.Resources{CPUs: 4, MemoryMiB: 8192, DiskGiB: 32}}
+	j := &pool.Clones{DB: db, Now: time.Now}
+	w := realPool{name: "lab", item: item, p: p, m: &managedServer{registry: registry, data: dir}, a: &managedRuntime{clones: j}}
+	if entries, ok := w.inspect(ctx, false); ok || entries[0].Reason != "Recheck task status" {
+		t.Fatal(entries)
+	}
+	job, err := j.Pilot(ctx, "vm1")
+	if err != nil || job.State != "running" {
+		t.Fatal(job.State, err)
+	}
+	binding, err := registry.BindGuest(ctx, "vm1", 1, job.RequestID, id, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.InvalidateGuests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := registry.GuestActive(ctx, binding); err != nil || active {
+		t.Fatal(active, err)
+	}
+	if entries, ok := w.inspect(ctx, true); !ok || !entries[0].Bound {
+		t.Fatal(entries)
+	}
+	if job, err := j.Pilot(ctx, "vm1"); err != nil || job.Consumed {
+		t.Fatal("restore review consumed guest", err)
+	}
+	if entries, ok := w.inspect(ctx, false); !ok {
+		t.Fatal(entries)
+	}
+	if job, err := j.Pilot(ctx, "vm1"); err != nil || !job.Consumed {
+		t.Fatal("lost transport not retired", err)
 	}
 }

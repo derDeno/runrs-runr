@@ -131,3 +131,34 @@ func (c *cacheFixture) evictCache(_ context.Context, key string) error {
 	c.evicted = append(c.evicted, key)
 	return nil
 }
+
+func TestLocalCleanupBlocksAllSlots(t *testing.T) {
+	ctx := t.Context()
+	p := Profile{Parallel: 3}
+	e, err := openExecutor(ctx, filepath.Join(t.TempDir(), "tasks.db"), nil, map[string]Profile{"general": p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.db.Close()
+	e.parallel = 3
+	report := Poll{Resources: Resources{OS: "linux", Parallel: 3, CPUs: 4, Disks: []Disk{{Path: "/work", FreeBytes: 100}}}}
+	for _, old := range []Status{{Phase: Blocked}, {Phase: Exited, Reason: "cleanup not confirmed"}, {Phase: Cleaned}} {
+		old.ID, old.Profile = "old", "general"
+		if err := e.set(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		report.Statuses = []Status{old}
+		ready := old.Phase == Cleaned
+		a := Assignment{ID: "new", Profile: "general", Action: Prepare}
+		reason, err := e.fits(ctx, a, p, report.Resources, "/work")
+		if err != nil || (reason == "") != ready || report.Idle() != ready || report.permits(a) != ready {
+			t.Fatalf("%s: %q %v", old.Phase, reason, err)
+		}
+		for _, action := range []string{Start, Stop, Cancel} {
+			a.Action = action
+			if report.permits(a) != (ready || action != Start) {
+				t.Errorf("%s: unexpected permission for %s", old.Phase, action)
+			}
+		}
+	}
+}

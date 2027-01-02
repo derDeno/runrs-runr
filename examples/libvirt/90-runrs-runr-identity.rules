@@ -1,0 +1,1 @@
+SUBSYSTEM=="virtio-ports", ATTR{name}=="org.runrs.identity.0", OWNER="rrguest", MODE="0200"

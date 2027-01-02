@@ -63,6 +63,25 @@ func (c Clones) SavePilotTask(ctx context.Context, request string, ref provider.
 	return nil
 }
 
+// FinishLocalClone records a synchronous local copy without inventing a provider task.
+func (c Clones) FinishLocalClone(ctx context.Context, p PilotClone, uuid, providerID string, managed bool) error {
+	state := "cloned"
+	if managed {
+		state = "prepared"
+	}
+	if p.Task.ID != "" || p.Volume == "" || p.Digest == "" || uuid == "" || p.Generation != 1 {
+		return provider.ErrInvalid
+	}
+	var valid bool
+	if err := c.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM vm_instances JOIN vm_operations USING(instance_id,generation) WHERE provider_id=? AND instance_id=? AND external_id=? AND state='cloning' AND action='pilot-clone' AND request_id=? AND result IS NULL AND task_id IS NULL)`, providerID, p.InstanceID, uuid, p.RequestID).Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return provider.ErrConflict
+	}
+	return c.finish(ctx, pending{requestID: p.RequestID, volume: p.Volume, digest: p.Digest, expected: provider.Observation{Identity: provider.Identity{InstanceID: p.InstanceID, Generation: 1}}}, state, uuid)
+}
+
 func (c Clones) FinishPilot(ctx context.Context, p PilotClone, state, uuid string) error {
 	switch state {
 	case "cloned":
@@ -109,7 +128,27 @@ func (c Clones) BeginPilotAction(ctx context.Context, p PilotClone, action strin
 	request := rand.Text()
 	now := c.Now().UnixMilli()
 	digest := sha256.Sum256([]byte(strings.Join([]string{p.RequestID, action, p.UUID, p.Volume, p.Digest}, "\x00")))
-	result, err := c.DB.ExecContext(ctx, `INSERT INTO vm_operations
+	tx, err := c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if action == "start" && len(c.Budgets) > 0 {
+		var scope string
+		if err := tx.QueryRowContext(ctx, "SELECT cluster_scope FROM vm_instances WHERE instance_id=?", p.InstanceID).Scan(&scope); err != nil {
+			return "", err
+		}
+		if b, ok := c.Budgets[scope]; ok {
+			used, err := clusterUsage(ctx, tx, scope)
+			if err != nil {
+				return "", err
+			}
+			if used.Creating >= b.Creating || !b.Contains(used) {
+				return "", provider.ErrCapacity
+			}
+		}
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO vm_operations
  (request_id,instance_id,generation,action,parameter_hash,started_at,next_check,attempts)
  SELECT ?,instance_id,generation,?,?,?, ?,1 FROM vm_instances
  WHERE instance_id=? AND state=? AND guest_uuid=? AND pilot_volume=? AND pilot_digest=? AND generation=1 AND NOT EXISTS (SELECT 1 FROM vm_guest_access WHERE instance_id=vm_instances.instance_id)`,
@@ -119,6 +158,9 @@ func (c Clones) BeginPilotAction(ctx context.Context, p PilotClone, action strin
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return "", provider.ErrConflict
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
 	}
 	return request, nil
 }

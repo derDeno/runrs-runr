@@ -2,6 +2,12 @@
 
 General and Android remain available. No retirement date has been announced. Keep the existing profiles enabled while you compare jobs. The central cache is optional and can be evaluated independently.
 
+## Moving to VM pools
+
+Use [one manual VM comparison](../../examples/pilot-vm-migration.yml) on the same commit as the existing job. Start with unprivileged Node jobs, then compare setup, dedicated rootless Docker and finally Android. Keep the existing workflow, label, configuration, image digest and runner contract available together. If a comparison regresses, restore the previous workflow and label and drain the affected pool.
+
+Record the pool revision, template digest, run IDs and rollback evidence in the [inventory](../../examples/profile-migration/inventory.json). The [offline review](../../examples/profile-migration/retirement.py) checks supplied evidence only. Confirm all teams and rare jobs, the announced deadline, empty queues, closed reservations and resolved VM cleanup before considering removal in a separate breaking release.
+
 ## Choose a profile for each job
 
 | Job needs | Label | What to provide in the workflow |
@@ -18,7 +24,7 @@ The three universal profiles share one Linux image. The agent determines the pri
 
 1. For a new file-based pilot, use `examples/github.json`, `examples/pilot.json` and `examples/host-agent.json` together. Set the actual installation, repository, group and host IDs. The single Linux slot matches `examples/pilot-workflow.yml`. Run `go test ./examples` locally to check the example configurations.
 2. For a migration, keep the old labels alongside the new ones. The pair `examples/linux-profiles-agent.json` and `examples/linux-profiles-pilot.json` shows a two-slot x64 host. On ARM64 omit Android from the agent and the host's advertised profiles. For managed hosts, pause starts, drain jobs, update the agent and apply the profile update. Confirm the new image, slots and profiles in **Operations → Hosts** before resuming.
-3. Copy the relevant manual workflow from `examples/` and its `examples/profile-migration/` files into a trusted pilot project. Put the workflow under `.github/workflows/` and adjust the group. In `pilot-general-migration.yml`, compare the same commit with `legacy` enabled and disabled. Then compare the actual project jobs, including cold and warm runs.
+3. Copy the relevant manual workflow from `examples/` and its `examples/profile-migration/` files into a trusted pilot project. Put the workflow under `.github/workflows/` and adjust the group. In `pilot-general-migration.yml`, select a single `workload` or keep `all` for the full container matrix. Compare the same commit with `legacy` enabled and disabled. Then compare the actual project jobs, including cold and warm runs.
 4. For Android, verify licensing, the approved SDK archive and checksums, Flutter, JDK, SDK, NDK, CMake and the Gradle wrapper against the project. Run `pilot-android-migration.yml` on x64 with `candidate` disabled, then enabled. Require passing project tests and a valid APK from both runs. A Flutter bundle only checks part of the build.
 5. Record the repository, workflow, trigger, owner, old and new labels, run IDs and rollback commit in the project inventory. Change production routing only after acceptance.
 

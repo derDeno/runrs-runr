@@ -3,6 +3,11 @@ name: Compare General and universal Linux
 on:
   workflow_dispatch:
     inputs:
+      workload:
+        description: Compare one job or run the complete container matrix
+        type: choice
+        default: all
+        options: [all, node, setup, docker]
       legacy:
         description: Run the same probes on rr-general for comparison
         type: boolean
@@ -17,16 +22,10 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        include:
-          - job: node
-            candidate: rr-linux
-          - job: setup
-            candidate: rr-linux-setup
-          - job: docker
-            candidate: rr-linux-docker
+        job: ${{ fromJSON('{"all":["node","setup","docker"],"node":["node"],"setup":["setup"],"docker":["docker"]}')[inputs.workload || 'all'] }}
     runs-on:
       group: rr-pilot
-      labels: ${{ inputs.legacy && 'rr-general' || matrix.candidate }}
+      labels: ${{ inputs.legacy && 'rr-general' || fromJSON('{"node":"rr-linux","setup":"rr-linux-setup","docker":"rr-linux-docker"}')[matrix.job] }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -40,6 +39,6 @@ jobs:
       - name: Test the selected execution profile
         working-directory: examples/profile-migration
         env:
-          PROFILE: ${{ inputs.legacy && 'rr-general' || matrix.candidate }}
+          PROFILE: ${{ inputs.legacy && 'rr-general' || fromJSON('{"node":"rr-linux","setup":"rr-linux-setup","docker":"rr-linux-docker"}')[matrix.job] }}
           PROBE: ${{ matrix.job }}
         run: sh general.sh "$PROFILE" "$PROBE"

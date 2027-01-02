@@ -137,6 +137,20 @@ func TestEnrollmentPollingRenewalAndRevocation(t *testing.T) {
 	if err := controller.Dispatch(ctx, "test-linux", command); err != nil {
 		t.Fatal(err)
 	}
+	report.Statuses = []Status{{ID: "other", Profile: "general", Phase: Blocked}}
+	reply = Reply{}
+	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
+	if reply.Assignment != nil {
+		t.Fatal("delivered queued JIT after host reported cleanup lock")
+	}
+	report.Statuses = nil
+	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
+	if reply.Assignment != nil {
+		t.Fatal("replayed stale JIT after cleanup")
+	}
+	if err := controller.Dispatch(ctx, "test-linux", command); err != nil {
+		t.Fatal(err)
+	}
 	postStatus(t, client, original, "/v2/poll", report, &reply, 200)
 	if reply.Assignment == nil || *reply.Assignment != command {
 		t.Fatal("assignment was not delivered to the authenticated host")

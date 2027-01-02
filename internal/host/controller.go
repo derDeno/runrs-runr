@@ -474,7 +474,7 @@ func (c *Controller) poll(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	queue := slices.DeleteFunc(c.commands[name], func(pending pendingAssignment) bool {
-		if pending.generation != generation {
+		if pending.generation != generation || !report.permits(pending.assignment) {
 			return true
 		}
 		for _, status := range report.Statuses {

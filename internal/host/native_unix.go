@@ -64,6 +64,7 @@ type nativeEngine struct {
 	data, work     string
 	program        []string
 	accounts       map[int64]nativeAccount
+	lookup         func(string) (nativeAccount, error)
 	template       nativeJob
 	probed         time.Time
 	toolchains     map[string]string
@@ -78,7 +79,24 @@ func readNativeJob(data, id string) (nativeJob, error) {
 	if !identifier.MatchString(id) {
 		return job, errors.New("invalid native assignment ID")
 	}
-	raw, err := os.ReadFile(filepath.Join(nativeState(data, id), "job.json"))
+	state := nativeState(data, id)
+	path := filepath.Join(state, "job.json")
+	for _, entry := range []string{filepath.Dir(state), state, path} {
+		var st unix.Stat_t
+		if err := unix.Lstat(entry, &st); errors.Is(err, os.ErrNotExist) {
+			return job, errMissing
+		} else if err != nil {
+			return job, err
+		}
+		kind := uint32(unix.S_IFDIR)
+		if entry == path {
+			kind = unix.S_IFREG
+		}
+		if uint32(st.Mode)&unix.S_IFMT != kind || st.Uid != uint32(os.Geteuid()) || st.Mode&0022 != 0 {
+			return job, errors.New("unsafe native job record")
+		}
+	}
+	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return job, errMissing
 	}
@@ -94,6 +112,57 @@ func readNativeJob(data, id string) (nativeJob, error) {
 	return job, nil
 }
 
+// A saved UID is not sufficient authority to stop processes after a
+// configuration change or account reassignment.
+func (n *nativeEngine) owns(job nativeJob) bool {
+	installation, _, ok := strings.Cut(strings.TrimPrefix(job.Scope, "i"), "-macos-")
+	number, err := strconv.ParseInt(installation, 10, 64)
+	account, configured := n.accounts[number]
+	if !ok || err != nil || !configured || account != job.Account || job.Work != n.work {
+		return false
+	}
+	if n.lookup != nil {
+		actual, err := n.lookup(account.Name)
+		return err == nil && actual == account
+	}
+	return true
+}
+
+// Orphaned work, including a keychain in a previous job home, blocks the
+// machine. Never infer ownership from a directory name or remove it here.
+func (n *nativeEngine) workspaceReady(statuses []Status) bool {
+	active := map[string]bool{}
+	for _, s := range statuses {
+		if s.Phase != Cleaned && s.Phase != Rejected {
+			active[s.ID] = true
+		}
+	}
+	for _, base := range []string{filepath.Join(n.work, "jobs"), filepath.Join(n.data, "native-jobs")} {
+		var info unix.Stat_t
+		err := unix.Lstat(base, &info)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || info.Mode&unix.S_IFMT != unix.S_IFDIR || info.Uid != uint32(os.Geteuid()) || info.Mode&0022 != 0 {
+			return false
+		}
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			return false
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !active[entry.Name()] {
+				return false
+			}
+			job, err := readNativeJob(n.data, entry.Name())
+			if err != nil || !n.owns(job) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (n *nativeEngine) Create(ctx context.Context, id string, profile Profile) (container, error) {
 	if !identifier.MatchString(id) || !cacheName.MatchString(profile.sandbox) || profile.CacheKind != "macos" {
 		return container{}, errors.New("invalid native job scope")
@@ -106,8 +175,14 @@ func (n *nativeEngine) Create(ctx context.Context, id string, profile Profile) (
 	}
 	job := n.template
 	job.Account, job.Work, job.Scope, job.ProfileHash = account, n.work, profile.sandbox, profileHash(profile)
+	if !n.owns(job) || !n.workspaceReady(nil) {
+		return container{}, errors.New(nativeCleanupPending)
+	}
 	state := nativeState(n.data, id)
-	if err := os.MkdirAll(state, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(state), 0700); err != nil {
+		return container{}, err
+	}
+	if err := os.Mkdir(state, 0700); err != nil {
 		return container{}, err
 	}
 	raw, err := json.Marshal(job)
@@ -169,6 +244,10 @@ func (n *nativeEngine) Start(item container, jit string) error {
 	if item.State != "created" || !identifier.MatchString(item.ID) || jit == "" {
 		return errors.New("native job was not prepared")
 	}
+	job, err := readNativeJob(n.data, item.ID)
+	if err != nil || !n.owns(job) {
+		return errors.New("native account or work root changed")
+	}
 	state := nativeState(n.data, item.ID)
 	lock, err := nativeLock(state)
 	if err != nil {
@@ -215,6 +294,16 @@ func (n *nativeEngine) Remove(ctx context.Context, item container) error {
 func (n *nativeEngine) Clean(ctx context.Context, id string) error {
 	item, err := n.Inspect(ctx, id)
 	if errors.Is(err, errMissing) {
+		// A canceled preparation may have no worker. After an interrupted
+		// cleanup, require both roots to be clear and all CI accounts idle.
+		if !n.workspaceReady(nil) {
+			return errors.New(nativeCleanupPending)
+		}
+		for _, a := range n.accounts {
+			if busy, e := nativeAccountBusy(ctx, a); e != nil || busy {
+				return errors.New(nativeCleanupPending)
+			}
+		}
 		return nil
 	}
 	if err != nil || item.State == "running" {
@@ -224,17 +313,31 @@ func (n *nativeEngine) Clean(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	_, ownerErr := os.Stat(filepath.Join(nativeState(n.data, id), "owns-account"))
+	if !n.workspaceReady([]Status{{ID: id, Phase: Exited}}) || !n.owns(job) {
+		return errors.New(nativeCleanupPending)
+	}
+	marker, ownerErr := os.Lstat(filepath.Join(nativeState(n.data, id), "owns-account"))
 	if ownerErr != nil && !errors.Is(ownerErr, os.ErrNotExist) {
 		return ownerErr
 	}
 	if ownerErr == nil {
+		if !marker.Mode().IsRegular() {
+			return errors.New(nativeCleanupPending)
+		}
 		if err := stopNativeAccount(ctx, job.Account); err != nil {
 			return err
 		}
 	}
+	if ownerErr != nil {
+		if _, err := os.Lstat(filepath.Join(job.Work, "jobs", id)); !errors.Is(err, os.ErrNotExist) {
+			return errors.New(nativeCleanupPending)
+		}
+	}
 	if err := removeChild(filepath.Join(job.Work, "jobs"), id); err != nil {
 		return err
+	}
+	if _, err := os.Lstat(filepath.Join(job.Work, "jobs", id)); !errors.Is(err, os.ErrNotExist) {
+		return errors.New(nativeCleanupPending)
 	}
 	return removeChild(filepath.Join(n.data, "native-jobs"), id)
 }
@@ -408,7 +511,7 @@ func (job nativeJob) prepare(ctx context.Context, id string) (string, error) {
 			if err := os.Chmod(dir, 0711); err != nil {
 				return "", err
 			}
-		} else if !errors.Is(err, fs.ErrExist) {
+		} else if dir == root || !errors.Is(err, fs.ErrExist) {
 			return "", err
 		}
 		var stat unix.Stat_t

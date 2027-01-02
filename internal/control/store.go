@@ -133,6 +133,22 @@ func (s *Store) Read(ctx context.Context) (Snapshot, error) {
 }
 
 func (s *Store) Change(ctx context.Context, audit Audit, change func(*Settings) error) error {
+	return s.change(ctx, audit, nil, change)
+}
+
+// ReleaseRestore compares the reviewed policy inside the audit transaction.
+// Scheduling must be resumed separately after a successful release.
+func (s *Store) ReleaseRestore(ctx context.Context, revision int64, digest string) error {
+	return s.change(ctx, Audit{Actor: "admin", Action: "release infrastructure restore", Detail: digest}, &revision, func(settings *Settings) error {
+		if !settings.ProviderRestoreLock || !settings.StartsPaused {
+			return errors.New("restore review expired")
+		}
+		settings.ProviderRestoreLock = false
+		return nil
+	})
+}
+
+func (s *Store) change(ctx context.Context, audit Audit, revision *int64, change func(*Settings) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -141,6 +157,9 @@ func (s *Store) Change(ctx context.Context, audit Audit, change func(*Settings) 
 	current, err := read(ctx, tx)
 	if err != nil {
 		return err
+	}
+	if revision != nil && current.Revision != *revision {
+		return errors.New("restore review expired")
 	}
 	if err := change(&current.Settings); err != nil {
 		return err

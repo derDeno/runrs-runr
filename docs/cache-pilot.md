@@ -18,6 +18,37 @@ Die Standardgrenzen pro Quelle betragen 20 GiB Bestand, 512 MiB je Datei, drei a
 
 **Rückweg.** Bei Fehlern zuerst im Workflow den direkten Bezug wiederherstellen und betroffene Jobs neu starten. Anschließend die einzelne Quelle unter **Quelle und Limits** deaktivieren. `GET /<quelle>/-/healthz` liefert dann HTTP 503. Eine deaktivierte Quelle ändert keine anderen Quellen. Ein explizit eingetragener Mirror bleibt im Workflow wirksam, bis die Vorgabe entfernt wird. Nach einem Integritätsfehler den Job abbrechen und vor einem erneuten Lauf die Ursache prüfen.
 
+## Native Linux-Gäste
+
+1. Den aktuellen Gastagenten ins Template übernehmen. Unter **Einstellungen → Zentraler Cache → Playwright** die für das Gastnetz erreichbare HTTPS-Adresse ohne Pfad angeben. Das Verwaltungstoken verbleibt beim Controller. Die Verwaltungsadresse gehört nicht ins Gastnetz.
+2. Eine eigene CA im Systemvertrauensspeicher des Templates installieren. Unter Debian und Ubuntu muss sie nach der Aktualisierung auch in `/etc/ssl/certs/ca-certificates.crt` enthalten sein. Das Bootstrap-Zertifikat allein reicht dafür nicht aus. Der Gast prüft `/playwright/-/healthz` zuerst mit Go und anschließend mit dem im Runner enthaltenen Node.js 24 oder 20. Beide Prüfungen erfolgen ohne Anmeldedaten und ohne Weiterleitungen.
+3. Die Richtlinie je Proxmox-Pool speichern. Die Einstellung gilt ab der nächsten Gastsitzung. Der Standard für bestehende Linux-Hosts wird nicht auf VMs übertragen.
+
+| Modus | Verhalten vor der Reservierung und JIT-Registrierung |
+|---|---|
+| Aus | Keine Abfrage und keine Cache-Umgebungsvariablen. Dies ist der Standard. |
+| Bevorzugt | Bei erfolgreicher Prüfung den Mirror setzen. Bei vorübergehender Nichterreichbarkeit oder HTTP 502, 503 oder 504 die öffentliche Direktquelle zulassen. |
+| Erforderlich | Nur mit bestätigter Quelle starten. Bei vorübergehenden Ausfällen nach zwei und vier Sekunden erneut prüfen. Nach insgesamt drei Versuchen bleibt der Job in der Warteschlange. |
+
+Bei Zertifikatsfehlern, verweigertem Zugriff, Weiterleitungen, unerwarteten Antworten oder fehlendem Node.js sperren beide aktiven Modi die Registrierung. Die betroffene Gastgeneration wird nicht erneut verwendet. Automatische Pools warten nach einer solchen Sperre eine Minute mit neuen Klonen, Starts und Gastsitzungen für denselben Modus. Offene Vorgänge und Bereinigung laufen weiter. Für manuelle Pools eine neue VM vorbereiten. Eine ältere Agentenversion kann die Prüfanfrage ablehnen. In diesem Fall das Template aktualisieren.
+
+Nur nach erfolgreicher Prüfung erhält der Runner `PLAYWRIGHT_DOWNLOAD_HOST` mit dem Pfad `/playwright` und bei vorhandenem Systembundle `NODE_EXTRA_CA_CERTS`. Die Vorgaben sind übersteuerbare Download-Einstellungen. Sie erzwingen keine Netzwerkisolation. Die Gastrechte bleiben unverändert. Laufende Builds werden bei einem abgebrochenen Download oder einer falschen Prüfsumme nicht automatisch wiederholt. Unvollständige Archive werden nicht veröffentlicht. Für npm, APT, PyPI und Node.js bleiben die expliziten Workflow-Einstellungen erforderlich.
+
+**Auswertung.** Unter **Infrastruktur → Instanzen** stehen das Ergebnis und der Zeitpunkt der letzten Prüfung pro VM. Der zentrale Cache zeigt pro Pool die Entscheidungen der letzten 24 Stunden. Gezählt wird die letzte Entscheidung je Gast, unabhängig von der Anzahl einzelner HTTP-Abrufe. Die Treffer und externen Bytes des Dienstes beziehen sich auf die gesamte ausgewählte Quelle.
+
+### Messung in getrennten Gästen
+
+Für Playwright jeweils einen frischen nativen Gast mit installiertem Python 3, Node.js und npm verwenden. Die Vorlage und die Pool-Revision aus der Instanzansicht zuordnen. Das folgende Beispiel läuft als Workflow-Schritt im Gast mit gesetztem `RUNNER_NAME`.
+
+```sh
+python3 examples/cache-pilot/benchmark.py --arch amd64 --native-mode cold \
+  --guest-revision linux-v2 --pool-revision 8
+```
+
+Die Messart passend zur Vorbereitung wählen. Für `direct` die Richtlinie ausschalten. Für `cold` einen isolierten leeren Cache bereitstellen und für `warm` denselben Dienst mit einer anderen Gastinstanz verwenden. Für `fallback` die Quelle im Testbereich vor der Registrierung abschalten und **Bevorzugt** verwenden. Das Programm prüft, ob die erwartete Mirror-Variable gesetzt ist. Die Unterscheidung zwischen Direktbezug und Ausweichbetrieb sowie zwischen kaltem und warmem Bestand anhand der Controller-Entscheidung und der Zähler vor und nach jedem Lauf bestätigen. Währenddessen weitere Zugriffe auf die Testquelle ausschließen.
+
+Die JSON-Ausgabe enthält Runnername, Gast- und Pool-Revision, Messart, Mirror-Nutzung, Dauer der Probe und Exitcode. VM-Startzeit, Toolinstallation und gesamte Joblaufzeit getrennt aus Instanzansicht und GitHub erfassen. Der Docker-Vergleich akzeptiert beide Revisionsangaben optional und kennzeichnet jeden Testclient separat. Die bisherigen Docker-Werte sind keine Messungen an Proxmox-Gästen.
+
 ## Bestand bereinigen
 
 Unter **Cache bereinigen** gilt die gewählte Quelle als Standard. Für ein einzelnes Paket den exakten Paketnamen aus den Dateidetails übernehmen. Die Auswahl **Alle konfigurierten Quellen** umfasst die derzeit geladenen Quellen. Abgeschaltete Katalogeinträge außerhalb des geladenen Bestands bleiben auf dem Volume. Die Vorschau berücksichtigt gemeinsam genutzte Inhalte, laufende Leser und aktive Downloads. Pins bleiben ohne ausdrückliche Auswahl erhalten. Vor dem Löschen Umfang, Anzahl und freigebbare Bytes prüfen. Ändert sich die Auswahl der betroffenen Dateien, ist eine neue Vorschau erforderlich.

@@ -227,3 +227,47 @@ func checkDevices(r *Report, raw map[string]json.RawMessage) {
 		r.Issues = append(r.Issues, "expected one sized template disk no larger than target")
 	}
 }
+
+type RangeGuest struct {
+	Guest
+	Name string
+}
+
+// RangeInventory is ACL-filtered. Absence is never proof of deletion.
+func (c *Client) RangeInventory(ctx context.Context, first, last, template int, node, tested string) (map[int]RangeGuest, error) {
+	var version struct{ Version string }
+	if err := c.get(ctx, "/version", nil, &version); err != nil {
+		return nil, err
+	}
+	if version.Version != tested || tested == "" || first < 100 || last < first {
+		return nil, provider.ErrConflict
+	}
+	var guests []RangeGuest
+	if err := c.get(ctx, "/cluster/resources", url.Values{"type": {"vm"}}, &guests); err != nil {
+		return nil, err
+	}
+	if guests == nil {
+		return nil, provider.ErrUnknown
+	}
+	visible := false
+	out := map[int]RangeGuest{}
+	for _, v := range guests {
+		if v.VMID == template && v.Type == "qemu" && v.Node == node && bool(v.Template) {
+			visible = true
+		}
+		if v.VMID <= 0 {
+			return nil, provider.ErrUnknown
+		}
+		if v.VMID < first || v.VMID > last {
+			continue
+		}
+		if _, dup := out[v.VMID]; dup || v.Node == "" || v.Type == "" || v.Status == "" {
+			return nil, provider.ErrConflict
+		}
+		out[v.VMID] = v
+	}
+	if !visible {
+		return nil, provider.ErrUnknown
+	}
+	return out, nil
+}

@@ -123,7 +123,13 @@ function validateName(event: Event) {
   </fieldset>
   <details v-if="mac" open>
     <summary>{{ t('macOS CI accounts') }}</summary>
-    <p>{{ t('Enter the local standard account for each organization this Mac should serve.') }}</p>
+    <p>
+      {{
+        t(
+          'Use a separate standard CI account for each organization. Keep these accounts signed out. This Mac runs one job at a time.',
+        )
+      }}
+    </p>
     <template v-for="app in page.Apps" :key="app.Name">
       <label v-for="item in app.Installations" :key="item.id">
         {{ item.organization }}

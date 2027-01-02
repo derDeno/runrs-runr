@@ -61,6 +61,7 @@ function closeEditor() {
           <tr v-for="(host, name) in page.Hosts" :key="name">
             <td>
               <strong>{{ name }}</strong>
+              <small>{{ t('Self-managed') }}</small>
             </td>
             <td>{{ host.Platform }}</td>
             <td>

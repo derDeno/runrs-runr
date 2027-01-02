@@ -101,7 +101,11 @@ func TestHostRunnerSlots(t *testing.T) {
 	if err := updateHost(r, &cfg); err != nil || cfg.Profiles["general"].Parallel != 1 || cfg.Hosts["lab"].ProfileSlots["general"] != 2 {
 		t.Fatalf("local edit must preserve the shared profile limit: %v", err)
 	}
+	cfg.Hosts["mac"] = managedHost{Platform: "darwin-arm64", Profiles: []string{"macos"}, Accounts: map[int64]string{42: "ci", 43: ""}, Parallel: 3}
 	_, pilot, err := cfg.runtimeSettings()
+	if ids := pilot.MacInstallations["mac"]; len(ids) != 1 || ids[0] != 42 || pilot.HostSlots["mac"] != 1 || pilot.HostSlots["lab"] != 3 {
+		t.Fatal("unexpected mixed-host policy", ids, pilot.HostSlots)
+	}
 	legacy := host.Resources{Parallel: 2, Profiles: []string{"general", "android"}}
 	if err != nil || pilot.RunnerProfileSlots("lab", "general", legacy) != 1 {
 		t.Fatal("an old agent must remain limited to one runner per profile")

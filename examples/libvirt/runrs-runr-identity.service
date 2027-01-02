@@ -1,0 +1,20 @@
+[Unit]
+Description=Publish the one-shot guest public identity on the libvirt port
+After=runrs-runr-guest.service
+BindsTo=runrs-runr-guest.service
+
+[Service]
+Type=exec
+User=rrguest
+Group=rrguest
+ExecStart=/usr/local/libexec/runrs-runr-identity
+RuntimeMaxSec=4min
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectHome=yes
+ProtectSystem=strict
+PrivateNetwork=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

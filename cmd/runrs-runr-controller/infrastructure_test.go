@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/derDeno/runrs-runr/internal/admin"
 	"github.com/derDeno/runrs-runr/internal/control"
@@ -26,7 +27,7 @@ import (
 func TestInfrastructureLifecycle(t *testing.T) { testWebPool(t, false) }
 func TestAutomaticProxmoxRange(t *testing.T)   { testWebPool(t, true) }
 
-func testWebPool(t *testing.T, automatic bool) {
+func webPoolServer(t *testing.T, automatic bool) *managedServer {
 	transport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	http.DefaultTransport = releaseTransport(func(r *http.Request) (*http.Response, error) {
@@ -60,6 +61,10 @@ func testWebPool(t *testing.T, automatic bool) {
 	if err = m.apply(t.Context(), m.config, "setup"); err != nil {
 		t.Fatal(err)
 	}
+	return m
+}
+func testWebPool(t *testing.T, automatic bool) {
+	m := webPoolServer(t, automatic)
 	const secret = "private-provider-value"
 	var denied atomic.Bool
 	var posts atomic.Int32
@@ -182,6 +187,10 @@ func testWebPool(t *testing.T, automatic bool) {
 	denied.Store(false)
 	call("provider-check", "pve", 1, nil, nil)
 	call("provider-approve", "pve", 1, nil, nil)
+	budget := url.Values{"instances": {"2"}, "creating": {"3"}, "cpus": {"4"}, "memory": {"8192"}, "disk": {"64"}, "ips": {"2"}}
+	call("budget", "pve", 1, budget, errVMInvalid)
+	budget.Set("creating", "2")
+	call("budget", "pve", 1, budget, nil)
 	form := url.Values{"provider": {"pve"}, "installation": {"100"}, "group": {"10"}, "label": {"rr-linux"}, "cores": {"2"}, "memory": {"4096"}, "disk": {"32"}, "max_instances": {"1"}, "max_creating": {"1"}, "min_ready": {"0"}, "clone_seconds": {"900"}}
 	call("preview", "medium", 0, form, errVMRoute)
 	form.Set("label", "rr-vm-medium")
@@ -196,8 +205,30 @@ func testWebPool(t *testing.T, automatic bool) {
 		call("preview", "medium", 0, form, errVMInvalid)
 		form.Set("max_instances", "2")
 		form.Set("min_ready", "2")
+		form.Set("priority", "101")
+		call("preview", "medium", 0, form, errVMInvalid)
+		form.Set("priority", "72")
 	}
 	call("preview", "medium", 0, form, nil)
+	if automatic {
+		request := httptest.NewRequest("POST", "/admin/cache", nil)
+		request.PostForm = url.Values{"action": {"settings"}, "revision": {strconv.Itoa(m.revision)}, "origin": {"https://mirror.test"}, "pool.medium": {"invalid"}}
+		if m.cacheAction(request, &cacheView{}) == nil {
+			t.Fatal("accepted unknown mode")
+		}
+		request.PostForm.Set("pool.medium", "required")
+		if err := m.cacheAction(request, &cacheView{}); err != nil {
+			t.Fatal(err)
+		}
+		var raw []byte
+		if err := m.db.QueryRow("SELECT body FROM managed_config WHERE id=1").Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := loadManagedConfig(raw)
+		if err != nil || saved.guestCache("medium").Mode != "required" || saved.guestCache("medium").Origin != "https://mirror.test" || saved.cacheFor("medium") != "" {
+			t.Fatal("cache policy lost or leaked", err)
+		}
+	}
 	call("activate", "medium", 1, nil, nil)
 	call("pause", "medium", 1, nil, errVMConflict)
 	call("pause", "medium", 2, nil, nil)
@@ -207,6 +238,10 @@ func testWebPool(t *testing.T, automatic bool) {
 	if automatic {
 		call("machine", "medium", 4, machine, errVMConflict)
 		worker := realPool{m: m, a: m.active.Load(), p: m.config.Providers["pve"], item: item, name: "medium", revision: 4}
+		if item.Priority != 72 {
+			t.Fatal("priority lost")
+		}
+		testRestoreReview(t, m, &collision)
 		if err := worker.tick(t.Context()); err != nil || posts.Load() != 0 {
 			t.Fatal("started while paused", err)
 		}
@@ -223,6 +258,23 @@ func testWebPool(t *testing.T, automatic bool) {
 		rows, err := members(t.Context(), worker.a.clones, "medium")
 		if err != nil || len(rows) != 2 {
 			t.Fatal(rows, err)
+		}
+		used, e := worker.a.clones.ClusterUsage(t.Context(), worker.p.Scope)
+		if e != nil || used != m.config.ClusterBudgets[worker.p.Scope] || used.Instances != 2 {
+			t.Fatal(used, e)
+		}
+		if _, err := worker.a.clones.DB.Exec("UPDATE vm_instances SET cache_mode='required',cache_result='Playwright cache unreachable',cache_decision='blocked',cache_checked_at=? WHERE instance_id=?", time.Now().UnixMilli(), rows[0].id); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("RUNRS_CACHE_ADMIN", "")
+		response := httptest.NewRecorder()
+		m.cachePage(response, httptest.NewRequest("GET", "/api/admin/cache", nil))
+		var page cacheView
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || page.GuestStats["medium"].Blocked != 1 || page.Pools["medium"] != "required" {
+			t.Fatal("missing cache status", err)
+		}
+		if entries, ok := worker.inspect(t.Context(), true); ok || len(entries) != 3 {
+			t.Fatal("quarantine missed", entries)
 		}
 		for _, v := range rows {
 			if v.state != "quarantined" {
@@ -313,4 +365,49 @@ func TestInfrastructureWriteProtection(t *testing.T) {
 	if got := request("admin/configuration", cookie, "action=infra-provider"); got.Code != 401 {
 		t.Fatal(got.Code)
 	}
+}
+
+func testRestoreReview(t *testing.T, m *managedServer, collision *atomic.Bool) {
+	t.Helper()
+	change := func() {
+		if err := m.policy.Change(t.Context(), control.Audit{Actor: "statectl", Action: "restore"}, func(s *control.Settings) error { s.ProviderRestoreLock = true; s.StartsPaused = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change()
+	post := func(action, ticket string, want error) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/admin/configuration", nil)
+		r.PostForm = url.Values{"action": {"infra-" + action}, "revision": {strconv.Itoa(m.revision)}, "infra_revision": {strconv.Itoa(m.config.InfraRevision)}, "ticket": {ticket}}
+		if err := m.change(httptest.NewRecorder(), r); !errors.Is(err, want) {
+			t.Fatalf("%s: %v, want %v", action, err, want)
+		}
+	}
+	post("release", "fake", errVMConflict)
+	post("review", "", nil)
+	if m.review == nil || !m.review.Ready {
+		t.Fatal(m.review)
+	}
+	ticket := m.review.Token
+	collision.Store(true)
+	post("release", ticket, errVMConflict)
+	post("review", "", nil)
+	if len(m.review.Entries) != 1 || m.review.Entries[0].Reason != "Untracked VM" {
+		t.Fatal(m.review)
+	}
+	change()
+	post("release", m.review.Token, errVMConflict)
+	post("review", "", nil)
+	ticket = m.review.Token
+	post("release", ticket, nil)
+	history, err := m.policy.History(t.Context(), 1)
+	if err != nil || len(history) != 1 || history[0].Action != "release infrastructure restore" || len(history[0].Detail) != 64 {
+		t.Fatal(history, err)
+	}
+	post("release", ticket, errVMConflict)
+	policy, err := m.policy.Read(t.Context())
+	if err != nil || policy.ProviderRestoreLock || !policy.StartsPaused || len(m.recovery) != 1 {
+		t.Fatal(policy, err)
+	}
+	collision.Store(false)
 }

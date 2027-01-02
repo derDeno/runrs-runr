@@ -32,10 +32,10 @@ type repositoryView struct {
 
 type hostView struct {
 	host.HostRecord
-	Fresh, RunnerReportFresh, Draining bool
-	OfflineSince, RunnerOfflineSince   string
-	AgentUpdate                        string `json:",omitempty"`
-	CanUpgradeAgent                    bool   `json:",omitempty"`
+	Fresh, RunnerReportFresh, Draining, CleanupBlocked bool
+	OfflineSince, RunnerOfflineSince                   string
+	AgentUpdate                                        string `json:",omitempty"`
+	CanUpgradeAgent                                    bool   `json:",omitempty"`
 }
 
 type limitView struct {
@@ -100,6 +100,7 @@ func (s *Server) management(r *http.Request, path string) (managementPage, error
 				}
 				data.Hosts = append(data.Hosts, hostView{
 					HostRecord:         item,
+					CleanupBlocked:     item.Poll != nil && item.Poll.CleanupBlocked(),
 					AgentUpdate:        update,
 					CanUpgradeAgent:    s.Managed && s.AgentUpgrade != nil && item.UpgradePlatform(now, state.HostTimeout()) != "",
 					Fresh:              item.ReportFresh(now, state.HostTimeout()),

@@ -2090,3 +2090,246 @@ it('confirms automatic disposal before activating a real pool', async () => {
   expect(get('#confirmation-question').textContent).toContain('permanent disposal')
   expect(fetch).toHaveBeenCalledTimes(1)
 })
+
+it('edits one budget for connections with the same cluster ID', async () => {
+  const lab = infraPage.Infrastructure.Providers.lab
+  const limit = { Instances: 3, Creating: 1, CPUs: 8, MemoryMiB: 4096, DiskGiB: 50, IPs: 3 }
+  const page = {
+    ...infraPage,
+    Paused: true,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Providers: { lab, second: { ...lab, Name: 'second' } },
+      Budgets: { test: limit },
+      Usage: { test: { ...limit, CPUs: 4 } },
+    },
+  }
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=budgets', page)
+  expect(get('section').textContent).toContain('4 / 8')
+  expect(document.querySelectorAll('button[aria-label="Edit"]')).toHaveLength(1)
+  get('button[aria-label="Edit"]').click()
+  await nextTick()
+  fetch.mockResolvedValueOnce(json(page))
+  get('button[value=infra-budget]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    action: 'infra-budget',
+    cpus: '8',
+    memory: '4096',
+    revision: '4',
+    infra_revision: '3',
+    version: '1',
+  })
+})
+it('requires a confirmation before submitting a reviewed restore ticket', async () => {
+  const page = {
+    ...infraPage,
+    Paused: true,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      RestoreLocked: true,
+      Review: {
+        Ready: true,
+        Token: 'ticket',
+        Entries: [{ Pool: 'lab', VMID: 310, Reason: 'Untracked VM' }],
+      },
+    },
+  }
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=recovery', page)
+  expect(get('section').textContent).toContain('Untracked VM')
+  get('button[value=infra-release]').click()
+  await nextTick()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(get('[role=dialog]').textContent).toContain('previous controller')
+})
+
+it('saves the Playwright policy independently for each VM pool during an outage', async () => {
+  const { fetch } = await open('/admin/cache', {
+    ...base,
+    Title: 'Central cache',
+    Revision: 8,
+    Hosts: {},
+    Pools: { fast: 'preferred', secure: 'off' },
+    Origin: 'https://mirror.test',
+    Available: false,
+    Compatible: false,
+    Status: {},
+    Objects: {},
+  })
+  const mode = get('select[name="pool.secure"]') as HTMLSelectElement
+  expect(mode.value).toBe('off')
+  mode.value = 'required'
+  fetch.mockResolvedValueOnce(json({ Notice: 'Cache request accepted' }))
+  get('button[value=settings]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    revision: '8',
+    action: 'settings',
+    'pool.fast': 'preferred',
+    'pool.secure': 'required',
+    origin: 'https://mirror.test',
+  })
+})
+
+it('shows the guest cache decision with the original pool and template revision', async () => {
+  await open('/admin/configuration?section=infrastructure&tab=instances', {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Instances: [
+        {
+          ID: 'vm-1',
+          Pool: 'lab',
+          Node: 'node1',
+          State: 'running',
+          TemplateRevision: 'image-v1',
+          PoolRevision: 4,
+          CacheMode: 'preferred',
+          CacheDecision: 'direct',
+          CacheResult: 'Playwright cache unreachable',
+          CacheCheckedAt: 10000,
+        },
+      ],
+    },
+  })
+  expect(get('section').textContent).toContain('Direct Playwright downloads')
+  expect(get('section').textContent).toContain('image-v1')
+  expect(get('section').textContent).toContain('Pool revision 4')
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('section').textContent).toContain('Playwright-Cache nicht erreichbar')
+})
+
+it('shows the cleanup lock and reported Mac accounts on self-managed hosts', async () => {
+  mockLiveUpdates()
+  await open('/admin/hosts', {
+    ...base,
+    Title: 'Hosts',
+    HasHosts: true,
+    Hosts: [
+      {
+        name: 'mac',
+        enrollment: 'enrolled',
+        Fresh: true,
+        RunnerReportFresh: true,
+        CleanupBlocked: true,
+        report: {
+          resources: {
+            os: 'darwin',
+            arch: 'arm64',
+            cpus: 4,
+            parallel: 1,
+            profiles: ['macos'],
+            installations: [42001],
+            disks: [],
+          },
+          statuses: [{ id: 'job-1', profile: 'macos', phase: 'exited', reason: 'cleanup not confirmed' }],
+        },
+      },
+    ],
+  })
+  expect(get('tbody').textContent).toContain('Self-managed')
+  expect(get('tbody').textContent).toContain('New jobs blocked')
+  get('button[aria-label="Details"]').click()
+  useUI().preference('lang', 'de')
+  await nextTick()
+  const details = get('[role=dialog]').textContent
+  expect(details).toContain('bestätigten Bereinigung')
+  expect(details).toContain('Schlüsselbundpfad')
+  expect(details).toContain('42001')
+})
+
+it('keeps KVM disabled without an approved controller directory', async () => {
+  await open('/admin/configuration?section=infrastructure', infraPage)
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  expect((get('[role=dialog] option[value=libvirt]') as HTMLOptionElement).disabled).toBe(true)
+  expect(get('[role=dialog]').textContent).toContain('RUNRS_LIBVIRT_ROOT')
+})
+it('offers local libvirt only with an operator-approved root and submits no Proxmox credentials', async () => {
+  const page = { ...infraPage, Infrastructure: { ...infraPage.Infrastructure, LibvirtAvailable: true } }
+  const { fetch } = await open('/admin/configuration?section=infrastructure', page)
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  const driver = get('[role=dialog] select') as HTMLSelectElement
+  driver.value = 'libvirt'
+  driver.dispatchEvent(new Event('change'))
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('[role=dialog]').textContent).toContain('RAW-Vorlage')
+  expect(get('input[name=token]')).toBeNull()
+  for (const [key, value] of Object.entries({
+    name: 'local',
+    node: 'kvm01',
+    bridge: 'rr-net',
+    template: 'linux',
+    sha256: 'a'.repeat(64),
+    agent_version: 'devel',
+    runner_version: '2.339.1',
+  })) {
+    const field = get('[role=dialog] input[name=' + key + ']') as HTMLInputElement
+    field.value = value
+  }
+  fetch.mockResolvedValueOnce(json(page))
+  get('[role=dialog] button[value=infra-provider-libvirt]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  const body = Object.fromEntries(fetch.mock.calls[1][1].body)
+  expect(body).toMatchObject({
+    name: 'local',
+    action: 'infra-provider-libvirt',
+    template: 'linux',
+    sha256: 'a'.repeat(64),
+  })
+  expect(body.token).toBeUndefined()
+})
+it('selects only approved SSH targets without local KVM', async () => {
+  const page = {
+    ...infraPage,
+    Infrastructure: { ...infraPage.Infrastructure, LibvirtRemotes: { lab: 'kvm01', second: 'kvm02' } },
+  }
+  await open('/admin/configuration?section=infrastructure', page)
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  const driver = get('[role=dialog] select') as HTMLSelectElement
+  driver.value = 'libvirt'
+  driver.dispatchEvent(new Event('change'))
+  await nextTick()
+  const select = get('select[name=remote]') as HTMLSelectElement
+  expect(Array.from(select.options, (o) => o.value)).toEqual(['lab', 'second'])
+  select.value = 'second'
+  select.dispatchEvent(new Event('change'))
+  await nextTick()
+  const node = get('input[name=node]') as HTMLInputElement
+  expect(node.readOnly).toBe(true)
+  expect(node.value).toBe('kvm02')
+  expect(new FormData(node.form!).get('remote')).toBe('second')
+  expect(get('input[name=endpoint]')).toBeNull()
+})
+it('previews UUID-based KVM pools with automatic limits and no VMID fields', async () => {
+  const page = {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      LibvirtAvailable: true,
+      Providers: {
+        local: { ...infraPage.Infrastructure.Providers.lab, Name: 'local', Kind: 'libvirt', TemplateID: 0 },
+      },
+    },
+  }
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=pools', page)
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  expect(get('[role=dialog]').textContent).toContain('UUID')
+  expect(get('[role=dialog]').textContent).not.toContain('VMID')
+  const field = get('[role=dialog] input[name=name]') as HTMLInputElement
+  field.value = 'linux'
+  fetch.mockResolvedValueOnce(json(page))
+  get('[role=dialog] button[value=infra-preview]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    provider: 'local',
+    automatic: 'yes',
+    max_instances: '1',
+    max_creating: '1',
+  })
+})

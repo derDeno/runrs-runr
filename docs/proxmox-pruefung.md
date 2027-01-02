@@ -107,7 +107,7 @@ runrs-runr-controller -data /var/lib/runrs/pilot \
   -approve-plan '<Approval>'
 ```
 
-Der Controller wiederholt die Live-Prüfung. Bei Abweichungen endet der Aufruf vor dem POST. Bei Übereinstimmung reserviert er das Ziel und speichert den Auftrag in `pilot.db`. Die [Proxmox-Klonoperation](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm) erhält eine feste Ziel-ID, `full=1`, Storage, Pool, Namen und Eigentumsmerkmal. Der Klon bleibt auf dem Quell-Node. Pro Auftrag wird höchstens ein POST gesendet. Eine globale Pause oder eine Restore-Sperre blockiert neue Klone. Die Restore-Sperre bleibt auch nach Wiederaufnahme des Schedulings bestehen. Eine eigene Freigabefunktion ist noch offen.
+Der Controller wiederholt die Live-Prüfung. Bei Abweichungen endet der Aufruf vor dem POST. Bei Übereinstimmung reserviert er das Ziel und speichert den Auftrag in `pilot.db`. Die [Proxmox-Klonoperation](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm) erhält eine feste Ziel-ID, `full=1`, Storage, Pool, Namen und Eigentumsmerkmal. Der Klon bleibt auf dem Quell-Node. Pro Auftrag wird höchstens ein POST gesendet. Eine globale Pause oder eine Restore-Sperre blockiert neue Klone. Die Restore-Sperre bleibt auch nach Wiederaufnahme des Schedulings bestehen. Die [Freigabe unter Infrastruktur → Wiederanlauf](vm-pools-web.md#token-und-wiederherstellung) erfordert eine Bestandsprüfung bei pausiertem Scheduling.
 
 ### 4. Auftrag weiterverfolgen
 

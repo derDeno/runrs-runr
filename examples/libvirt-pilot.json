@@ -1,0 +1,40 @@
+{
+  "Machine": {
+    "Node": "kvm01",
+    "Pool": "linux",
+    "Directory": "/var/lib/libvirt/images/rr",
+    "Template": "/var/lib/libvirt/images/templates/linux.raw",
+    "SHA256": "REPLACE_WITH_VERIFIED_RAW_SHA256",
+    "UUID": "REPLACE_WITH_FRESH_UUID_V4",
+    "Resources": {
+      "CPUs": 4,
+      "MemoryMiB": 6144,
+      "DiskGiB": 40,
+      "Network": "rr-isolated"
+    }
+  },
+  "Native": {
+    "GitHubConfig": "/etc/runrs/libvirt-github.json",
+    "InstallationID": 1001,
+    "Profile": "vm-libvirt-linux",
+    "Budget": {
+      "parallel": 1,
+      "cpus": 2,
+      "memory_bytes": 2147483648,
+      "min_free_bytes": 5368709120
+    },
+    "Manifest": {
+      "OS": "linux",
+      "Arch": "amd64",
+      "AgentVersion": "devel",
+      "RunnerVersion": "2.339.1",
+      "RunnerDir": "/opt/runrs-runr/runner"
+    }
+  },
+  "Bootstrap": {
+    "Listen": "192.0.2.10:9444",
+    "CertFile": "/etc/runrs/bootstrap.crt",
+    "KeyFile": "/etc/runrs/bootstrap.key"
+  },
+  "RunnerGroupID": 10
+}

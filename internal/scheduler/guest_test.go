@@ -12,7 +12,7 @@ import (
 )
 
 func TestNativeGuestReservation(t *testing.T) {
-	for _, scenario := range []string{"normal", "manifest", "privileges", "lost POST", "policy", "busy", "consumed", "canceled", "lost delivery", "expired"} {
+	for _, scenario := range []string{"normal", "manifest", "privileges", "lost POST", "policy", "busy", "consumed", "canceled", "lost delivery", "expired", "mirror", "fallback", "required", "certificate", "forbidden", "interrupted", "invalid result"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			f := newFixture(t, demand(200, 1), demand(100, 2))
@@ -26,6 +26,13 @@ func TestNativeGuestReservation(t *testing.T) {
 			}
 			cfg := GuestConfig{InstallationID: 100, Profile: "general", Budget: Profile{Parallel: 1, CPUs: 1, MemoryBytes: 10, MinFreeBytes: 50}, Manifest: host.GuestManifest{OS: "linux", Arch: "amd64", AgentVersion: "devel", RunnerVersion: "2.339.1", RunnerDir: "/opt/runrs-runr/runner"}}
 			b := host.GuestBinding{InstanceID: "vm1", Generation: 1, UUID: "abc", PlanID: "plan", ExpiresAt: time.Now().Add(time.Minute)}
+			cacheResult := map[string]string{"mirror": host.GuestMirror, "fallback": host.GuestUnavailable, "required": host.GuestDisabled, "certificate": host.GuestTLS, "forbidden": host.GuestDenied, "interrupted": host.GuestInterrupted, "invalid result": "not a cache status"}[scenario]
+			if cacheResult != "" {
+				cfg.Cache = host.GuestCachePolicy{Mode: "preferred", Origin: "https://mirror.test"}
+				if scenario == "required" {
+					cfg.Cache.Mode = "required"
+				}
+			}
 			checks := 0
 			pilot, err := NewGuestPilot(db, nil, f.remote, cfg, b, func(context.Context) error {
 				checks++
@@ -48,6 +55,53 @@ func TestNativeGuestReservation(t *testing.T) {
 				pilot.s.now = func() time.Time { return b.ExpiresAt }
 			}
 			reply, err := pilot.Poll(ctx, report)
+			if cacheResult != "" {
+				now := pilot.s.now()
+				pilot.s.now = func() time.Time { return now }
+				for attempt := 1; attempt <= 3; attempt++ {
+					if err != nil || reply.Cache == nil || *reply.Cache != cfg.Cache || reply.Assignment != nil || f.remote.creates != 0 {
+						t.Fatal("cache preflight missing", reply, err)
+					}
+					if scenario == "interrupted" {
+						if err := pilot.AbortCacheCheck(ctx); err != nil {
+							t.Fatal(err)
+						}
+						var decision string
+						if err := db.QueryRow("SELECT cache_decision FROM vm_instances").Scan(&decision); err != nil || decision != "blocked" {
+							t.Fatal(decision, err)
+						}
+						return
+					}
+					report.CacheResult = cacheResult
+					reply, err = pilot.Poll(ctx, report)
+					report.CacheResult = ""
+					if cfg.Cache.Allows(cacheResult) {
+						break
+					}
+					var count int
+					if e := db.QueryRow("SELECT count(*) FROM reservations").Scan(&count); e != nil || count != 0 || f.remote.creates != 0 || reply.Assignment != nil {
+						t.Fatal("unsafe registration", e)
+					}
+					if scenario != "required" || attempt == 3 {
+						if err == nil {
+							t.Fatal("accepted failed source")
+						}
+						if scenario != "invalid result" {
+							var consumed bool
+							var reason string
+							if e := db.QueryRow("SELECT consumed_at IS NOT NULL,cache_result FROM vm_instances").Scan(&consumed, &reason); e != nil || !consumed || reason != cacheResult {
+								t.Fatal("missing blocked decision", e, reason)
+							}
+						}
+						return
+					}
+					if err != nil || reply.Cache != nil {
+						t.Fatal("no backoff", err)
+					}
+					now = now.Add(6 * time.Second)
+					reply, err = pilot.Poll(ctx, report)
+				}
+			}
 			if scenario == "manifest" || scenario == "privileges" || scenario == "expired" {
 				if err == nil || f.remote.creates != 0 {
 					t.Fatal("unsafe admission")

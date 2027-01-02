@@ -78,6 +78,7 @@ export interface Report {
     profiles?: string[]
     parallel?: number
     profile_slots?: Record<string, number>
+    installations?: number[]
     toolchain_error?: string
     toolchains?: Record<string, string>
     disks: { path: string; free_bytes: number }[]
@@ -102,6 +103,7 @@ export interface Host {
   Fresh: boolean
   OfflineSince?: string
   RunnerReportFresh: boolean
+  CleanupBlocked?: boolean
   RunnerOfflineSince?: string
   Draining: boolean
   AgentUpdate?: string
@@ -184,6 +186,8 @@ export interface Config extends Page {
 }
 
 export interface VMProvider {
+  Remote?: string
+  Kind?: string
   CheckedAt: string
   Permissions: { Privilege: string; Paths: string[] }[] | null
   Name: string
@@ -213,6 +217,7 @@ export interface VMProvider {
   TemplateGiB: number
 }
 export interface VMPool {
+  Priority?: number
   Automatic?: boolean
   VMIDEnd?: number
   IdleSeconds?: number
@@ -239,6 +244,12 @@ export interface VMPool {
   InstanceID: string
 }
 export interface VMInstance {
+  CacheMode?: string
+  CacheResult?: string
+  CacheDecision?: string
+  CacheCheckedAt?: number
+  PoolRevision?: number
+  TemplateRevision?: string
   AccessPending?: boolean
   Progress?: string
   CloneMS?: number | null
@@ -263,7 +274,31 @@ export interface VMInstance {
   Consumed: boolean
   Pending: boolean
 }
+export interface RecoveryEntry {
+  Pool: string
+  Instance: string
+  Node: string
+  VMID: number
+  State: string
+  Reason: string
+  Assignment: string
+  Runner: number
+  Job: number
+  Busy: boolean
+  Finished: boolean
+  Phase: string
+  RunnerStatus: string
+  AccessPending: boolean
+}
+export type VMBudget = Record<'Instances' | 'Creating' | 'CPUs' | 'MemoryMiB' | 'DiskGiB' | 'IPs', number>
 export interface Infrastructure {
+  LibvirtAvailable?: boolean
+  LibvirtRemotes?: Record<string, string>
+  Budgets?: Record<string, VMBudget>
+  Usage?: Record<string, VMBudget>
+  Recovery?: Record<string, RecoveryEntry[] | null>
+  Retrying?: string[]
+  Review?: { Token: string; Ready: boolean; Entries: RecoveryEntry[] | null }
   Revision: number
   Providers: Record<string, VMProvider>
   Pools: Record<string, VMPool>

@@ -36,6 +36,8 @@ const { page } = defineProps<{
     Available: boolean
     Compatible: boolean
     Hosts: Record<string, Host>
+    Pools?: Record<string, string>
+    GuestStats?: Record<string, { Mirror: number; Direct: number; Blocked: number }>
     Pins: Record<string, string> | null
     Status: {
       Sources?: string[]
@@ -175,7 +177,8 @@ const bytes = (n: number) =>
     </template>
   </section>
   <section v-if="source === 'playwright'">
-    <h2>{{ t('Linux hosts') }}</h2>
+    <h2>{{ t('Playwright downloads') }}</h2>
+    <h3>{{ t('Linux hosts') }}</h3>
     <p>
       {{
         t('Apply a profile update to each host after saving. Unreachable caches are skipped at job start.')
@@ -217,7 +220,33 @@ const bytes = (n: number) =>
           </small>
         </div>
       </div>
-      <ActionButton name="action" value="settings">{{ t('Save host settings') }}</ActionButton>
+      <template v-if="Object.keys(page.Pools ?? {}).length">
+        <h3>{{ t('Runner pools') }}</h3>
+        <p>
+          {{
+            t(
+              'New guest sessions check Playwright before registration. Preferred allows direct downloads during outages. Required waits for the cache. Certificate and access errors block both modes.',
+            )
+          }}
+        </p>
+        <label v-for="(mode, name) in page.Pools" :key="name">
+          {{ name }}
+          <select :name="'pool.' + name" :value="mode">
+            <option value="off">{{ t('Off') }}</option>
+            <option value="preferred">{{ t('Preferred') }}</option>
+            <option value="required">{{ t('Required') }}</option>
+          </select>
+          <small v-if="page.GuestStats" class="items">
+            <span>{{ t('Guest decisions in 24 hours') }}</span>
+            <span>{{ t('Mirror') }} {{ page.GuestStats[name]?.Mirror ?? 0 }}</span>
+            <span>{{ t('Direct fallback') }} {{ page.GuestStats[name]?.Direct ?? 0 }}</span>
+            <span>{{ t('Blocked') }} {{ page.GuestStats[name]?.Blocked ?? 0 }}</span>
+          </small>
+        </label>
+      </template>
+      <ActionButton name="action" value="settings">
+        {{ t(Object.keys(page.Pools ?? {}).length ? 'Save download settings' : 'Save host settings') }}
+      </ActionButton>
     </form>
   </section>
   <template v-if="page.Compatible">

@@ -198,6 +198,11 @@ func (m *managedServer) view(r *http.Request) setupView {
 	}
 	if setupSection(r) == "infrastructure" {
 		view.Infrastructure = m.infrastructure(r.Context())
+		if view.Infrastructure.RestoreLocked {
+			if policy, err := m.policy.Read(r.Context()); err == nil {
+				view.Scheduling.Paused = policy.StartsPaused
+			}
+		}
 	}
 	if r.URL.Query().Get("action") == "vm-pools" {
 		view.Pools = cfg.Pools
@@ -513,10 +518,10 @@ func updateHost(r *http.Request, next *managedConfig) error {
 				if account == "" {
 					continue
 				}
-				if !setupAccount.MatchString(account) || used[account] {
+				if !setupAccount.MatchString(account) || used[strings.ToLower(account)] {
 					return errors.New("enter a distinct standard macOS account for each selected organization")
 				}
-				used[account], h.Accounts[install.ID] = true, account
+				used[strings.ToLower(account)], h.Accounts[install.ID] = true, account
 			}
 		}
 		if len(h.Accounts) == 0 {

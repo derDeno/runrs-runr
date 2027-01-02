@@ -62,13 +62,16 @@ func (c Catalog) Validate() error {
 			return errors.New("invalid VM pool name or empty revision history")
 		}
 		for _, cfg := range versions {
-			real := cfg.Kind == "proxmox"
+			real := cfg.ManagedVM()
 			if cfg.Budget != (Budget{}) {
 				if real || !cfg.Budget.valid() || cfg.IdleSeconds < 1 || cfg.IdleSeconds > 86400*30 || cfg.Priority < 0 || cfg.Priority > 100 || cfg.MaxInstances > 10000 || cfg.MaxCreating > 64 || !cfg.Budget.fits(Budget{}, cfg.Resources) {
 					return errors.New("invalid VM scaling budget, priority or idle timeout")
 				}
 			}
-			if real && (cfg.ProviderRevision < 1 || cfg.VMID < 100 || cfg.TemplateID < 100 ||
+			if cfg.Kind == "libvirt" && (!cfg.ValidLimits() || cfg.ProviderRevision < 1 || cfg.Priority < 0 || cfg.Priority > 100 || cfg.Installation < 1 || cfg.RunnerGroupID < 1 || cfg.Enabled && cfg.Draining || !strings.HasPrefix(cfg.Label, "rr-vm-") || len(cfg.TemplateRevision) != 64 || len(cfg.Approval) != 64 || cfg.CloneSeconds > 3600 || cfg.Resources.CPUs > 256 || cfg.Resources.MemoryMiB < 512 || cfg.Resources.MemoryMiB > 1048576 || cfg.Resources.DiskGiB > 65536 || cfg.VMID != 0 || cfg.VMIDEnd != 0 || cfg.TemplateID != 0 || cfg.VLAN != 0 || cfg.ResourcePool != name) {
+				return errors.New("invalid libvirt pool configuration")
+			}
+			if cfg.Kind == "proxmox" && (cfg.Priority < 0 || cfg.Priority > 100 || cfg.ProviderRevision < 1 || cfg.VMID < 100 || cfg.TemplateID < 100 ||
 				cfg.VMID == cfg.TemplateID || cfg.VLAN < 0 || cfg.VLAN > 4094 || !cfg.ValidLimits() || cfg.CloneSeconds > 3600 || cfg.Resources.CPUs > 256 ||
 				cfg.Resources.MemoryMiB < 512 || cfg.Resources.MemoryMiB > 1048576 || cfg.Resources.DiskGiB > 65536 ||
 				!identifier.MatchString(cfg.InstanceID) || len(cfg.Approval) != 64 || len(cfg.TemplateRevision) != 40 ||
@@ -121,7 +124,12 @@ func (c Catalog) Validate() error {
 	return nil
 }
 
+func (cfg Config) ManagedVM() bool { return cfg.Kind == "proxmox" || cfg.Kind == "libvirt" }
+
 func (cfg Config) ValidLimits() bool {
+	if cfg.Kind == "libvirt" {
+		return cfg.Automatic && cfg.MaxInstances >= 1 && cfg.MaxInstances <= 16 && cfg.MaxCreating >= 1 && cfg.MaxCreating <= cfg.MaxInstances && cfg.MinReady >= 0 && cfg.MinReady <= cfg.MaxInstances && cfg.IdleSeconds >= 30 && cfg.IdleSeconds <= 86400
+	}
 	if !cfg.Automatic {
 		return cfg.MaxInstances == 1 && cfg.MaxCreating == 1 && cfg.MinReady == 0
 	}

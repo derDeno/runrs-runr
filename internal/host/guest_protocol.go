@@ -14,7 +14,34 @@ import (
 type GuestManifest struct {
 	OS, Arch, AgentVersion, RunnerVersion, RunnerDir string
 }
+
+// GuestCachePolicy applies only to public Playwright archives. An absent
+// policy leaves the runner environment unchanged, including on older guests.
+type GuestCachePolicy struct {
+	Mode, Origin string
+}
+
+func (p GuestCachePolicy) Valid() bool {
+	return p == (GuestCachePolicy{}) || (p.Mode == "preferred" || p.Mode == "required") && ValidCacheOrigin(p.Origin)
+}
+
+const (
+	GuestInterrupted = "Playwright check interrupted"
+	GuestMirror      = "Playwright cache verified"
+	GuestUnavailable = "Playwright cache unreachable"
+	GuestDisabled    = "Playwright source unavailable"
+	GuestDenied      = "Playwright cache access denied"
+	GuestTLS         = "Playwright certificate rejected"
+	GuestTool        = "Playwright Node.js check failed"
+	GuestInvalid     = "Unexpected Playwright cache response"
+)
+
+func (p GuestCachePolicy) Allows(result string) bool {
+	return p.Mode != "" && p.Valid() && (result == GuestMirror || p.Mode == "preferred" && (result == GuestUnavailable || result == GuestDisabled))
+}
+
 type GuestReport struct {
+	CacheResult                 string `json:",omitempty"`
 	Manifest                    GuestManifest
 	CPUs                        int
 	FreeRAM, TotalRAM, FreeDisk uint64
@@ -23,6 +50,7 @@ type GuestReport struct {
 	ExitCode                    int
 }
 type GuestReply struct {
+	Cache      *GuestCachePolicy `json:",omitempty"`
 	Assignment *Assignment
 	Finished   bool
 }

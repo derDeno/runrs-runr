@@ -5,6 +5,7 @@ import Button from 'primevue/button'
 import SettingsDialog from './SettingsDialog.vue'
 import ActionButton from './ActionButton.vue'
 import EditButton from './EditButton.vue'
+import LibvirtForm from './LibvirtForm.vue'
 import VMProviderForm from './VMProviderForm.vue'
 import VMPoolForm from './VMPoolForm.vue'
 import { t } from './store'
@@ -16,16 +17,38 @@ const tabs = {
   templates: 'Templates',
   pools: 'Runner pools',
   instances: 'Instances',
+  budgets: 'Resource budgets',
+  recovery: 'Recovery',
 }
 const route = useRoute()
 const tab = computed(() => String(route.query.tab || 'providers'))
 const link = (tab: string) => '/admin/configuration?section=infrastructure&tab=' + tab
 const providers = computed(() => Object.values(data.Providers))
+const clusters = computed(() => Array.from(new Map(providers.value.map((p) => [p.Scope, p])).values()))
+const budgetProvider = computed(() => (editing.value ? data.Providers[editing.value] : undefined))
+const dimensions = [
+  ['Instances', 'instances', 'Instances', 10000],
+  ['Creating', 'creating', 'Parallel starts', 64],
+  ['CPUs', 'cpus', 'vCPU', 16777216],
+  ['MemoryMiB', 'memory', 'RAM (MiB)', 1099511627776],
+  ['DiskGiB', 'disk', 'Disk (GiB)', 1099511627776],
+  ['IPs', 'ips', 'IP addresses', 10000],
+] as const
+const reports = computed(
+  () => data.Review?.Entries ?? Object.values(data.Recovery ?? {}).flatMap((rows) => rows ?? []),
+)
 const approved = computed(() => providers.value.filter((p) => p.Approved && !p.Locked))
 const connected = computed(() =>
   page.Apps?.some((a) => a.Installations?.some((i) => i.runner_group_id > 0)),
 )
 const editing = ref<string>()
+const driver = ref('proxmox')
+const kvmAvailable = computed(
+  () => data.LibvirtAvailable || Object.keys(data.LibvirtRemotes ?? {}).length > 0,
+)
+const local = computed(() =>
+  editing.value ? data.Providers[editing.value]?.Kind === 'libvirt' : driver.value === 'libvirt',
+)
 const instance = (pool: VMPool) => data.Instances?.find((i) => i.ID === pool.InstanceID)
 const valid = (pool: VMPool) =>
   approved.value.some((p) => p.Name === pool.Connection.ID && p.Revision === pool.ProviderRevision)
@@ -48,7 +71,7 @@ function actions(vm: VMInstance) {
     vm.Progress &&
     ['Guest connected', 'Waiting for guest', 'Remove guest file access'].includes(vm.Progress)
   if (session) return ['cancel']
-  if (vm.AccessPending) return []
+  if (p.Kind === 'libvirt' || vm.AccessPending) return []
   if (p.Automatic && (p.Enabled || p.Draining)) return []
   if (!valid(p) || vm.State === 'deleted' || vm.State === 'quarantined') return []
   if (vm.Pending) return ['status']
@@ -60,6 +83,12 @@ function actions(vm: VMInstance) {
   const next: Record<string, string> = { cloned: 'configure', configured: 'resize', prepared: 'start' }
   return [...(launch && next[vm.State] ? [next[vm.State]] : []), 'delete']
 }
+function cacheDecision(vm: VMInstance) {
+  if (vm.CacheDecision === 'mirror') return t('Using Playwright cache')
+  if (vm.CacheDecision === 'direct') return t('Direct Playwright downloads')
+  if (vm.CacheDecision === 'waiting') return t('Waiting for Playwright cache')
+  return t('Registration blocked by cache policy')
+}
 function timings(vm: VMInstance) {
   return Object.entries({
     'Clone duration': vm.CloneMS,
@@ -68,6 +97,10 @@ function timings(vm: VMInstance) {
     'Deletion duration': vm.DeleteMS,
     'Open task age': vm.PendingMS,
   }).filter((entry): entry is [string, number] => entry[1] != null && entry[1] >= 0)
+}
+function addProvider() {
+  driver.value = 'proxmox'
+  editing.value = ''
 }
 function ask(op: string) {
   if (op === 'status') return undefined
@@ -90,10 +123,119 @@ function ask(op: string) {
     </RouterLink>
   </nav>
   <p v-if="data.RestoreLocked">{{ t('Infrastructure writes are blocked pending recovery.') }}</p>
-  <section v-if="tab === 'providers'">
+  <p v-if="data.Retrying?.length">{{ t('Automatic retry pending for') }} {{ data.Retrying.join(', ') }}</p>
+  <section v-if="tab === 'budgets'">
+    <h2>{{ t('Resource budgets') }}</h2>
+    <p>
+      {{
+        t(
+          'Used / limit across all pools with the same cluster ID. A dash means no shared limit is configured.',
+        )
+      }}
+    </p>
+    <p v-if="!clusters.length">{{ t('Add provider') }}</p>
+    <ul>
+      <li v-for="p in clusters" :key="p.Scope">
+        <div class="row">
+          <strong>{{ p.Scope }}</strong>
+          <EditButton @click="editing = p.Name" />
+        </div>
+        <div class="items">
+          <span v-for="[key, , label] in dimensions" :key="key">
+            {{ t(label) }} {{ data.Usage?.[p.Scope]?.[key] ?? '?' }} /
+            {{ data.Budgets?.[p.Scope]?.[key] ?? '–' }}
+          </span>
+        </div>
+      </li>
+    </ul>
+    <SettingsDialog
+      v-if="budgetProvider"
+      :title="t('Resource budgets') + ' / ' + budgetProvider.Scope"
+      action="infra-budget"
+      :submit-label="t('Save budget')"
+      @close="editing = undefined"
+    >
+      <input type="hidden" name="name" :value="budgetProvider.Name" />
+      <input type="hidden" name="version" :value="budgetProvider.Revision" />
+      <input type="hidden" name="infra_revision" :value="data.Revision" />
+      <label v-for="[key, name, label, max] in dimensions" :key="key">
+        {{ t(label) }}
+        <input
+          type="number"
+          :name="name"
+          min="1"
+          :max="max"
+          required
+          :value="data.Budgets?.[budgetProvider.Scope]?.[key]"
+        />
+      </label>
+    </SettingsDialog>
+  </section>
+  <section v-else-if="tab === 'recovery'">
     <div class="row">
-      <h2>{{ t('Proxmox connections') }}</h2>
-      <Button aria-haspopup="dialog" @click="editing = ''">{{ t('Add provider') }}</Button>
+      <h2>{{ t('Recovery') }}</h2>
+      <Button class="secondary" @click="$emit('refresh')">{{ t('Refresh') }}</Button>
+    </div>
+    <p v-if="data.RestoreLocked">
+      {{
+        t(
+          'Stop the previous controller. Check the inventory against the providers and GitHub. Untracked VMs remain untouched.',
+        )
+      }}
+    </p>
+    <p v-else-if="!Object.keys(data.Recovery ?? {}).length">{{ t('No pending recovery checks.') }}</p>
+    <p v-else>{{ t('Checking pools') }} {{ Object.keys(data.Recovery ?? {}).join(', ') }}</p>
+    <ul>
+      <li v-for="e in reports" :key="e.Pool + '/' + (e.Instance || e.VMID)">
+        <div class="items">
+          <strong>{{ e.Pool }}</strong>
+          <span v-if="e.VMID">{{ e.Node }} / {{ e.VMID }}</span>
+          <span>{{ e.Instance }}</span>
+          <span>{{ t(e.Reason) }}</span>
+          <span v-if="e.State">{{ t(e.State) }}</span>
+        </div>
+        <small v-if="e.Assignment" class="items">
+          <span>{{ e.Assignment }} ({{ t(e.Phase) }})</span>
+          <span v-if="e.Runner">Runner {{ e.Runner }} {{ t(e.RunnerStatus) }}</span>
+          <span v-if="e.Busy">{{ t('Busy') }}</span>
+          <span v-if="e.Job">Job {{ e.Job }} {{ e.Finished ? t('Completed') : '' }}</span>
+        </small>
+      </li>
+    </ul>
+    <p v-if="data.RestoreLocked && !page.Paused">
+      {{ t('Pause scheduling before checking the inventory.') }}
+    </p>
+    <p v-else-if="data.Review && !data.Review.Ready">
+      {{ t('Resolve outstanding checks and review again.') }}
+    </p>
+    <form v-if="data.RestoreLocked" class="inline items" method="post" action="/admin/configuration">
+      <input type="hidden" name="infra_revision" :value="data.Revision" />
+      <ActionButton name="action" value="infra-review" :disabled="!page.Paused">
+        {{ t('Check inventory') }}
+      </ActionButton>
+      <template v-if="data.Review?.Ready">
+        <input type="hidden" name="ticket" :value="data.Review.Token" />
+        <ActionButton
+          name="action"
+          value="infra-release"
+          :disabled="!page.Paused"
+          :data-confirm="
+            t(
+              'Confirm that the previous controller is stopped and the inventory has been checked. Allow cleanup again? Scheduling stays paused.',
+            )
+          "
+        >
+          {{ t('Release restore lock') }}
+        </ActionButton>
+      </template>
+    </form>
+  </section>
+  <section v-else-if="tab === 'providers'">
+    <div class="row">
+      <h2>{{ t('VM providers') }}</h2>
+      <Button aria-haspopup="dialog" @click="addProvider">
+        {{ t('Add provider') }}
+      </Button>
     </div>
     <p>
       {{
@@ -135,11 +277,15 @@ function ask(op: string) {
         </div>
         <div class="items">
           <span>{{ p.Scope }} / {{ p.Node }}</span>
-          <span>{{ t(p.ACLTokenID ? 'Automatic guest file access' : 'Manual guest file access') }}</span>
-          <span>{{ p.ResourcePool }}</span>
+          <span v-if="p.Kind === 'libvirt'">libvirt/KVM (VirtIO)</span>
+          <span v-else>
+            {{ t(p.ACLTokenID ? 'Automatic guest file access' : 'Manual guest file access') }}
+          </span>
+          <span v-if="p.ResourcePool">{{ p.ResourcePool }}</span>
           <span>{{ p.Storage }}</span>
-          <span>{{ p.Bridge }} (VLAN {{ p.VLAN }})</span>
-          <span>
+          <span v-if="p.Kind === 'libvirt'">{{ p.Bridge }}</span>
+          <span v-else>{{ p.Bridge }} (VLAN {{ p.VLAN }})</span>
+          <span v-if="p.Kind !== 'libvirt'">
             VMID {{ p.VMID }}
             <template v-if="p.LastVMID">– {{ p.LastVMID }}</template>
           </span>
@@ -165,7 +311,9 @@ function ask(op: string) {
     <ul>
       <li v-for="p in providers" :key="p.Name">
         <div class="row">
-          <strong>{{ p.Name }} / {{ p.TemplateID }} ({{ p.Arch }})</strong>
+          <strong>
+            {{ p.Name }} / {{ p.Kind === 'libvirt' ? p.Storage + '.raw' : p.TemplateID }} ({{ p.Arch }})
+          </strong>
           <span>
             {{ t(p.Locked ? 'Locked' : p.Approved ? 'Approved' : p.Checked ? 'Verified' : 'Not checked') }}
           </span>
@@ -238,13 +386,15 @@ function ask(op: string) {
           <span>{{ page.Groups?.[p.Installation] || p.RunnerGroupID }} ({{ p.Installation }})</span>
           <span>{{ p.Connection.ID }} / {{ p.Node }}</span>
           <span>{{ p.Storage }}</span>
-          <span>{{ p.Resources.Network }} (VLAN {{ p.VLAN }})</span>
+          <span v-if="p.Kind === 'libvirt'">{{ p.Resources.Network }}</span>
+          <span v-else>{{ p.Resources.Network }} (VLAN {{ p.VLAN }})</span>
         </div>
         <p class="items">
           <span>{{ p.Resources.CPUs }} vCPU</span>
           <span>{{ p.Resources.MemoryMiB }} MiB RAM</span>
           <span>{{ p.Resources.DiskGiB }} GiB</span>
           <span>{{ p.CloneSeconds }} s</span>
+          <span v-if="p.Automatic">{{ t('Priority') }} {{ p.Priority ?? 0 }}</span>
           <span>{{ t('Maximum instances') }} {{ p.MaxInstances }}</span>
         </p>
         <p v-if="p.Automatic" class="items">
@@ -253,15 +403,19 @@ function ask(op: string) {
           <span>{{ p.Resources.MemoryMiB * p.MaxInstances }} MiB RAM</span>
           <span>{{ p.Resources.DiskGiB * p.MaxInstances }} GiB</span>
         </p>
-        <template v-if="p.Kind === 'proxmox'">
-          <small>
+        <template v-if="p.Kind === 'proxmox' || p.Kind === 'libvirt'">
+          <small v-if="p.Kind === 'libvirt'">
+            libvirt/KVM / SHA-256
+            <code>{{ p.TemplateRevision }}</code>
+          </small>
+          <small v-else>
             {{ t('Template ID') }} {{ p.TemplateID }} → VMID {{ p.VMID }}
             <template v-if="p.Automatic">– {{ p.VMIDEnd ?? p.VMID }}</template>
             / {{ t('Template digest') }}
             <code>{{ p.TemplateRevision }}</code>
           </small>
           <small v-if="valid(p)" class="items">
-            <span>
+            <span v-if="p.Kind !== 'libvirt'">
               {{ t('Verified permissions') }} ({{ data.Providers[p.Connection.ID]?.Permissions?.length }})
             </span>
             <span v-if="p.Automatic">
@@ -288,9 +442,11 @@ function ask(op: string) {
               :disabled="data.RestoreLocked"
               :data-confirm="
                 t(
-                  p.Automatic
-                    ? 'Authorize automatic provisioning, JIT registration and permanent disposal of VMs in this range?'
-                    : 'Activate this pool with the displayed routing and resources?',
+                  p.Kind === 'libvirt'
+                    ? 'Authorize automatic KVM clones, JIT registration and permanent disposal within these limits?'
+                    : p.Automatic
+                      ? 'Authorize automatic provisioning, JIT registration and permanent disposal of VMs in this range?'
+                      : 'Activate this pool with the displayed routing and resources?',
                 )
               "
               :data-confirm-subject="name"
@@ -369,6 +525,11 @@ function ask(op: string) {
           <code>{{ vm.ID }}</code>
           <span>{{ vm.Provider }}</span>
           <span>{{ t('Generation') }} {{ vm.Generation }}</span>
+          <span v-if="vm.TemplateRevision">
+            {{ t('Template revision') }}
+            <code>{{ vm.TemplateRevision }}</code>
+          </span>
+          <span v-if="vm.PoolRevision">{{ t('Pool revision') }} {{ vm.PoolRevision }}</span>
           <span>{{ new Date(vm.Created).toLocaleString() }}</span>
           <span v-if="vm.Seen">{{ t('Last seen') }} {{ new Date(vm.Seen).toLocaleString() }}</span>
         </div>
@@ -377,13 +538,23 @@ function ask(op: string) {
             {{ t(label) }} {{ ms < 1000 ? ms + ' ms' : Math.round(ms / 100) / 10 + ' s' }}
           </span>
         </div>
+        <div v-if="vm.CacheResult" class="items">
+          <strong>{{ cacheDecision(vm) }}</strong>
+          <span v-if="vm.CacheDecision !== 'mirror'">{{ t(vm.CacheResult) }}</span>
+          <span>{{ t(vm.CacheMode === 'required' ? 'Required' : 'Preferred') }}</span>
+          <span v-if="vm.CacheCheckedAt">
+            {{ t('Last guest cache check') }} {{ new Date(vm.CacheCheckedAt).toLocaleString() }}
+          </span>
+        </div>
         <p v-if="vm.Task">{{ t('Task') }} {{ t(vm.Task) }}</p>
         <p v-if="vm.State === 'quarantined'">
           {{
             t(
               data.Pools[vm.Pool]?.Kind === 'simulation'
                 ? 'Check the simulated inventory and instance identity.'
-                : 'Check ownership and task history in Proxmox. Automatic retries are blocked.',
+                : data.Pools[vm.Pool]?.Kind === 'libvirt'
+                  ? 'Check the KVM domain, UUID and disk before recovery.'
+                  : 'Check ownership and task history in Proxmox. Automatic retries are blocked.',
             )
           }}
         </p>
@@ -427,13 +598,29 @@ function ask(op: string) {
   <SettingsDialog
     v-if="editing !== undefined && tab === 'providers'"
     :title="t(editing ? 'Edit provider' : 'Add provider')"
-    action="infra-provider"
+    :action="local ? 'infra-provider-libvirt' : 'infra-provider'"
     :submit-label="t('Save provider')"
     @close="editing = undefined"
   >
     <input type="hidden" name="infra_revision" :value="data.Revision" />
     <input type="hidden" name="version" :value="data.Providers[editing]?.Revision ?? 0" />
-    <VMProviderForm :item="data.Providers[editing]" />
+    <label v-if="!editing">
+      {{ t('Provider type') }}
+      <select v-model="driver">
+        <option value="proxmox">Proxmox</option>
+        <option value="libvirt" :disabled="!kvmAvailable">libvirt/KVM</option>
+      </select>
+    </label>
+    <small v-if="!kvmAvailable && (!editing || local)">
+      {{ t('Configure RUNRS_LIBVIRT_ROOT for local KVM or RUNRS_LIBVIRT_REMOTES for SSH targets.') }}
+    </small>
+    <LibvirtForm
+      v-if="local"
+      :available="data.LibvirtAvailable"
+      :remotes="data.LibvirtRemotes"
+      :item="data.Providers[editing]"
+    />
+    <VMProviderForm v-else :item="data.Providers[editing]" />
   </SettingsDialog>
   <SettingsDialog
     v-if="editing !== undefined && tab === 'pools'"

@@ -38,7 +38,10 @@ func main() {
 	for _, action := range []string{"configure", "resize", "start", "identify", "run", "reconcile", "stop", "force-stop", "delete"} {
 		pveActions[action] = flag.String("proxmox-"+action, "", action+" a verified pilot VM using the approved JSON plan")
 	}
-	approval := flag.String("approve-plan", "", "exact approval hash from -proxmox-preview")
+	helper := flag.Bool("libvirt-helper", false, "serve one KVM request on stdin")
+	libvirtFile := flag.String("libvirt-pilot", "", "KVM pilot JSON file")
+	libvirtAction := flag.String("libvirt-action", "", "preview, clone, start, run, status, stop, reconcile or delete")
+	approval := flag.String("approve-plan", "", "exact approval hash from provider preview")
 	addr := flag.String("listen", "127.0.0.1:8080", "private HTTP listen address")
 	publicHTTPS := flag.String("public-https-listen", "", "managed HTTPS listen address using Let's Encrypt (accepts its subscriber agreement)")
 	adminOrigin := flag.String("admin-origin", "", "private HTTPS origin of the administration interface")
@@ -60,6 +63,12 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *helper {
+		if flag.NFlag() != 1 || flag.NArg() != 0 || serveKVM(ctx, localRoot(), os.Stdin, os.Stdout, &managedServer{}) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	modes := map[string]string{"check": *pveCheck, "preview": *pvePreview, "clone": *pveClone, "status": *pveStatus}
 	for action, file := range pveActions {
 		modes[action] = *file
@@ -74,6 +83,17 @@ func main() {
 			os.Exit(2)
 		}
 		mode, path = key, file
+	}
+	if *libvirtFile != "" || *libvirtAction != "" {
+		if mode != "" || *managed || *libvirtAction == "" || *libvirtFile == "" || *githubConfig != "" || *pilotConfig != "" || *hostAddr != "" || flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "select a separate libvirt pilot file and action")
+			os.Exit(2)
+		}
+		if err := runLibvirt(ctx, *libvirtFile, *libvirtAction, *data, *approval, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	if mode != "" || *approval != "" {
 		write := mode == "clone" || pveActions[mode] != nil

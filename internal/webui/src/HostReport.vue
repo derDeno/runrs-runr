@@ -31,6 +31,14 @@ function formatBytes(bytes: number) {
 </script>
 <template>
   <div class="host-report">
+    <p>{{ t('Self-managed host with a persistent agent. VM pools cannot delete this machine.') }}</p>
+    <p v-if="resources.os === 'darwin'">
+      {{ t('One native runner at a time. Each job has a private home and keychain path.') }}
+    </p>
+    <p v-if="resources.os === 'darwin' && resources.installations?.length" class="items">
+      <span>{{ t('Reported GitHub installation IDs') }}</span>
+      <code v-for="id in resources.installations" :key="id">{{ id }}</code>
+    </p>
     <dl class="items host-resources">
       <div>
         <dt>{{ t('Platform') }}</dt>

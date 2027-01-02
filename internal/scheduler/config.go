@@ -22,15 +22,16 @@ type Profile struct {
 }
 
 type Config struct {
-	Installations   []int64                   `json:"installations"`
-	Hosts           map[string][]string       `json:"hosts"`
-	Profiles        map[string]Profile        `json:"profiles"`
-	IdleTimeout     string                    `json:"idle_timeout"`
-	ParallelPerHost int                       `json:"parallel_per_host"`
-	HostSlots       map[string]int            `json:"host_slots,omitempty"`
-	ProfileSlots    map[string]map[string]int `json:"profile_slots,omitempty"`
-	VMOnly          bool                      `json:"-"`
-	idle            time.Duration
+	Installations    []int64                   `json:"installations"`
+	Hosts            map[string][]string       `json:"hosts"`
+	Profiles         map[string]Profile        `json:"profiles"`
+	IdleTimeout      string                    `json:"idle_timeout"`
+	ParallelPerHost  int                       `json:"parallel_per_host"`
+	HostSlots        map[string]int            `json:"host_slots,omitempty"`
+	ProfileSlots     map[string]map[string]int `json:"profile_slots,omitempty"`
+	MacInstallations map[string][]int64        `json:"-"`
+	VMOnly           bool                      `json:"-"`
+	idle             time.Duration
 }
 
 // RunnerSlots respects the agent's current capacity while a configuration

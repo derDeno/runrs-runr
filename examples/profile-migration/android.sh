@@ -60,8 +60,11 @@ case "${1:-}" in
     test "$(uname -sm)" = "Linux x86_64" || fail "Android pilot requires Linux AMD64"
     case "${2:-}" in
       rr-android) ;;
+      rr-vm-android)
+        test -n "${RUNRS_ANDROID_PACKAGE:-}" || fail "Set the expected debug APK package"
+        prepare ;;
       rr-linux-setup) prepare ;;
-      *) fail "Select rr-android or rr-linux-setup" ;;
+      *) fail "Unknown Android pilot profile" ;;
     esac
     check_sdk
     flutter --no-version-check config --jdk-dir "$JAVA_HOME" --android-sdk "$ANDROID_HOME"
@@ -82,6 +85,12 @@ else
   apk=build/app/outputs/flutter-apk/app-debug.apk
   test -s "$apk"
   unzip -tq "$apk"
-  "$ANDROID_HOME/build-tools/$(setting buildTools)/aapt2" dump badging "$apk" | grep '^package:'
+  badging=$("$ANDROID_HOME/build-tools/$(setting buildTools)/aapt2" dump badging "$apk")
+  package=$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+  test -n "$package" || fail "Missing APK package"
+  if [ -n "${RUNRS_ANDROID_PACKAGE:-}" ]; then
+    test "$package" = "$RUNRS_ANDROID_PACKAGE" || fail "Unexpected APK package"
+  fi
+  printf 'APK package %s\n' "$package"
   sha256sum "$apk"
 fi

@@ -19,6 +19,25 @@ import (
 )
 
 func runNativePilot(ctx context.Context, journal pool.Clones, c *proxmox.Client, p proxmox.Preview, pinned proxmox.Machine, job pool.PilotClone, cfg pveConfig, data, mode string) error {
+	return runIsolatedPilot(ctx, journal, job, nativeConfig{cfg.Native, cfg.Bootstrap}, data, mode, nil, func(ctx context.Context) error {
+		_, err := c.VerifyAction(ctx, p, pinned, "stop")
+		return err
+	}, func(cert tls.Certificate, observer *github.Observer, operator *control.Store, gh *github.Pilot) error {
+		return nativeSession(ctx, journal, c, p, pinned, job, cfg, data, cert, observer, operator, gh, nil)
+	})
+}
+
+type nativeConfig struct {
+	Native    scheduler.GuestConfig
+	Bootstrap bootstrapConfig
+}
+type guestChecks struct {
+	identity func() (bootstrap.Identity, error)
+	locked   func(context.Context) (bool, error)
+	running  func(context.Context) error
+}
+
+func runIsolatedPilot(ctx context.Context, journal pool.Clones, job pool.PilotClone, cfg nativeConfig, data, mode string, validate func(github.Settings) error, verifyStopped func(context.Context) error, session func(tls.Certificate, *github.Observer, *control.Store, *github.Pilot) error) error {
 	n := cfg.Native
 	if err := n.Validate(); err != nil {
 		return err
@@ -29,6 +48,11 @@ func runNativePilot(ctx context.Context, journal pool.Clones, c *proxmox.Client,
 	}
 	if len(settings.Apps) != 1 || len(settings.Apps[0].Installations) != 1 || settings.Apps[0].Installations[0].ID != n.InstallationID {
 		return errors.New("native pilot requires one dedicated installation")
+	}
+	if validate != nil {
+		if err := validate(settings); err != nil {
+			return err
+		}
 	}
 	operator, err := control.Open(ctx, filepath.Join(data, "control.db"))
 	if err != nil {
@@ -46,7 +70,7 @@ func runNativePilot(ctx context.Context, journal pool.Clones, c *proxmox.Client,
 		return err
 	}
 	if mode == "reconcile" {
-		if _, err := c.VerifyAction(ctx, p, pinned, "stop"); err != nil {
+		if err := verifyStopped(ctx); err != nil {
 			return err
 		}
 		pilot, err := scheduler.NewGuestPilot(journal.DB, operator, gh, n, host.GuestBinding{InstanceID: job.InstanceID, Generation: job.Generation}, nil)
@@ -70,19 +94,35 @@ func runNativePilot(ctx context.Context, journal pool.Clones, c *proxmox.Client,
 	done := make(chan struct{})
 	go func() { defer close(done); observer.Background(background) }()
 	defer func() { cancel(); <-done }()
-	return nativeSession(ctx, journal, c, p, pinned, job, cfg, data, cert, observer, operator, gh, nil)
+	return session(cert, observer, operator, gh)
 }
 
 func nativeSession(ctx context.Context, journal pool.Clones, c *proxmox.Client, p proxmox.Preview, pinned proxmox.Machine, job pool.PilotClone, cfg pveConfig, data string, cert tls.Certificate, observer *github.Observer, operator *control.Store, gh *github.Pilot, view *webGuest) error {
-	n := cfg.Native
 	automated := view != nil && view.access != nil
 	readIdentity := func() (bootstrap.Identity, error) {
 		if !automated {
 			return c.GuestIdentity(ctx, p, pinned)
 		}
-		return view.access.read(ctx, c, pinned, func() error { return guestAccessGuard(ctx, operator, view, n.InstallationID) })
+		return view.access.read(ctx, c, pinned, func() error { return guestAccessGuard(ctx, operator, view, cfg.Native.InstallationID) })
 	}
-	id, err := readIdentity()
+	checkRights := func(ctx context.Context) (bool, error) {
+		if automated {
+			if err := view.access.acl.CheckRemoved(ctx); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		return c.GuestFilesLocked(ctx, p.Target.VMID)
+	}
+	return serveBoundGuest(ctx, journal, job, nativeConfig{cfg.Native, cfg.Bootstrap}, data, cert, observer, operator, gh, view, guestChecks{identity: readIdentity, locked: checkRights, running: func(ctx context.Context) error {
+		_, err := c.VerifyAction(ctx, p, pinned, "start")
+		return err
+	}})
+}
+
+func serveBoundGuest(ctx context.Context, journal pool.Clones, job pool.PilotClone, cfg nativeConfig, data string, cert tls.Certificate, observer *github.Observer, operator *control.Store, gh *github.Pilot, view *webGuest, checks guestChecks) error {
+	n := cfg.Native
+	id, err := checks.identity()
 	if err != nil {
 		return err
 	}
@@ -102,7 +142,7 @@ func nativeSession(ctx context.Context, journal pool.Clones, c *proxmox.Client, 
 	defer conn.Close()
 	interrupt := context.AfterFunc(ctx, func() { conn.Close() })
 	defer interrupt()
-	current, err := readIdentity()
+	current, err := checks.identity()
 	if err != nil {
 		return err
 	}
@@ -122,23 +162,14 @@ func nativeSession(ctx context.Context, journal pool.Clones, c *proxmox.Client, 
 			slog.Error("failed to revoke native guest binding", "instance", job.InstanceID)
 		}
 	}()
-	checkRights := func(ctx context.Context) (bool, error) {
-		if automated {
-			if err := view.access.acl.CheckRemoved(ctx); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
-		return c.GuestFilesLocked(ctx, p.Target.VMID)
-	}
 	pilot, err := scheduler.NewGuestPilot(journal.DB, operator, gh, n, binding, func(ctx context.Context) error {
 		if view != nil && view.blocked.Load() {
 			return errVMConflict
 		}
-		if _, err := c.VerifyAction(ctx, p, pinned, "start"); err != nil {
+		if err := checks.running(ctx); err != nil {
 			return err
 		}
-		locked, err := checkRights(ctx)
+		locked, err := checks.locked(ctx)
 		if err != nil {
 			return err
 		}
@@ -162,13 +193,13 @@ func nativeSession(ctx context.Context, journal pool.Clones, c *proxmox.Client, 
 	}
 	if view != nil {
 		view.bound.Store(true)
-		if !automated {
+		if view.access == nil && !view.local {
 			view.progress.Store("Remove guest file access")
 		}
 	}
 	slog.Info("native guest bound", "instance", binding.InstanceID, "generation", binding.Generation, "fingerprint", binding.Fingerprint)
 	stream := host.NewGuestStream(conn)
-	if err := waitGuestLock(ctx, stream, binding.ExpiresAt, checkRights); err != nil {
+	if err := waitGuestLock(ctx, stream, binding.ExpiresAt, checks.locked); err != nil {
 		return err
 	}
 	slog.Info("guest file access removed, waiting for native job", "instance", binding.InstanceID)
@@ -207,6 +238,13 @@ func acceptNative(ctx context.Context, address string, cert tls.Certificate, id 
 }
 
 func serveNative(ctx context.Context, stream *host.GuestStream, pilot *scheduler.GuestPilot, view *webGuest, refresh func(context.Context) error) error {
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if err := pilot.AbortCacheCheck(cleanup); err != nil {
+			slog.Warn("guest cache check cleanup incomplete")
+		}
+	}()
 	refreshed := false
 	for {
 		var report host.GuestReport

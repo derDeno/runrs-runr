@@ -1,5 +1,7 @@
 # Proxmox-Pools in der Weboberfläche
 
+Für den lokalen Anbieter gilt die [Anleitung für libvirt/KVM](libvirt-pilot.md#webverwaltung-und-automatische-skalierung). Beide Anbieter nutzen die gemeinsame Poolsteuerung und getrennte Infrastrukturzugänge.
+
 Im Managed Controller (`-managed`) als Administrator **Einstellungen → Infrastruktur** öffnen. Jede Verbindung verwendet eine feste Vorlage. Bestehende Pools bleiben im manuellen Modus. Die automatische Skalierung muss pro Pool ausdrücklich aktiviert werden. In beiden Modi erhält jede VM höchstens eine JIT-Konfiguration.
 
 ## Voraussetzungen
@@ -37,12 +39,24 @@ Bei anhaltender Warnung die Erreichbarkeit, beide Token, die Rolle und den ACL-E
 ## Automatisch skalieren
 
 1. Einen zusammenhängenden VMID-Bereich mit bis zu 16 IDs je Verbindung freihalten. Die Vorlage muss außerhalb liegen. Unter **Runner-Pools** die automatische Skalierung einschalten. Das Instanzlimit gilt unabhängig von der Größe des Bereichs. Bei 301 bis 303 und einem Maximum von zwei kann der Controller bei belegter 301 die IDs 302 und 303 nutzen. Alle Verbindungen zum selben Cluster müssen dieselbe Clusterkennung verwenden.
-2. Parallele Bereitstellungen, vorbereitete Reserve und Leerlauffrist (30 bis 86400 Sekunden) festlegen. Der Controller hält die Reserve als fertig konfigurierte, ausgeschaltete Vollklone vor. Damit beginnt die kurzlebige Gastanmeldung erst bei Bedarf. Ausreichend CPU, RAM, IPs und Storage für den angezeigten Maximalbedarf aller Pools einplanen. Die Disk-Prüfung einer Klonserie ersetzt keine clusterweite Reservierung gegenüber anderen Pools und externen Clients.
+2. Parallele Bereitstellungen, vorbereitete Reserve und Leerlauffrist (30 bis 86400 Sekunden) festlegen. Der Controller hält die Reserve als fertig konfigurierte, ausgeschaltete Vollklone vor. Damit beginnt die kurzlebige Gastanmeldung erst bei Bedarf. Ausreichend CPU, RAM, IPs und Storage für den angezeigten Maximalbedarf aller Pools einplanen. Unter **Ressourcenbudgets** die für den Controller verfügbare Kapazität begrenzen. Externe Proxmox-Nutzer können weiterhin Ressourcen belegen.
 3. Vorschau prüfen und Aktivierung bestätigen. Die Bestätigung erlaubt dem Controller, innerhalb der Grenzen selbstständig Vollklone zu erzeugen, zu starten, einmalig zu registrieren und dauerhaft zu löschen. Sobald das globale Scheduling läuft, kann bereits die Reserve echte VMs anlegen.
 4. Unter **Instanzen** den Fortschritt je VM verfolgen. Für unbeaufsichtigten Betrieb den automatischen Gastdateizugriff einrichten. Ohne ACL-Token das temporäre Leserecht wie unten beschrieben manuell vergeben und entziehen. Der Gast versucht vier Minuten lang, den gemeinsamen TLS-Port 9443 zu erreichen.
 5. **Pause** sperrt neue Starts. **Leerlaufen** lässt laufende Zuweisungen enden und entfernt ungenutzte VMs einschließlich der Reserve. Beim normalen Betrieb werden verbrauchte VMs nach abgeschlossener Zuweisung heruntergefahren und nach bestätigtem Stopp gelöscht. Überschüssige VMs werden nach Ablauf der Leerlauffrist entfernt. Ein erzwungener Stopp bleibt eine manuelle Entscheidung.
 
 Der Regler prüft alle fünf Sekunden die Warteschlange und berücksichtigt offene Reservierungen. Jede Zuteilung erhält eine neue Instanz-ID. Freie VMIDs werden gegen Proxmox geprüft und vor dem Klonauftrag im Journal beansprucht. Offene und quarantänisierte Instanzen belegen weiterhin Plätze. Bei verlorener Verbindung oder einem Controller-Neustart laufende Registrierungen prüfen. Eine verbrauchte VM erhält keine zweite JIT-Konfiguration. Bei ungeklärtem Zustand den Pool pausieren, Proxmox und GitHub abgleichen und die betroffene Instanz kontrolliert bereinigen.
+
+## Gemeinsame Ressourcen und Prioritäten
+
+Unter **Infrastruktur → Ressourcenbudgets** die Clusterkennung auswählen und Instanzen, parallele Bereitstellungen, vCPU, RAM in MiB, Disk in GiB und IP-Adressen festlegen. Jede VM belegt eine Adresse. Das Limit umfasst alle Verbindungen mit derselben Kennung. Für bestehende Installationen ohne Budget gelten weiterhin die jeweiligen Poollimits. Ein Strich kennzeichnet ein fehlendes gemeinsames Limit.
+
+Der Controller bucht die Ressourcen aus der genehmigten Vorschau zusammen mit dem VMID-Anspruch in einer Transaktion. Das gilt auch für manuelle Vollklone. Ausgeschaltete, ungeklärte und quarantänisierte VMs belegen ihre Ressourcen bis zur bestätigten Löschung. Ein offener Start belegt zusätzlich einen Bereitstellungsplatz. Sinkt das Budget unter die Belegung, warten neue Klone und Starts. Laufende Jobs bleiben erhalten.
+
+Die Priorität automatischer Pools reicht von 0 bis 100. Höhere Werte erhalten zuerst Zugriff auf freie Kapazität, bei Gleichstand entscheidet der Poolname in aufsteigender Reihenfolge. Die Priorität verdrängt weder laufende VMs noch vorbereitete Reserven. Unabhängige Cluster arbeiten parallel. Bei wiederholten Fehlern wächst die Wartezeit je Pool bis auf eine Minute.
+
+## Zentraler Cache
+
+Unter **Einstellungen → Zentraler Cache → Playwright** die Downloadadresse und die Richtlinie je Runner-Pool festlegen. Neue Pools beginnen mit **Aus**. Vor dem Einschalten den Gastagenten im Template aktualisieren und die CA installieren. Unter **Instanzen** zeigt der Controller die Pool-Revision, den Prüfzeitpunkt und das Ergebnis. [Gastprüfung und Messung](cache-pilot.md#native-linux-gäste) beschreiben den Ablauf bei Ausfällen.
 
 ## Manuell betreiben
 
@@ -54,3 +68,15 @@ Der Regler prüft alle fünf Sekunden die Warteschlange und berücksichtigt offe
 ## Token und Wiederherstellung
 
 Der Controller speichert die beiden Token-Geheimnisse getrennt voneinander im Datenverzeichnis unter `provider-secrets/` mit Dateimodus `0600`. In `setup.db` steht eine Referenz. Bei einer Änderung von Adresse, Betriebs-Token-ID oder CA beide verwendeten Geheimnisse erneut eingeben. Bei einem Wechsel der ACL-Token-ID das neue ACL-Geheimnis angeben. Die Dateien separat geschützt sichern und zusammen mit dem passenden Datenstand wiederherstellen. Ohne sie kann der Controller auch eine noch vorhandene VM nicht verwalten. Nach einer Wiederherstellung vor der Freigabe von Schreibzugriffen Instanzen und offene Aufgaben abgleichen.
+
+### Normaler Neustart
+
+Der Controller sperrt alte Gastverbindungen und prüft je Cluster zuerst die gespeicherten UPIDs, den sichtbaren Bestand, die VM-Identitäten, die Gastgenerationen und offene GitHub-Registrierungen. Ein offener Auftrag wird weiter beobachtet. Ein erneuter Schreibversuch auf Verdacht entfällt. Bei unterbrochenen Sitzungen bleibt die VM während eines laufenden oder ungeklärten Jobs erhalten. Wenn die Prüfung fehlschlägt, zeigt **Wiederanlauf** den betroffenen Pool. Neue Starts im selben Cluster warten auf die Klärung.
+
+### Freigabe nach Backup-Restore
+
+1. Den bisherigen Controller nachweislich stoppen. Scheduling pausiert lassen und die passenden Token-Dateien wiederherstellen.
+2. Unter **Infrastruktur → Wiederanlauf** auf **Bestand prüfen** klicken. Die Prüfung liest Proxmox und GitHub und aktualisiert das lokale Journal. Sie löst keine externen VM- oder ACL-Änderungen aus.
+3. Den Bericht mit Proxmox und GitHub vergleichen. Das Token sieht nur die durch ACLs freigegebenen Objekte in den konfigurierten Poolbereichen. Ein fehlender Eintrag belegt keine Löschung. Nicht erfasste VMs und mögliche Runner ohne Journaleintrag gesondert untersuchen. Sie werden weder übernommen noch gelöscht. Bei offenen Tasks erneut prüfen. Identitätskonflikte, Quarantäne oder unerreichbare Verbindungen vor der Freigabe klären.
+4. **Wiederherstellung freigeben** innerhalb von fünf Minuten bestätigen. Der Controller wiederholt die Prüfung. Abweichungen im Bericht oder geänderte Konfigurations- und Richtlinienrevisionen erfordern eine neue Prüfung. Die Freigabe wird mit einem Prüfwert protokolliert. Der Entzug temporärer Gastleserechte kann jetzt wieder anlaufen.
+5. Die erneute Wiederanlaufprüfung abwarten. Anschließend das Scheduling separat fortsetzen.
