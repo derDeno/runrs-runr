@@ -433,6 +433,14 @@ Each job has its own home, temp directory and working tree. Pub downloads and Sw
 
 Self-managed hosts keep their persistent agent alongside VM pools. An unresolved runner state or failed cleanup blocks new assignments across all slots on that host. See [host isolation and cleanup recovery (German)](docs/selbst-verwaltete-hosts.md).
 
+## Linux template checks
+
+In Infrastructure → Templates, use **Edit manifest** to set resource minima, required tools and optional binary checksums. The [template test](docs/template-pruefung.md) uses one disposable VM without JIT registration. Approval requires a successful report and confirmed deletion. Existing basic manifests keep their current behavior.
+
+The [guest trust guide](docs/gast-vertrauen.md) covers Docker and sudo in disposable Linux VMs, repository approval, available RAM and the optional runner time zone. Guests default to unprivileged execution.
+
+Use **Read provider inventory** in Infrastructure → Providers to compare visible targets. **Choose automatically** fills in a proposed placement for review. The [inventory and hardware guide](docs/provider-inventar.md) explains how to select a template, set socket topology, require the Proxmox NIC firewall flag and leave free space for other workloads.
+
 ## Additional VM pilots
 
 The managed controller supports [local and remote libvirt/KVM pools](docs/libvirt-pilot.md#webverwaltung-und-automatische-skalierung) alongside Proxmox. On a Linux KVM host with virsh, set `RUNRS_LIBVIRT_ROOT` to a dedicated directory containing `templates` and `pools`. For [remote hosts](docs/libvirt-pilot.md#remote-kvm-über-ssh), set `RUNRS_LIBVIRT_REMOTES` on the controller and run the same controller binary as a restricted SSH helper on each host. Check and approve the RAW template in Infrastructure before enabling automatic scaling.

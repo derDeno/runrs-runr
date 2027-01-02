@@ -73,7 +73,7 @@ func (m *managedServer) saveLocal(r *http.Request, next *managedConfig, name str
 			return errVMBusy
 		}
 	}
-	p := vmProvider{LocalRoot: localRoot(), vmDetails: vmDetails{Kind: "libvirt", Name: name, Scope: localScope, Node: value(r, "node"), Endpoint: "qemu:///system", Arch: "amd64", Bridge: value(r, "bridge"), Storage: value(r, "template"), Digest: strings.ToLower(value(r, "sha256")), DiskGiB: numberField(r, "disk_limit"), AgentVersion: value(r, "agent_version"), RunnerVersion: value(r, "runner_version"), Revision: old.Revision + 1}}
+	p := vmProvider{LocalRoot: localRoot(), vmDetails: vmDetails{Manifest: old.Manifest, Kind: "libvirt", Name: name, Scope: localScope, Node: value(r, "node"), Endpoint: "qemu:///system", Arch: "amd64", Bridge: value(r, "bridge"), Storage: value(r, "template"), Digest: strings.ToLower(value(r, "sha256")), DiskGiB: numberField(r, "disk_limit"), AgentVersion: value(r, "agent_version"), RunnerVersion: value(r, "runner_version"), Revision: old.Revision + 1}}
 	p.Remote = value(r, "remote")
 	if p.Remote != "" {
 		target, ok := kvmRemotes()[p.Remote]
@@ -89,6 +89,9 @@ func (m *managedServer) saveLocal(r *http.Request, next *managedConfig, name str
 		if other.Scope == p.Scope && other.Kind != "libvirt" {
 			return errVMConflict
 		}
+	}
+	if p.Manifest != nil && !p.Manifest.valid(p.DiskGiB) {
+		return errManifest
 	}
 	if p.LocalRoot == "" || !setupName.MatchString(p.Storage) || !vmSegment.MatchString(p.AgentVersion) || !vmSegment.MatchString(p.RunnerVersion) || !vmSegment.MatchString(p.Node) {
 		return errVMInvalid
@@ -201,6 +204,11 @@ func (w realPool) localPlan(id string) (kvmPlan, error) {
 		return kvmPlan{}, err
 	}
 	n := scheduler.GuestConfig{PoolLimit: c.MaxInstances, InstallationID: c.Installation, Profile: "vm-" + w.name, Budget: scheduler.Profile{CPUs: 1, Parallel: 1, MemoryBytes: 256 << 20, MinFreeBytes: 1 << 30}, Manifest: host.GuestManifest{OS: "linux", Arch: "amd64", RunnerVersion: p.RunnerVersion, AgentVersion: p.AgentVersion, RunnerDir: "/opt/runrs-runr/runner"}}
+	if p.Manifest != nil {
+		n.Manifest.Trust = p.Manifest.Trust
+		n.Budget.MemoryBytes = uint64(max(256, p.Manifest.FreeRAMMiB)) << 20
+		n.Budget.MinFreeBytes = uint64(p.Manifest.FreeMiB) << 20
+	}
 	return kvmPlan{Machine: cfg, Native: n, RunnerGroupID: c.RunnerGroupID, PoolApproval: c.Approval}, n.Validate()
 }
 

@@ -5,6 +5,8 @@ import Button from 'primevue/button'
 import SettingsDialog from './SettingsDialog.vue'
 import ActionButton from './ActionButton.vue'
 import EditButton from './EditButton.vue'
+import { trustName } from './guestTrust'
+import TemplateManifest from './TemplateManifest.vue'
 import LibvirtForm from './LibvirtForm.vue'
 import VMProviderForm from './VMProviderForm.vue'
 import VMPoolForm from './VMPoolForm.vue'
@@ -37,7 +39,11 @@ const dimensions = [
 const reports = computed(
   () => data.Review?.Entries ?? Object.values(data.Recovery ?? {}).flatMap((rows) => rows ?? []),
 )
-const approved = computed(() => providers.value.filter((p) => p.Approved && !p.Locked))
+const approved = computed(() =>
+  providers.value.filter(
+    (p) => !p.Locked && (p.Approved || (p.Manifest && p.Checked && (p.Kind === 'libvirt' || p.ACLTokenID))),
+  ),
+)
 const connected = computed(() =>
   page.Apps?.some((a) => a.Installations?.some((i) => i.runner_group_id > 0)),
 )
@@ -51,7 +57,12 @@ const local = computed(() =>
 )
 const instance = (pool: VMPool) => data.Instances?.find((i) => i.ID === pool.InstanceID)
 const valid = (pool: VMPool) =>
-  approved.value.some((p) => p.Name === pool.Connection.ID && p.Revision === pool.ProviderRevision)
+  approved.value.some(
+    (p) =>
+      p.Name === pool.Connection.ID &&
+      p.Revision === pool.ProviderRevision &&
+      (p.Approved || pool.TemplateTest),
+  )
 const ops: Record<string, string> = {
   configure: 'Apply hardware',
   resize: 'Grow disk',
@@ -69,7 +80,9 @@ function actions(vm: VMInstance) {
   if (!p || (!p.Automatic && vm.ID !== p.InstanceID)) return []
   const session =
     vm.Progress &&
-    ['Guest connected', 'Waiting for guest', 'Remove guest file access'].includes(vm.Progress)
+    ['Checking template', 'Guest connected', 'Waiting for guest', 'Remove guest file access'].includes(
+      vm.Progress,
+    )
   if (session) return ['cancel']
   if (p.Kind === 'libvirt' || vm.AccessPending) return []
   if (p.Automatic && (p.Enabled || p.Draining)) return []
@@ -323,6 +336,7 @@ function ask(op: string) {
           <span>Runner {{ p.RunnerVersion }}</span>
           <span v-if="p.TemplateGiB">{{ p.TemplateGiB }} GiB</span>
         </div>
+        <TemplateManifest :item="p" :revision="data.Revision" />
         <details v-if="p.Permissions?.length">
           <summary>{{ t('Verified permissions') }} ({{ new Date(p.CheckedAt).toLocaleString() }})</summary>
           <ul>
@@ -344,11 +358,17 @@ function ask(op: string) {
             {{ t('Check template') }}
           </ActionButton>
           <ActionButton
-            v-if="p.Checked && !p.Approved"
+            v-if="
+              p.Checked &&
+              !p.Approved &&
+              (!p.Manifest || (p.Trial?.State === 'deleted' && p.Trial.Result === 'Passed'))
+            "
             name="action"
             value="infra-provider-approve"
             :data-confirm="t('Approve this template digest and Linux manifest?')"
-            :data-confirm-subject="p.Name"
+            :data-confirm-subject="
+              p.Manifest?.Trust ? p.Name + ' / ' + trustName(p.Manifest.Trust) : p.Name
+            "
           >
             {{ t('Approve template') }}
           </ActionButton>
@@ -391,10 +411,20 @@ function ask(op: string) {
         </div>
         <p class="items">
           <span>{{ p.Resources.CPUs }} vCPU</span>
+          <span v-if="p.Resources.Sockets">
+            {{ t('CPU sockets') }} {{ p.Resources.Sockets }} × {{ p.Resources.CPUs / p.Resources.Sockets }}
+          </span>
+          <span v-if="p.Resources.CPUModel">{{ t('Host CPU') }}</span>
+          <span v-if="p.Resources.ReserveGiB">
+            {{ t('Keep free on storage (GiB)') }} {{ p.Resources.ReserveGiB }}
+          </span>
+          <span v-if="p.Resources.RequireFirewall">{{ t('NIC firewall') }}</span>
           <span>{{ p.Resources.MemoryMiB }} MiB RAM</span>
           <span>{{ p.Resources.DiskGiB }} GiB</span>
           <span>{{ p.CloneSeconds }} s</span>
-          <span v-if="p.Automatic">{{ t('Priority') }} {{ p.Priority ?? 0 }}</span>
+          <strong v-if="p.GuestTrust">{{ trustName(p.GuestTrust) }}</strong>
+          <strong v-if="p.TemplateTest">{{ t('Template test without JIT') }}</strong>
+          <span v-else-if="p.Automatic">{{ t('Priority') }} {{ p.Priority ?? 0 }}</span>
           <span>{{ t('Maximum instances') }} {{ p.MaxInstances }}</span>
         </p>
         <p v-if="p.Automatic" class="items">
@@ -442,14 +472,18 @@ function ask(op: string) {
               :disabled="data.RestoreLocked"
               :data-confirm="
                 t(
-                  p.Kind === 'libvirt'
-                    ? 'Authorize automatic KVM clones, JIT registration and permanent disposal within these limits?'
-                    : p.Automatic
-                      ? 'Authorize automatic provisioning, JIT registration and permanent disposal of VMs in this range?'
-                      : 'Activate this pool with the displayed routing and resources?',
+                  p.TemplateTest
+                    ? 'Create one test VM, check the guest and permanently delete it without registering a runner?'
+                    : p.GuestTrust
+                      ? 'Authorize automatic clones and JIT jobs with full control of each disposable guest?'
+                      : p.Kind === 'libvirt'
+                        ? 'Authorize automatic KVM clones, JIT registration and permanent disposal within these limits?'
+                        : p.Automatic
+                          ? 'Authorize automatic provisioning, JIT registration and permanent disposal of VMs in this range?'
+                          : 'Activate this pool with the displayed routing and resources?',
                 )
               "
-              :data-confirm-subject="name"
+              :data-confirm-subject="p.GuestTrust ? name + ' / ' + trustName(p.GuestTrust) : name"
             >
               {{ t('Activate') }}
             </ActionButton>
@@ -537,6 +571,13 @@ function ask(op: string) {
           <span v-for="[label, ms] in timings(vm)" :key="label">
             {{ t(label) }} {{ ms < 1000 ? ms + ' ms' : Math.round(ms / 100) / 10 + ' s' }}
           </span>
+        </div>
+        <div v-if="vm.TemplateTest || vm.TemplateResult" class="items">
+          <strong>{{ t(vm.TemplateTest ? 'Template test without JIT' : 'Guest check') }}</strong>
+          <span>
+            {{ t(vm.TemplateResult || (vm.State === 'deleted' ? 'No guest report' : 'Waiting for guest')) }}
+          </span>
+          <span v-if="vm.TemplateCheckedAt">{{ new Date(vm.TemplateCheckedAt).toLocaleString() }}</span>
         </div>
         <div v-if="vm.CacheResult" class="items">
           <strong>{{ cacheDecision(vm) }}</strong>

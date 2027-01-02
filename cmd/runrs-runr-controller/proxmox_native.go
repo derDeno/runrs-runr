@@ -39,6 +39,9 @@ type guestChecks struct {
 
 func runIsolatedPilot(ctx context.Context, journal pool.Clones, job pool.PilotClone, cfg nativeConfig, data, mode string, validate func(github.Settings) error, verifyStopped func(context.Context) error, session func(tls.Certificate, *github.Observer, *control.Store, *github.Pilot) error) error {
 	n := cfg.Native
+	if n.Manifest.Trust != "" {
+		return errGuestTrust
+	}
 	if err := n.Validate(); err != nil {
 		return err
 	}
@@ -201,6 +204,13 @@ func serveBoundGuest(ctx context.Context, journal pool.Clones, job pool.PilotClo
 	stream := host.NewGuestStream(conn)
 	if err := waitGuestLock(ctx, stream, binding.ExpiresAt, checks.locked); err != nil {
 		return err
+	}
+	if view != nil && view.check != nil {
+		view.progress.Store("Checking template")
+		err := view.check.run(ctx, stream, journal.DB, job, n.Manifest)
+		if err != nil || view.check.Test {
+			return err
+		}
 	}
 	slog.Info("guest file access removed, waiting for native job", "instance", binding.InstanceID)
 	if view != nil {

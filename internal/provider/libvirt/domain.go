@@ -26,10 +26,22 @@ func (p *Client) domain(v provider.Observation) string {
 	xml.EscapeText(&path, []byte(p.path(".raw")))
 	var sock bytes.Buffer
 	xml.EscapeText(&sock, []byte(p.path(".sock")))
+	cpu := ""
+	r := v.Resources
+	if r.CPUModel != "" || r.Sockets > 0 {
+		cpu = "<cpu>"
+		if r.CPUModel == "host" {
+			cpu = `<cpu mode="host-passthrough">`
+		}
+		if r.Sockets > 0 {
+			cpu += fmt.Sprintf(`<topology sockets="%d" cores="%d" threads="1"/>`, r.Sockets, r.CPUs/r.Sockets)
+		}
+		cpu += "</cpu>"
+	}
 	return fmt.Sprintf(`<domain type="kvm">
  <name>rr-%s</name><uuid>%s</uuid>
  <metadata><owner xmlns="urn:runrs:libvirt:1">%s</owner></metadata>
- <memory unit="MiB">%d</memory><vcpu>%d</vcpu>
+ <memory unit="MiB">%d</memory><vcpu>%d</vcpu>%s
  <os><type arch="x86_64" machine="q35">hvm</type></os>
  <features><acpi/><apic/></features>
  <on_reboot>destroy</on_reboot>
@@ -37,7 +49,7 @@ func (p *Client) domain(v provider.Observation) string {
  <disk type="file" device="disk"><driver name="qemu" type="raw"/><source file="%s"/><target dev="vda" bus="virtio"/></disk>
  <interface type="network"><source network="%s"/><model type="virtio"/></interface>
  <channel type="unix"><source mode="bind" path="%s"/><target type="virtio" name="%s"/></channel>
- </devices></domain>`, v.UUID, v.UUID, marker(v), v.Resources.MemoryMiB, v.Resources.CPUs, path.String(), v.Resources.Network, sock.String(), port)
+ </devices></domain>`, v.UUID, v.UUID, marker(v), v.Resources.MemoryMiB, v.Resources.CPUs, cpu, path.String(), v.Resources.Network, sock.String(), port)
 }
 func marker(v provider.Observation) string {
 	v.Running = false
@@ -46,6 +58,14 @@ func marker(v provider.Observation) string {
 }
 
 type domainXML struct {
+	CPU struct {
+		Mode     string `xml:"mode,attr"`
+		Topology struct {
+			Sockets int `xml:"sockets,attr"`
+			Cores   int `xml:"cores,attr"`
+			Threads int `xml:"threads,attr"`
+		} `xml:"topology"`
+	} `xml:"cpu"`
 	Name   string `xml:"name"`
 	CPUs   int    `xml:"vcpu"`
 	Memory struct {
@@ -115,6 +135,10 @@ func (p *Client) checkDomain(ctx context.Context, v provider.Observation) (bool,
 			mem *= 1024
 		case "MiB":
 		default:
+			return false, provider.ErrConflict
+		}
+		r, top := v.Resources, d.CPU.Topology
+		if r.CPUModel == "host" && d.CPU.Mode != "host-passthrough" || r.Sockets > 0 && (top.Sockets != r.Sockets || top.Cores != r.CPUs/r.Sockets || top.Threads != 1) {
 			return false, provider.ErrConflict
 		}
 		if d.Memory.Value != mem || d.CPUs != v.Resources.CPUs || found || v.UUID == "" || d.Name != "rr-"+id || d.Metadata.Owner != marker(v) || len(d.Disks) != 1 || d.Disks[0].Kind != "file" || d.Disks[0].Driver.Format != "raw" || d.Disks[0].Source.File != p.path(".raw") ||

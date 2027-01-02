@@ -72,7 +72,7 @@ func runLibvirt(ctx context.Context, file, action, data, approval string, w io.W
 		return err
 	}
 	n := plan.Native
-	if plan.PoolApproval != "" || n.Validate() != nil || n.Profile != "vm-libvirt-"+plan.Machine.Pool || n.PoolLimit > 1 || n.Manifest.Arch != "amd64" || n.GitHubConfig == "" || plan.RunnerGroupID <= 0 || plan.Bootstrap.Listen == "" || plan.Bootstrap.CertFile == "" || plan.Bootstrap.KeyFile == "" || n.Budget.CPUs > plan.Machine.Resources.CPUs || n.Budget.MemoryBytes > uint64(plan.Machine.Resources.MemoryMiB)<<20 {
+	if n.Manifest.Trust != "" || plan.PoolApproval != "" || n.Validate() != nil || n.Profile != "vm-libvirt-"+plan.Machine.Pool || n.PoolLimit > 1 || n.Manifest.Arch != "amd64" || n.GitHubConfig == "" || plan.RunnerGroupID <= 0 || plan.Bootstrap.Listen == "" || plan.Bootstrap.CertFile == "" || plan.Bootstrap.KeyFile == "" || n.Budget.CPUs > plan.Machine.Resources.CPUs || n.Budget.MemoryBytes > uint64(plan.Machine.Resources.MemoryMiB)<<20 {
 		return provider.ErrInvalid
 	}
 	if action == "preview" {

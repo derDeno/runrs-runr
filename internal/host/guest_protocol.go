@@ -7,11 +7,42 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"time"
 )
 
+// Empty is the original unprivileged class. A guest cannot request an upgrade.
+type GuestTrust string
+
+func (t GuestTrust) Valid() bool {
+	return t == "" || t == "docker" || t == "sudo" || t == "docker-sudo"
+}
+func (t GuestTrust) Docker() bool { return t == "docker" || t == "docker-sudo" }
+func (t GuestTrust) Sudo() bool   { return t == "sudo" || t == "docker-sudo" }
+func (t GuestTrust) Matches(r GuestReport) bool {
+	return t.Valid() && r.Manifest.Trust == t && r.Docker == t.Docker() && r.Sudo == t.Sudo()
+}
+
+// Never pass arbitrary environment variables, paths or POSIX TZ expressions.
+func ValidGuestTimezone(name string) bool {
+	if name == "" || name == "UTC" {
+		return true
+	}
+	if len(name) > 80 || !strings.Contains(name, "/") || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
+		return false
+	}
+	for _, ch := range name {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("/_+-", ch)) {
+			return false
+		}
+	}
+	_, err := time.LoadLocation(name)
+	return err == nil
+}
+
 // Guest reports deliberately have no free-form diagnostic text.
 type GuestManifest struct {
+	Trust                                            GuestTrust `json:",omitempty"`
 	OS, Arch, AgentVersion, RunnerVersion, RunnerDir string
 }
 
@@ -40,8 +71,17 @@ func (p GuestCachePolicy) Allows(result string) bool {
 	return p.Mode != "" && p.Valid() && (result == GuestMirror || p.Mode == "preferred" && (result == GuestUnavailable || result == GuestDisabled))
 }
 
+// TemplateProbe is requested only before a reservation. The controller never
+// supplies executable names or paths to the guest.
+type TemplateProbe struct {
+	Timezone                                  string `json:",omitempty"`
+	Git, Curl, JQ, Tar, Unzip, Node, Writable bool
+	AgentSHA256, RunnerSHA256                 string
+	Unix                                      int64
+}
 type GuestReport struct {
-	CacheResult                 string `json:",omitempty"`
+	Probe                       *TemplateProbe `json:",omitempty"`
+	CacheResult                 string         `json:",omitempty"`
 	Manifest                    GuestManifest
 	CPUs                        int
 	FreeRAM, TotalRAM, FreeDisk uint64
@@ -50,6 +90,9 @@ type GuestReport struct {
 	ExitCode                    int
 }
 type GuestReply struct {
+	Timezone   string            `json:",omitempty"`
+	Probe      bool              `json:",omitempty"`
+	ProbeDone  bool              `json:",omitempty"`
 	Cache      *GuestCachePolicy `json:",omitempty"`
 	Assignment *Assignment
 	Finished   bool

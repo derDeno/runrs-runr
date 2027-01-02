@@ -43,7 +43,7 @@ type GuestConfig struct {
 
 func (cfg GuestConfig) Validate() error {
 	m := cfg.Manifest
-	if !cfg.Cache.Valid() || cfg.InstallationID <= 0 || !identifier.MatchString(cfg.Profile) || cfg.Profile == "macos" ||
+	if !m.Trust.Valid() || !cfg.Cache.Valid() || cfg.InstallationID <= 0 || !identifier.MatchString(cfg.Profile) || cfg.Profile == "macos" ||
 		cfg.PoolLimit < 0 || cfg.PoolLimit > 16 || cfg.Budget.Parallel != 1 || cfg.Budget.CPUs < 1 || cfg.Budget.MemoryBytes == 0 || cfg.Budget.MinFreeBytes == 0 ||
 		m.OS != "linux" || (m.Arch != "amd64" && m.Arch != "arm64") ||
 		m.AgentVersion == "" || m.RunnerVersion == "" || m.RunnerDir != "/opt/runrs-runr/runner" {
@@ -89,7 +89,7 @@ func (g *GuestPilot) Command(ctx context.Context, name string, generation int64,
 			return errors.New("guest cannot receive another launch")
 		}
 		// Commit before returning the secret to the transport. Lost replies never retry.
-		result, err := g.s.db.ExecContext(ctx, `UPDATE vm_instances SET consumed_at=? WHERE instance_id=? AND generation=? AND lower(guest_uuid)=? AND state='running' AND consumed_at IS NULL
+		result, err := g.s.db.ExecContext(ctx, `UPDATE vm_instances SET consumed_at=? WHERE instance_id=? AND generation=? AND lower(guest_uuid)=? AND state='running' AND consumed_at IS NULL AND template_test=0 AND (manifest_key='' OR template_result='Passed')
  AND EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=? AND generation=? AND action='pilot-clone' AND request_id=?)
  AND NOT EXISTS(SELECT 1 FROM vm_guest_access WHERE instance_id=vm_instances.instance_id)
  AND NOT EXISTS(SELECT 1 FROM vm_operations WHERE instance_id=? AND result IS NULL)`, g.s.now().UnixMilli(), b.InstanceID, b.Generation, b.UUID, b.InstanceID, b.Generation, b.PlanID, b.InstanceID)
@@ -108,7 +108,7 @@ func (g *GuestPilot) Command(ctx context.Context, name string, generation int64,
 func (g *GuestPilot) Poll(ctx context.Context, p host.GuestReport) (host.GuestReply, error) {
 	var empty host.GuestReply
 	s := g.s
-	if g.finished || p.Manifest != g.manifest || p.Sudo || p.Docker || p.CPUs < 1 || p.TotalRAM == 0 || p.FreeRAM > p.TotalRAM || p.ExitCode < 0 || p.ExitCode > 255 || (p.Phase != host.Exited && p.ExitCode != 0) {
+	if g.finished || p.Probe != nil || p.Manifest != g.manifest || !g.manifest.Trust.Matches(p) || p.CPUs < 1 || p.TotalRAM == 0 || p.FreeRAM > p.TotalRAM || p.ExitCode < 0 || p.ExitCode > 255 || (p.Phase != host.Exited && p.ExitCode != 0) {
 		return empty, errors.New("guest prerequisites or status mismatch")
 	}
 	if p.ID != g.id || (p.Phase != g.phase && !(g.phase == host.Running && p.Phase == host.Exited)) {
@@ -121,6 +121,16 @@ func (g *GuestPilot) Poll(ctx context.Context, p host.GuestReport) (host.GuestRe
 	s.policy = policy
 	if !g.sent && (policy.ProviderRestoreLock || !s.now().Before(g.binding.ExpiresAt)) {
 		return empty, errors.New("guest launch blocked")
+	}
+	if !g.sent && g.manifest.Trust != "" {
+		// The privileged flow is exclusive to approved, probed full clones.
+		var verified bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM vm_instances i JOIN vm_operations o USING(instance_id,generation)
+ WHERE i.instance_id=? AND i.generation=? AND lower(i.guest_uuid)=? AND i.state='running' AND i.consumed_at IS NULL
+ AND i.template_test=0 AND length(i.manifest_key)=64 AND i.template_result='Passed' AND o.action='pilot-clone' AND o.request_id=?)`,
+			g.binding.InstanceID, g.binding.Generation, g.binding.UUID, g.binding.PlanID).Scan(&verified); err != nil || !verified {
+			return empty, errors.New("guest trust has not been verified")
+		}
 	}
 	if g.probing || p.CacheResult != "" {
 		if !g.probing || g.id != "" || p.CacheResult == "" {

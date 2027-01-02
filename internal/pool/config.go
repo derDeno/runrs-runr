@@ -15,6 +15,10 @@ import (
 type Catalog map[string][]Config
 
 type Config struct {
+	GuestTrust                               string `json:",omitempty"`
+	RepositoryKey                            string `json:",omitempty"`
+	ManifestKey                              string `json:",omitempty"`
+	TemplateTest                             bool   `json:",omitempty"`
 	Version                                  int
 	Kind                                     string
 	Connection                               provider.Connection
@@ -63,6 +67,9 @@ func (c Catalog) Validate() error {
 		}
 		for _, cfg := range versions {
 			real := cfg.ManagedVM()
+			if real && !cfg.Resources.ValidHardware(cfg.Kind) {
+				return errors.New("invalid VM hardware")
+			}
 			if cfg.Budget != (Budget{}) {
 				if real || !cfg.Budget.valid() || cfg.IdleSeconds < 1 || cfg.IdleSeconds > 86400*30 || cfg.Priority < 0 || cfg.Priority > 100 || cfg.MaxInstances > 10000 || cfg.MaxCreating > 64 || !cfg.Budget.fits(Budget{}, cfg.Resources) {
 					return errors.New("invalid VM scaling budget, priority or idle timeout")
@@ -127,6 +134,9 @@ func (c Catalog) Validate() error {
 func (cfg Config) ManagedVM() bool { return cfg.Kind == "proxmox" || cfg.Kind == "libvirt" }
 
 func (cfg Config) ValidLimits() bool {
+	if cfg.TemplateTest && (!cfg.Automatic || len(cfg.ManifestKey) != 64 || cfg.MaxInstances != 1 || cfg.MaxCreating != 1 || cfg.MinReady != 0) {
+		return false
+	}
 	if cfg.Kind == "libvirt" {
 		return cfg.Automatic && cfg.MaxInstances >= 1 && cfg.MaxInstances <= 16 && cfg.MaxCreating >= 1 && cfg.MaxCreating <= cfg.MaxInstances && cfg.MinReady >= 0 && cfg.MinReady <= cfg.MaxInstances && cfg.IdleSeconds >= 30 && cfg.IdleSeconds <= 86400
 	}

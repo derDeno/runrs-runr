@@ -7,6 +7,6 @@ import (
 	"errors"
 )
 
-func RunNativeGuest(context.Context, string, string) error {
+func RunNativeGuestWithTrust(context.Context, string, string, GuestTrust) error {
 	return errors.New("native guest requires Linux")
 }

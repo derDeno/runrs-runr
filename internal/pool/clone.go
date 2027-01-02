@@ -131,6 +131,11 @@ func (c Clones) record(ctx context.Context, job Clone, plan []byte) error {
 	if err != nil {
 		return err
 	}
+	if cfg := job.AutomaticPool; cfg != nil && cfg.ManifestKey != "" {
+		if _, err = tx.ExecContext(ctx, "UPDATE vm_instances SET manifest_key=?,template_test=? WHERE instance_id=?", cfg.ManifestKey, cfg.TemplateTest, id.InstanceID); err != nil {
+			return err
+		}
+	}
 	now := c.Now().UnixMilli()
 	_, err = tx.ExecContext(ctx, `INSERT INTO vm_operations
  (request_id,instance_id,generation,action,parameter_hash,started_at,next_check,attempts,clone_plan)

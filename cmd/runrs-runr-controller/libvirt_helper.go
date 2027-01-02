@@ -26,9 +26,11 @@ type helperRequest struct {
 	Create  provider.CreateRequest
 	Change  provider.ChangeRequest
 	Ref     provider.InstanceRef
+	Count   int `json:",omitempty"`
 	Members []string
 }
 type helperReply struct {
+	Catalog              *provider.Catalog `json:",omitempty"`
 	Version              int
 	Action, UUID, Result string
 	Size                 int64
@@ -74,6 +76,11 @@ func machineUnder(root string, c libvirt.Config) bool {
 }
 func (q helperRequest) handle(ctx context.Context, root string, m *managedServer, r *helperReply) error {
 	cfg := q.Machine
+	if q.Action == "catalog" && root != "" && cfg.Directory == root {
+		cat, err := m.discoverKVM(ctx, root)
+		r.Catalog = &cat
+		return err
+	}
 	if _, e := libvirt.New(cfg); e != nil || !machineUnder(root, cfg) {
 		return provider.ErrInvalid
 	}
@@ -89,6 +96,8 @@ func (q helperRequest) handle(ctx context.Context, root string, m *managedServer
 	case "preview":
 		r.Size, err = m.previewMachine(ctx, cfg)
 		return err
+	case "space":
+		return libvirt.CheckSpace(cfg, q.Count)
 	case "mkdir":
 		return makePoolDirectory(cfg.Directory)
 	case "files":
@@ -168,6 +177,10 @@ func (v *remoteVM) call(ctx context.Context, q helperRequest) (helperReply, erro
 		return reply, err
 	}
 	q.Machine = v.cfg
+	return r.invoke(ctx, q)
+}
+func (r kvmRemote) invoke(ctx context.Context, q helperRequest) (helperReply, error) {
+	var reply helperReply
 	q.Version = helperVersion
 	data, err := json.Marshal(q)
 	if err != nil || len(data) > maxHelperBytes {
@@ -181,7 +194,7 @@ func (v *remoteVM) call(ctx context.Context, q helperRequest) (helperReply, erro
 	if err = r.exchange(ctx, data, &reply); err != nil {
 		return helperReply{}, err
 	}
-	if reply.Version != q.Version || reply.UUID != v.cfg.UUID || reply.Action != q.Action {
+	if reply.Version != q.Version || reply.UUID != q.Machine.UUID || reply.Action != q.Action {
 		return helperReply{}, provider.ErrUnknown
 	}
 	if reply.Result == "ok" {
@@ -252,11 +265,27 @@ func makePoolDirectory(dir string) error {
 	return nil
 }
 
+func (p vmProvider) checkSpace(ctx context.Context, cfg libvirt.Config, count int) error {
+	if !p.validKVM() {
+		return errLocalCheck
+	}
+	if p.Remote == "" {
+		return libvirt.CheckSpace(cfg, count)
+	}
+	v, err := newRemoteVM(p.Remote, p.RemotePin, cfg)
+	if err != nil {
+		return err
+	}
+	_, err = v.call(ctx, helperRequest{Action: "space", Count: count})
+	return err
+}
+
 func (p vmProvider) storageCall(ctx context.Context, cfg libvirt.Config, action string, group []scaleMember) error {
 	if !p.validKVM() {
 		return errLocalCheck
 	}
 	if p.Remote == "" {
+
 		if action == "mkdir" {
 			return makePoolDirectory(cfg.Directory)
 		}

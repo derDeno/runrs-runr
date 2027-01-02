@@ -46,7 +46,7 @@ func TestCheck(t *testing.T) {
 		name string
 		want error
 	}{
-		{"ok", nil}, {"direct", nil}, {"no clone", provider.ErrPermission}, {"no pool allocation", provider.ErrPermission},
+		{"ok", nil}, {"no firewall", provider.ErrConflict}, {"reserve", provider.ErrCapacity}, {"missing model", provider.ErrConflict}, {"direct", nil}, {"no clone", provider.ErrPermission}, {"no pool allocation", provider.ErrPermission},
 		{"no network", provider.ErrPermission}, {"no disk", provider.ErrPermission}, {"template control", provider.ErrConflict},
 		{"no template", provider.ErrConflict}, {"wrong id", provider.ErrConflict}, {"occupied", provider.ErrConflict},
 		{"offline", provider.ErrConflict}, {"space", provider.ErrCapacity}, {"vlan", provider.ErrConflict}, {"second disk", provider.ErrConflict},
@@ -115,6 +115,8 @@ func TestCheck(t *testing.T) {
 					if tc.name == "wrong id" {
 						data = 302
 					}
+				case "/api2/json/nodes/n1/capabilities/qemu/cpu":
+					data = []any{map[string]string{"name": "kvm64"}}
 				case "/api2/json/nodes/n1/storage":
 					size := int64(100 << 30)
 					if tc.name == "space" {
@@ -148,7 +150,16 @@ func TestCheck(t *testing.T) {
 				}
 				json.NewEncoder(w).Encode(map[string]any{"data": data})
 			})
-			report, err := c.Check(t.Context(), pilot)
+			target := pilot
+			switch tc.name {
+			case "no firewall":
+				target.RequireFirewall = true
+			case "reserve":
+				target.ReserveGiB = 100
+			case "missing model":
+				target.CPUModel = "host"
+			}
+			report, err := c.Check(t.Context(), target)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v: %+v", err, tc.want, report)
 			}
@@ -215,5 +226,25 @@ func TestFailedRequests(t *testing.T) {
 				t.Fatalf("unexpected result: %v", err)
 			}
 		})
+	}
+}
+
+func TestCatalogCandidate(t *testing.T) {
+	raw := map[string]json.RawMessage{
+		"template": json.RawMessage("1"), "digest": json.RawMessage(`"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`),
+		"scsi0": json.RawMessage(`"local:base,size=1536M"`), "net0": json.RawMessage(`"virtio=x,bridge=ci,firewall=1,tag=42"`)}
+	nets := []Network{{Iface: "ci", Type: "bridge", Active: true, VLANAware: true, VLANs: "40-50"}}
+	got, ok := candidate(raw, nets)
+	if !ok || got.DiskGiB != 2 || got.VLAN != 42 || !got.Firewall {
+		t.Fatal(got)
+	}
+	nets[0].VLANs = "2-41"
+	if _, ok := candidate(raw, nets); ok {
+		t.Fatal("incompatible VLAN")
+	}
+	nets[0].VLANs = ""
+	raw["net0"] = json.RawMessage(`"virtio=x,bridge=ci,firewall=0,firewall=1"`)
+	if _, ok := candidate(raw, nets); ok {
+		t.Fatal("ambiguous firewall flag")
 	}
 }

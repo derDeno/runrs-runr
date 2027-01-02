@@ -50,6 +50,11 @@ func updatePool(r *http.Request, next *managedConfig) error {
 }
 
 func (cfg managedConfig) validatePools() error {
+	for _, p := range cfg.Providers {
+		if p.Manifest != nil && !p.Manifest.valid(p.DiskGiB) {
+			return errManifest
+		}
+	}
 	for name := range cfg.CachePools {
 		item, exists := cfg.Pools.Current(name)
 		if !exists || !item.ManagedVM() || !cfg.guestCache(name).Valid() {
@@ -66,6 +71,9 @@ func (cfg managedConfig) validatePools() error {
 	}
 	for name := range cfg.Pools {
 		current, _ := cfg.Pools.Current(name)
+		if current.ManagedVM() && current.Enabled && !cfg.trustedRoute(current) {
+			return errGuestTrust
+		}
 		if current.Automatic && current.Enabled && cfg.AgentOrigin == "" {
 			return errors.New("Configure the agent HTTPS address before enabling automatic scaling.")
 		}

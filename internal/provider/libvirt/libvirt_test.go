@@ -34,7 +34,7 @@ func (f *fakeVirsh) run(ctx context.Context, args ...string) (string, error) {
 	case "hostname":
 		return f.machine.Node, nil
 	case "domcapabilities":
-		return "q35", nil
+		return `<domainCapabilities><vcpu max="8"/><cpu><mode name="host-passthrough" supported="yes"/></cpu></domainCapabilities>`, nil
 	case "net-list":
 		return f.machine.Resources.Network, nil
 	case "list":
@@ -226,6 +226,8 @@ func TestDomainSchema(t *testing.T) {
 		t.Skip("libvirt domain schemas not installed")
 	}
 	c, _, req := fixture(t)
+	c.cfg.Resources.Sockets = 2
+	c.cfg.Resources.CPUModel = "host"
 	xml := c.domain(provider.Observation{UUID: c.cfg.UUID, Resources: c.cfg.Resources, Identity: req.Identity})
 	path := filepath.Join(t.TempDir(), "domain.xml")
 	if err := os.WriteFile(path, []byte(xml), 0600); err != nil {
@@ -270,5 +272,55 @@ func TestMismatchedTemplateNeverBoots(t *testing.T) {
 	inv, err := c.Inventory(t.Context(), provider.Filter{})
 	if err == nil || inv.Complete || f.writes != 0 {
 		t.Fatal("unverified clone treated as ready")
+	}
+}
+
+func TestInventoryAndHardware(t *testing.T) {
+	c, f, req := fixture(t)
+	root := c.cfg.Directory
+	for _, d := range []string{"templates", "pools"} {
+		if e := os.Mkdir(filepath.Join(root, d), 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := os.Link(c.cfg.Template, filepath.Join(root, "templates", "linux.raw")); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Symlink(c.cfg.Template, filepath.Join(root, "templates", "other.raw")); e != nil {
+		t.Fatal(e)
+	}
+	cat, e := discover(t.Context(), root, f.run)
+	if e != nil || len(cat.Targets) != 1 || cat.Targets[0].Template != "linux" || cat.Targets[0].MaxCPU != 8 || cat.Targets[0].Bridge != "isolated" {
+		t.Fatal(cat, e)
+	}
+	c.cfg.Resources.CPUModel = "host"
+	c.cfg.Resources.Sockets = 2
+	if checkCPU("<domainCapabilities/>", c.cfg.Resources) == nil {
+		t.Fatal("missing host passthrough")
+	}
+	if _, err := c.Create(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	v, err := c.Inspect(t.Context(), req.Spec.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Start(t.Context(), provider.InstanceRequest{RequestID: "start", Instance: v}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.live, `<cpu mode="host-passthrough"><topology sockets="2" cores="1" threads="1"/>`) {
+		t.Fatal(f.live)
+	}
+	f.live = strings.Replace(f.live, `sockets="2"`, `sockets="1"`, 1)
+	if _, err := c.Inspect(t.Context(), req.Spec.Target); err == nil {
+		t.Fatal("accepted topology drift")
+	}
+	c.cfg.Resources.DiskGiB = 65536
+	if !errors.Is(CheckSpace(c.cfg, 10000), provider.ErrCapacity) {
+		t.Fatal("accepted impossible batch")
+	}
+	c.cfg.Resources.RequireFirewall = true
+	if _, e := New(c.cfg); e == nil {
+		t.Fatal("accepted Proxmox flag")
 	}
 }

@@ -24,8 +24,8 @@ import (
 	"github.com/derDeno/runrs-runr/internal/github"
 )
 
-func TestInfrastructureLifecycle(t *testing.T) { testWebPool(t, false) }
-func TestAutomaticProxmoxRange(t *testing.T)   { testWebPool(t, true) }
+func TestInfrastructureLifecycle(t *testing.T) { testWebPool(t, false, false) }
+func TestAutomaticProxmoxRange(t *testing.T)   { testWebPool(t, true, false) }
 
 func webPoolServer(t *testing.T, automatic bool) *managedServer {
 	transport := http.DefaultTransport
@@ -63,7 +63,8 @@ func webPoolServer(t *testing.T, automatic bool) *managedServer {
 	}
 	return m
 }
-func testWebPool(t *testing.T, automatic bool) {
+func TestProxmoxTemplateTrial(t *testing.T) { testWebPool(t, true, true) }
+func testWebPool(t *testing.T, automatic, trial bool) {
 	m := webPoolServer(t, automatic)
 	const secret = "private-provider-value"
 	var denied atomic.Bool
@@ -120,6 +121,11 @@ func testWebPool(t *testing.T, automatic bool) {
 			}
 		case "/cluster/nextid":
 			out, _ = strconv.Atoi(r.URL.Query().Get("vmid"))
+			if r.URL.Query().Get("vmid") == "" {
+				out = 301
+			}
+		case "/nodes/n1/capabilities/qemu/cpu":
+			out = []any{map[string]string{"name": "host"}}
 		case "/nodes/n1/storage":
 			out = []any{map[string]any{"storage": "local", "content": "images", "active": 1, "enabled": 1, "avail": 64 << 30}}
 		case "/nodes/n1/network":
@@ -144,6 +150,18 @@ func testWebPool(t *testing.T, automatic bool) {
 		if want == nil && err != nil || want != nil && (err == nil || want.Error() != err.Error()) {
 			t.Fatalf("%s: %v, want %v", action, err, want)
 		}
+		if action == "inventory" && want == nil {
+			var result struct {
+				Targets []struct {
+					TemplateID, FreeGiB int
+					Bridge              string
+				}
+				NextVMID int
+			}
+			if json.Unmarshal(res.Body.Bytes(), &result) != nil || result.NextVMID != 301 || denied.Load() && len(result.Targets) != 0 || !denied.Load() && (len(result.Targets) != 1 || result.Targets[0].TemplateID != 900 || result.Targets[0].FreeGiB != 64 || result.Targets[0].Bridge != "vmbr1") {
+				t.Fatal("unexpected inventory", result)
+			}
+		}
 		if strings.Contains(res.Body.String(), secret) || strings.Contains(res.Body.String(), "acl-secret") {
 			t.Fatal("secret in response")
 		}
@@ -159,6 +177,22 @@ func testWebPool(t *testing.T, automatic bool) {
 		fields.Set("acl_token_id", "acl@pve!bootstrap")
 	}
 	call("provider", "pve", 0, fields, nil)
+	query := url.Values{"kind": {"proxmox"}, "endpoint": {srv.URL}, "token_id": {"test@pve!pilot"}}
+	before := m.revision
+	call("inventory", "pve", 1, query, nil)
+	denied.Store(true)
+	call("inventory", "pve", 1, query, nil)
+	denied.Store(false)
+	query.Set("system_ca", "yes")
+	call("inventory", "pve", 1, query, errVMCheck)
+	query.Del("system_ca")
+	query.Set("endpoint", "https://other.invalid")
+	call("inventory", "pve", 1, query, errVMCheck)
+	query.Set("acl_token", "unexpected")
+	call("inventory", "pve", 1, query, errVMInvalid)
+	if m.revision != before || posts.Load() != 0 {
+		t.Fatal("inventory changed configuration")
+	}
 	saved := m.config.Providers["pve"]
 	info, err := os.Stat(filepath.Join(m.data, "provider-secrets", saved.SecretRef))
 	if err != nil || info.Mode().Perm() != 0600 {
@@ -186,6 +220,30 @@ func testWebPool(t *testing.T, automatic bool) {
 	call("provider-check", "pve", 1, nil, errVMRights)
 	denied.Store(false)
 	call("provider-check", "pve", 1, nil, nil)
+	if trial {
+		call("provider-manifest", "pve", 1, url.Values{"min_cpu": {"2"}, "min_ram": {"2048"}, "min_disk": {"20"}, "free_disk": {"1024"}, "curl": {"yes"}}, nil)
+		call("provider-check", "pve", 2, nil, nil)
+		call("provider-approve", "pve", 2, nil, errTrial)
+		form := url.Values{"provider": {"pve"}, "installation": {"100"}, "group": {"10"}, "label": {"rr-vm-medium"}, "cores": {"2"}, "memory": {"4096"}, "disk": {"32"}, "max_instances": {"1"}, "max_creating": {"1"}, "min_ready": {"0"}, "clone_seconds": {"900"}, "idle_seconds": {"30"}, "automatic": {"yes"}, "template_test": {"yes"}}
+		call("preview", "medium", 0, form, nil)
+		call("activate", "medium", 1, nil, nil)
+		if err := m.policy.Change(t.Context(), control.Audit{Actor: "admin", Action: "resume"}, func(s *control.Settings) error { s.StartsPaused = false; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		collision.Store(true)
+		worker := m.scaleGroups(m.active.Load())["lab"][0]
+		if err := worker.tick(t.Context()); err == nil {
+			t.Fatal("expected uncertain clone")
+		}
+		check := m.latestTrial(t.Context(), worker.p)
+		if check == nil || check.State != "quarantined" || posts.Load() != 1 {
+			t.Fatal("lost trial", check, posts.Load())
+		}
+		if err := worker.tick(t.Context()); err != nil || posts.Load() != 1 {
+			t.Fatal("repeated uncertain clone", err)
+		}
+		return
+	}
 	call("provider-approve", "pve", 1, nil, nil)
 	budget := url.Values{"instances": {"2"}, "creating": {"3"}, "cpus": {"4"}, "memory": {"8192"}, "disk": {"64"}, "ips": {"2"}}
 	call("budget", "pve", 1, budget, errVMInvalid)
@@ -197,6 +255,10 @@ func testWebPool(t *testing.T, automatic bool) {
 	form.Set("sudo", "true")
 	call("preview", "medium", 0, form, errVMInvalid)
 	form.Del("sudo")
+	form.Set("sockets", "4")
+	call("preview", "medium", 0, form, errVMInvalid)
+	form.Set("sockets", "2")
+	form.Set("cpu_model", "host")
 	if automatic {
 		form.Set("automatic", "yes")
 		form.Set("idle_seconds", "60")

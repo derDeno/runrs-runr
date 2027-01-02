@@ -27,6 +27,7 @@ import (
 	"github.com/derDeno/runrs-runr/internal/github"
 	"github.com/derDeno/runrs-runr/internal/host"
 	"github.com/derDeno/runrs-runr/internal/pool"
+	"github.com/derDeno/runrs-runr/internal/provider"
 	"github.com/derDeno/runrs-runr/internal/provider/libvirt"
 	"github.com/derDeno/runrs-runr/internal/scheduler"
 	"github.com/derDeno/runrs-runr/internal/sqlite"
@@ -202,6 +203,7 @@ type managedServer struct {
 	guests     map[string]*webGuest
 	guestPort  guestListener
 	scaling    map[string]bool
+	kvmCatalog func(context.Context, string) (provider.Catalog, error)
 	kvmOpen    func(libvirt.Config) (localVM, error)
 	manifestMu sync.Mutex
 	manifests  map[string]manifestRequest

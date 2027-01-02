@@ -2333,3 +2333,202 @@ it('previews UUID-based KVM pools with automatic limits and no VMID fields', asy
     max_creating: '1',
   })
 })
+
+it('saves manifest requirements as a new provider revision without credentials', async () => {
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=templates', infraPage)
+  get('section li button[aria-haspopup=dialog]').click()
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('[role=dialog]').textContent).toContain('Manifest bearbeiten')
+  const cores = get('[role=dialog] input[name=min_cpu]') as HTMLInputElement
+  cores.value = '4'
+  get('[role=dialog] input[name=nodejs]').click()
+  fetch.mockResolvedValueOnce(json(infraPage))
+  get('[role=dialog] button[value=infra-provider-manifest]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  const body = Object.fromEntries(fetch.mock.calls[1][1].body)
+  expect(body).toMatchObject({
+    name: 'lab',
+    version: '1',
+    infra_revision: '3',
+    min_cpu: '4',
+    git: 'yes',
+    nodejs: 'yes',
+    action: 'infra-provider-manifest',
+  })
+  expect(body.token).toBeUndefined()
+})
+const trialPage = {
+  ...infraPage,
+  Infrastructure: {
+    ...infraPage.Infrastructure,
+    Providers: {
+      lab: {
+        ...infraPage.Infrastructure.Providers.lab,
+        Approved: false,
+        Manifest: { CPUs: 4, MemoryMiB: 8192, DiskGiB: 24, FreeMiB: 1024, Git: true },
+        Trial: { State: 'running', Result: 'Passed', Instance: 'vm-one', Pool: 'sample' },
+      },
+    },
+  },
+}
+it('requires confirmed deletion before approving the manifest', async () => {
+  await open('/admin/configuration?section=infrastructure&tab=templates', trialPage)
+  expect(get('section').textContent).toContain('Passed')
+  expect(get('button[value=infra-provider-approve]')).toBeNull()
+  expect(get('a[href$="#vm-one"]')).toBeTruthy()
+})
+it('previews exactly one test guest before manifest approval', async () => {
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=pools', trialPage)
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  expect(get('[role=dialog]').textContent).toContain('Template test without JIT')
+  const name = get('[role=dialog] input[name=name]') as HTMLInputElement
+  name.value = 'sample'
+  fetch.mockResolvedValueOnce(json(trialPage))
+  get('[role=dialog] button[value=infra-preview]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    template_test: 'yes',
+    cores: '4',
+    memory: '8192',
+    max_instances: '1',
+    min_ready: '0',
+    automatic: 'yes',
+  })
+})
+
+it('shows the elevated class and requires explicit repository consent on every preview', async () => {
+  const lab = {
+    ...trialPage.Infrastructure.Providers.lab,
+    Approved: true,
+    Manifest: { ...trialPage.Infrastructure.Providers.lab.Manifest, Trust: 'docker-sudo', Timezone: 'UTC' },
+  }
+  const page = {
+    ...infraPage,
+    Infrastructure: {
+      ...infraPage.Infrastructure,
+      Providers: { lab, other: infraPage.Infrastructure.Providers.other },
+    },
+  }
+  const { fetch } = await open('/admin/configuration?section=infrastructure&tab=pools', page)
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  const checkbox = () => get('input[name=guest_rights]') as HTMLInputElement
+  expect(checkbox().required).toBe(true)
+  expect(checkbox().checked).toBe(false)
+  expect(get('[role=dialog]').textContent).toContain('Docker + sudo')
+  expect((get('input[name=label]') as HTMLInputElement).value).toBe('rr-vm-docker-sudo-linux')
+  checkbox().click()
+  const driver = get('select[name=provider]') as HTMLSelectElement
+  driver.value = 'other'
+  driver.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(checkbox()).toBeNull()
+  driver.value = 'lab'
+  driver.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(checkbox().checked).toBe(false)
+  checkbox().click()
+  ;(get('[role=dialog] input[name=name]') as HTMLInputElement).value = 'sample'
+  fetch.mockResolvedValueOnce(json(page))
+  get('[role=dialog] button[value=infra-preview]').click()
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  expect(Object.fromEntries(fetch.mock.calls[1][1].body)).toMatchObject({
+    guest_rights: 'docker-sudo',
+    automatic: 'yes',
+    label: 'rr-vm-docker-sudo-linux',
+  })
+})
+it('defaults the manifest to unprivileged and explains the local opt-in', async () => {
+  await open('/admin/configuration?section=infrastructure&tab=templates', infraPage)
+  get('section li button[aria-haspopup=dialog]').click()
+  await nextTick()
+  const trust = get('select[name=trust]') as HTMLSelectElement
+  expect(trust.value).toBe('')
+  expect(Array.from(trust.options, (x) => x.value)).toEqual(['', 'docker', 'sudo', 'docker-sudo'])
+  trust.value = 'docker'
+  trust.dispatchEvent(new Event('change'))
+  useUI().preference('lang', 'de')
+  await nextTick()
+  expect(get('[role=dialog]').textContent).toContain('Vertrauensklasse')
+  expect(get('[role=dialog]').textContent).toContain('-guest-trust docker')
+})
+
+it('selects compatible storage without submitting ACL secrets or saving the provider', async () => {
+  const { fetch } = await open('/admin/configuration?section=infrastructure', infraPage)
+  get('button[aria-label="Edit"]').click()
+  await nextTick()
+  const field = (s: string) => get('input[name=' + s + ']') as HTMLInputElement
+  field('acl_token').value = 'private'
+  const placement = {
+    Node: 'n1',
+    TemplateID: 900,
+    Bridge: 'vmbr1',
+    VLAN: 31,
+    DiskGiB: 12,
+    FreeGiB: 55,
+    Storage: 'ssd',
+    Template: 'linux',
+  }
+  fetch.mockResolvedValueOnce(
+    json({
+      NextVMID: 301,
+      Pools: ['ci'],
+      Version: '9.1',
+      Targets: [
+        { ...placement, Storage: 'small', FreeGiB: 23 },
+        { ...placement, Storage: 'other', FreeGiB: 100, TemplateID: 901 },
+        placement,
+      ],
+    }),
+  )
+  get('[data-inventory]').click()
+  await vi.waitFor(() => expect(get('[data-auto-placement]')).toBeTruthy())
+  const body = Object.fromEntries(fetch.mock.calls[1][1].body)
+  expect(body).toMatchObject({
+    action: 'infra-inventory',
+    kind: 'proxmox',
+    name: 'lab',
+    version: '1',
+    revision: '4',
+    infra_revision: '3',
+  })
+  expect(body).not.toHaveProperty('acl_token')
+  get('[data-auto-placement]').click()
+  await nextTick()
+  expect(field('storage').value).toBe('ssd')
+  expect(field('vlan').value).toBe('31')
+  expect(field('vmid').value).toBe('301')
+  expect(field('resource_pool').value).toBe('ci')
+  expect(fetch).toHaveBeenCalledTimes(2)
+  field('endpoint').dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(get('[data-auto-placement]')).toBeNull()
+})
+it('keeps KVM checksums independent of inventory and clears stale choices on host change', async () => {
+  const { fetch } = await open('/admin/configuration?section=infrastructure', {
+    ...infraPage,
+    Infrastructure: { ...infraPage.Infrastructure, LibvirtRemotes: { lab: 'kvm01', second: 'kvm02' } },
+  })
+  get('section button[aria-haspopup=dialog]').click()
+  await nextTick()
+  const driver = get('[role=dialog] select') as HTMLSelectElement
+  driver.value = 'libvirt'
+  driver.dispatchEvent(new Event('change'))
+  await nextTick()
+  fetch.mockResolvedValueOnce(
+    json({ Targets: [{ Node: 'kvm01', Template: 'linux', Bridge: 'ci', FreeGiB: 60, DiskGiB: 20 }] }),
+  )
+  get('[data-inventory]').click()
+  await vi.waitFor(() => expect(get('[data-auto-placement]')).toBeTruthy())
+  get('[data-auto-placement]').click()
+  await nextTick()
+  expect((get('input[name=template]') as HTMLInputElement).value).toBe('linux')
+  expect((get('input[name=sha256]') as HTMLInputElement).value).toBe('')
+  const select = get('select[name=remote]') as HTMLSelectElement
+  select.value = 'second'
+  select.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(get('[data-auto-placement]')).toBeNull()
+})

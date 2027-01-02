@@ -182,7 +182,9 @@ func (w *realPool) tick(ctx context.Context) error {
 		return err
 	}
 	demand := 0
-	if w.allowed(w.policy) && w.item.Enabled {
+	if w.item.TemplateTest {
+		demand = 1
+	} else if w.allowed(w.policy) && w.item.Enabled {
 		gh, err := w.a.observer.Pilot([]int64{w.item.Installation}, []string{"vm-" + w.name})
 		if err != nil {
 			return err
@@ -239,6 +241,24 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			return err
 		}
 	}
+	if w.item.TemplateTest {
+		// A completed or interrupted test never becomes ordinary queue capacity.
+		var attempted bool
+		if err := j.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM vm_instances WHERE pool_id=? AND pool_revision=? AND template_test=1)", w.name, w.revision).Scan(&attempted); err != nil {
+			return err
+		}
+		if attempted && len(group) == 0 {
+			return nil
+		}
+		cooling = false
+		demand = 1
+	} else if w.item.ManifestKey != "" {
+		var failed bool
+		if err := j.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM vm_instances WHERE pool_id=? AND manifest_key=? AND template_result NOT IN ('','Passed') AND template_checked_at>?)", w.name, w.item.ManifestKey, time.Now().Add(-time.Minute).UnixMilli()).Scan(&failed); err != nil {
+			return err
+		}
+		cooling = cooling || failed
+	}
 	demand = max(0, demand-held)
 	target := 0
 	if w.item.Enabled {
@@ -291,7 +311,7 @@ func (w *realPool) balance(ctx context.Context, demand int) error {
 			}
 			continue
 		}
-		if w.item.Kind == "libvirt" && v.state == "running" && g != nil && g.finished() {
+		if (w.item.Kind == "libvirt" || w.item.ManifestKey != "") && v.state == "running" && g != nil && g.finished() {
 			tasks = append(tasks, func() error { return w.step(ctx, v, "stop") })
 			continue
 		}
@@ -457,7 +477,7 @@ func (w *realPool) create(ctx context.Context, used map[int]bool, count int) err
 			return errVMConflict
 		}
 		diskReserved += plan.Target.DiskGiB << 30
-		if plan.AvailableBytes < diskReserved {
+		if plan.AvailableBytes-(int64(plan.Target.ReserveGiB)<<30) < diskReserved {
 			return provider.ErrCapacity
 		}
 		count--

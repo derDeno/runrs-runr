@@ -18,8 +18,12 @@ type Target struct {
 	TemplateID, VMID            int
 	VLAN                        int
 	DiskGiB                     int64
-	Cores                       int `json:",omitempty"`
-	MemoryMiB                   int `json:",omitempty"`
+	Sockets                     int    `json:",omitempty"`
+	CPUModel                    string `json:",omitempty"`
+	ReserveGiB                  int    `json:",omitempty"`
+	RequireFirewall             bool   `json:",omitempty"`
+	Cores                       int    `json:",omitempty"`
+	MemoryMiB                   int    `json:",omitempty"`
 }
 
 var segment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$`)
@@ -30,8 +34,10 @@ func (t Target) valid() bool {
 			return false
 		}
 	}
-	return t.Cores >= 0 && t.MemoryMiB >= 0 && t.TemplateID >= 100 && t.TemplateID <= 999999999 && t.VMID >= 100 && t.VMID <= 999999999 &&
-		t.TemplateID != t.VMID && t.VLAN >= 0 && t.VLAN <= 4094 && t.DiskGiB > 0 && t.DiskGiB < 1<<33
+	resources := provider.Resources{CPUs: t.Cores, Sockets: t.Sockets, CPUModel: t.CPUModel,
+		ReserveGiB: t.ReserveGiB, RequireFirewall: t.RequireFirewall}
+	return resources.ValidHardware("proxmox") && t.Cores >= 0 && t.MemoryMiB >= 0 && t.TemplateID >= 100 && t.TemplateID <= 999999999 && t.VMID >= 100 && t.VMID <= 999999999 &&
+		t.TemplateID != t.VMID && t.VLAN >= 0 && t.VLAN <= 4094 && t.DiskGiB > 0 && t.DiskGiB < (1<<33)-int64(t.ReserveGiB)
 }
 
 type Permission struct {
@@ -79,7 +85,7 @@ func (c *Client) Check(ctx context.Context, t Target) (Report, error) {
 		}
 	}
 	if len(r.Issues) > 0 {
-		if s := r.Inventory.Storage; s != nil && s.Active && s.Enabled && s.Avail < t.DiskGiB<<30 {
+		if s := r.Inventory.Storage; s != nil && s.Active && s.Enabled && s.Avail < (t.DiskGiB+int64(t.ReserveGiB))<<30 {
 			return r, provider.ErrCapacity
 		}
 		return r, provider.ErrConflict
@@ -135,11 +141,17 @@ func (c *Client) permissions(ctx context.Context, r *Report) error {
 	}
 	require("power", "VM.PowerMgmt", dest, pool)
 	require("delete", "VM.Allocate", dest, pool)
-	for priv := range rights[source] {
-		if strings.HasPrefix(priv, "VM.") && priv != "VM.Clone" && priv != "VM.Audit" {
-			r.Issues = append(r.Issues, "template privileges exceed VM.Audit and VM.Clone")
-			break
-		}
+	if !templateRights(rights[source]) {
+		r.Issues = append(r.Issues, "template privileges exceed VM.Audit and VM.Clone")
 	}
 	return nil
+}
+
+func templateRights(rights map[string]Flag) bool {
+	for priv := range rights {
+		if strings.HasPrefix(priv, "VM.") && priv != "VM.Clone" && priv != "VM.Audit" {
+			return false
+		}
+	}
+	return true
 }

@@ -26,7 +26,7 @@ import (
 )
 
 func TestPilotLifecycle(t *testing.T) {
-	for _, scenario := range []string{"normal", "automatic ACL", "lost resize", "resume start", "failed shutdown", "disk remains", "lost visibility", "wrong uuid", "wrong volume", "snapshot", "running", "foreign disk", "changed digest", "missing capacity", "failed delete", "wrong task", "missing delete response"} {
+	for _, scenario := range []string{"normal", "topology", "automatic ACL", "lost resize", "resume start", "failed shutdown", "disk remains", "lost visibility", "wrong uuid", "wrong volume", "snapshot", "running", "foreign disk", "changed digest", "missing capacity", "failed delete", "wrong task", "missing delete response"} {
 		t.Run(scenario, func(t *testing.T) {
 			const uuid = "aaaaaaaa-2222-3333-4444-555555555555"
 			const vol = "local:vm-301-disk-0"
@@ -35,6 +35,7 @@ func TestPilotLifecycle(t *testing.T) {
 			var mu sync.Mutex
 			power := "stopped"
 			size, cores, memory := 16, 2, 4096
+			sockets, cpu := 1, ""
 			digest := strings.Repeat("b", 40)
 			destroyed := false
 			task, kind := "", ""
@@ -68,7 +69,12 @@ func TestPilotLifecycle(t *testing.T) {
 					f := r.PostForm
 					switch r.Method + " " + path {
 					case "PUT " + base + "/config":
-						if f.Get("digest") != digest || f.Get("sockets") != "1" || f.Get("cores") != "4" || f.Get("memory") != "8192" || f.Get("onboot") != "0" || len(f) != 5 {
+						if scenario == "topology" {
+							if f.Get("cpu") != "host" || f.Get("cores") != "2" || f.Get("sockets") != "2" || len(f) != 6 {
+								t.Errorf("hardware: %v", f)
+							}
+							sockets, cpu = 2, "host"
+						} else if f.Get("digest") != digest || f.Get("sockets") != "1" || f.Get("cores") != "4" || f.Get("memory") != "8192" || f.Get("onboot") != "0" || len(f) != 5 {
 							t.Errorf("config %v", f)
 						}
 						digest = strings.Repeat("c", 40)
@@ -143,7 +149,7 @@ func TestPilotLifecycle(t *testing.T) {
 					case base + "/status/current":
 						data = map[string]any{"vmid": 301, "status": power}
 					case base + "/config":
-						cfg := map[string]any{"name": "rr-test", "description": "owner=test", "digest": digest, "scsi0": fmt.Sprintf("%s,size=%dG", vol, size), "net0": "virtio=bar,bridge=vmbr1", "cores": cores, "memory": memory, "smbios1": "uuid=" + uuid}
+						cfg := map[string]any{"name": "rr-test", "description": "owner=test", "digest": digest, "scsi0": fmt.Sprintf("%s,size=%dG", vol, size), "net0": "virtio=bar,bridge=vmbr1", "cores": cores / sockets, "sockets": sockets, "cpu": cpu, "memory": memory, "smbios1": "uuid=" + uuid}
 						if scenario == "wrong uuid" {
 							cfg["smbios1"] = "uuid=bbbbbbbb-2222-3333-4444-555555555555"
 						}
@@ -231,6 +237,10 @@ func TestPilotLifecycle(t *testing.T) {
 			cfg := pveConfig{Endpoint: srv.URL, TokenID: token, TokenFile: "token", CAFile: "ca",
 				Target: proxmox.Target{Node: "n1", Bridge: "vmbr1", Storage: "local", Pool: "lab", TemplateID: 900, VMID: 301, DiskGiB: 32, Cores: 4, MemoryMiB: 8192},
 				Pilot:  proxmox.Pilot{Owner: "test", InstanceID: "vm1", TestedVersion: "9.1.1", ClusterScope: "a", FirstVMID: 300, LastVMID: 399}}
+			if scenario == "topology" {
+				cfg.Target.Sockets = 2
+				cfg.Target.CPUModel = "host"
+			}
 			if scenario == "resume start" {
 				cfg.Pilot.Owner = "runrs"
 				cfg.Pilot.FirstVMID, cfg.Pilot.LastVMID = 301, 301

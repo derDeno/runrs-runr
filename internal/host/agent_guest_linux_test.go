@@ -243,3 +243,89 @@ echo launched > result
 		})
 	}
 }
+
+func TestGuestTemplateProbe(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin", "Runner.Listener"), []byte("abc"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	done := make(chan error, 1)
+	go func() { done <- runGuestSession(t.Context(), client, GuestManifest{RunnerDir: dir}) }()
+	stream := NewGuestStream(server)
+	var r GuestReport
+	if err := stream.Receive(&r, 5*time.Second); err != nil || r.Probe != nil {
+		t.Fatal("unexpected initial probe", err)
+	}
+	if err := stream.Send(GuestReply{Probe: true, Timezone: "UTC"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Receive(&r, 5*time.Second); err != nil || r.Probe == nil || r.Probe.Timezone != "UTC" || !r.Probe.Writable || len(r.Probe.AgentSHA256) != 64 || r.Probe.RunnerSHA256 != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" {
+		t.Fatal("invalid probe", r.Probe, err)
+	}
+	if err := stream.Send(GuestReply{ProbeDone: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatal("probe left files", err)
+	}
+}
+
+func TestGuestRightsMatrix(t *testing.T) {
+	const base = "\nCapEff:\t0000000000000000\nNoNewPrivs:\t"
+	for _, tc := range []struct {
+		trust     GuestTrust
+		nnp       string
+		dockerGID int
+		groups    []int
+		ok        bool
+	}{
+		{"", "1", -1, []int{1000}, true},
+		{"", "0", -1, nil, false},
+		{"", "1", 998, nil, false},
+		{"sudo", "0", -1, nil, true},
+		{"sudo", "1", -1, nil, false},
+		{"docker", "1", 998, []int{1000, 998}, true},
+		{"docker", "1", 998, []int{1000, 998, 999}, false},
+		{"docker", "0", 998, []int{998}, false},
+		{"docker-sudo", "0", 998, []int{998}, true},
+		{"docker-sudo", "0", -1, nil, false},
+		{"root", "0", -1, nil, false},
+	} {
+		status := base + tc.nnp + "\n"
+		if guestProcessAllowed(tc.trust, status, 1000, 1000, tc.groups, tc.dockerGID) != tc.ok || guestProcessAllowed(tc.trust, status, 0, 1000, tc.groups, tc.dockerGID) || guestProcessAllowed(tc.trust, "", 1000, 1000, tc.groups, tc.dockerGID) {
+			t.Errorf("unexpected guest rights %+v", tc)
+		}
+	}
+}
+
+func TestGuestRightsRequireProbe(t *testing.T) {
+	for _, trust := range []GuestTrust{"docker", "sudo", "docker-sudo"} {
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		done := make(chan error, 1)
+		dir := t.TempDir()
+		go func() { done <- runGuestSession(t.Context(), client, GuestManifest{Trust: trust, RunnerDir: dir}) }()
+		stream := NewGuestStream(server)
+		var r GuestReport
+		if err := stream.Receive(&r, 5*time.Second); err != nil || !trust.Matches(r) {
+			t.Fatal(r, err)
+		}
+		if err := stream.Send(GuestReply{Assignment: &Assignment{ID: "rr-test", Profile: "general", Action: Prepare}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil {
+			t.Fatal("unverified rights accepted")
+		}
+	}
+}

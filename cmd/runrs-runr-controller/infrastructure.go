@@ -35,8 +35,11 @@ var (
 
 // Only this projection can reach the browser. The token lives outside setup.db.
 type vmDetails struct {
-	Remote                                              string `json:",omitempty"`
-	Kind                                                string `json:",omitempty"`
+	Manifest                                            *templateManifest `json:",omitempty"`
+	DiskSlot                                            string            `json:",omitempty"`
+	Trial                                               *templateTrial    `json:",omitempty"`
+	Remote                                              string            `json:",omitempty"`
+	Kind                                                string            `json:",omitempty"`
 	ACLTokenID                                          string
 	Name, Endpoint, TokenID, Scope, Version             string
 	Node, Storage, Bridge, ResourcePool                 string
@@ -57,6 +60,9 @@ type vmProvider struct {
 }
 
 type vmInstance struct {
+	TemplateResult                                                       string
+	TemplateCheckedAt                                                    int64
+	TemplateTest                                                         bool
 	CacheMode, CacheResult, CacheDecision, TemplateRevision              string
 	CacheCheckedAt, PoolRevision                                         int64
 	AccessPending                                                        bool
@@ -99,6 +105,7 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 	}
 	sort.Strings(v.Retrying)
 	for name, p := range m.config.Providers {
+		p.Trial = m.latestTrial(ctx, p)
 		v.Providers[name] = p.vmDetails
 		if a := m.active.Load(); a != nil && a.clones == nil {
 			v.Usage[p.Scope] = pool.Budget{}
@@ -122,7 +129,7 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 			}
 			v.Usage[p.Scope] = used
 		}
-		rows, err := a.clones.DB.QueryContext(ctx, `SELECT i.cache_mode,i.cache_result,i.cache_decision,coalesce(i.cache_checked_at,0),i.pool_revision,i.template_revision,i.instance_id,i.pool_id,i.provider_id,i.node,i.external_id,i.state,i.generation,i.consumed_at IS NOT NULL,
+		rows, err := a.clones.DB.QueryContext(ctx, `SELECT i.template_result,coalesce(i.template_checked_at,0),i.template_test,i.cache_mode,i.cache_result,i.cache_decision,coalesce(i.cache_checked_at,0),i.pool_revision,i.template_revision,i.instance_id,i.pool_id,i.provider_id,i.node,i.external_id,i.state,i.generation,i.consumed_at IS NOT NULL,
  o.started_at,coalesce(i.last_seen,0),coalesce(op.action,''),op.request_id IS NOT NULL,coalesce(r.id,''),coalesce(r.phase,''),coalesce(r.runner_id,0),coalesce(r.actual_job,0),
  CASE WHEN o.result='verified' THEN o.finished_at-o.started_at END,
  (SELECT finished_at-started_at FROM vm_operations WHERE instance_id=i.instance_id AND action='pilot-start' AND result='verified' ORDER BY started_at DESC LIMIT 1),
@@ -141,7 +148,7 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 		defer rows.Close()
 		for rows.Next() {
 			var i vmInstance
-			if rows.Scan(&i.CacheMode, &i.CacheResult, &i.CacheDecision, &i.CacheCheckedAt, &i.PoolRevision, &i.TemplateRevision, &i.ID, &i.Pool, &i.Provider, &i.Node, &i.ExternalID, &i.State, &i.Generation, &i.Consumed, &i.Created, &i.Seen, &i.Task, &i.Pending, &i.Assignment, &i.Phase, &i.Runner, &i.Job, &i.CloneMS, &i.StartMS, &i.JITMS, &i.DeleteMS, &i.PendingMS, &i.AccessPending) != nil {
+			if rows.Scan(&i.TemplateResult, &i.TemplateCheckedAt, &i.TemplateTest, &i.CacheMode, &i.CacheResult, &i.CacheDecision, &i.CacheCheckedAt, &i.PoolRevision, &i.TemplateRevision, &i.ID, &i.Pool, &i.Provider, &i.Node, &i.ExternalID, &i.State, &i.Generation, &i.Consumed, &i.Created, &i.Seen, &i.Task, &i.Pending, &i.Assignment, &i.Phase, &i.Runner, &i.Job, &i.CloneMS, &i.StartMS, &i.JITMS, &i.DeleteMS, &i.PendingMS, &i.AccessPending) != nil {
 				v.RestoreLocked = true
 				break
 			}
@@ -162,10 +169,19 @@ func (m *managedServer) infrastructure(ctx context.Context) *vmView {
 }
 
 func (p vmProvider) matches(c pool.Config) bool {
+	if !c.Resources.ValidHardware(c.Kind) {
+		return false
+	}
 	if (p.Kind == "libvirt") != (c.Kind == "libvirt") {
 		return false
 	}
-	return p.Name == c.Connection.ID && p.Scope == c.Connection.ClusterScope && p.Approved &&
+	if c.GuestTrust != p.guestTrust() || c.GuestTrust != "" && (!validHash(c.RepositoryKey) || !c.Automatic) {
+		return false
+	}
+	if c.ManifestKey != p.manifestKey() || p.Manifest != nil && (!p.Manifest.valid(p.DiskGiB) || !p.Manifest.fits(c.Resources)) || c.TemplateTest && (p.Manifest == nil || !c.ValidLimits()) {
+		return false
+	}
+	return p.Name == c.Connection.ID && p.Scope == c.Connection.ClusterScope && (p.Approved || c.TemplateTest) &&
 		p.Checked && !p.Locked && p.Revision == c.ProviderRevision && p.Digest == c.TemplateRevision &&
 		p.TemplateID == c.TemplateID && p.VMID == c.VMID && c.LastVMID() <= max(p.VMID, p.LastVMID) && p.Node == c.Node && p.Storage == c.Storage &&
 		(p.Kind == "libvirt" || p.ResourcePool == c.ResourcePool) && p.Bridge == c.Resources.Network && p.VLAN == c.VLAN &&
@@ -206,6 +222,7 @@ func (p vmProvider) plan(c pool.Config) pveConfig {
 	}
 	return pveConfig{Target: proxmox.Target{Node: p.Node, Storage: p.Storage,
 		Bridge: p.Bridge, Pool: p.ResourcePool, TemplateID: p.TemplateID, VMID: p.VMID,
+		Sockets: c.Resources.Sockets, CPUModel: c.Resources.CPUModel, RequireFirewall: c.Resources.RequireFirewall, ReserveGiB: c.Resources.ReserveGiB,
 		VLAN: p.VLAN, Cores: c.Resources.CPUs, MemoryMiB: c.Resources.MemoryMiB,
 		DiskGiB: int64(c.Resources.DiskGiB)},
 		Pilot: proxmox.Pilot{Owner: "runrs", InstanceID: c.InstanceID, FirstVMID: p.VMID, LastVMID: last, ClusterScope: p.Scope, TestedVersion: p.Version}}
@@ -275,7 +292,7 @@ func (m *managedServer) saveProvider(r *http.Request, next *managedConfig, name 
 	if old.Kind == "libvirt" || (value(r, "scope") == localScope || strings.HasPrefix(value(r, "scope"), remoteScopePrefix)) && old.Scope != value(r, "scope") {
 		return errVMInvalid
 	}
-	p := vmProvider{vmDetails: vmDetails{Name: name, Endpoint: value(r, "endpoint"),
+	p := vmProvider{vmDetails: vmDetails{Manifest: old.Manifest, Name: name, Endpoint: value(r, "endpoint"),
 		TokenID: value(r, "token_id"), Scope: value(r, "scope"), Version: value(r, "pve_version"),
 		Node: value(r, "node"), Storage: value(r, "storage"), ResourcePool: value(r, "resource_pool"),
 		Bridge: value(r, "bridge"), VLAN: numberField(r, "vlan"), TemplateID: numberField(r, "template_id"),
@@ -292,6 +309,9 @@ func (m *managedServer) saveProvider(r *http.Request, next *managedConfig, name 
 		if p.LastVMID < p.VMID || p.LastVMID > 999999999 || p.LastVMID-p.VMID >= 16 || (p.TemplateID >= p.VMID && p.TemplateID <= p.LastVMID) {
 			return errVMInvalid
 		}
+	}
+	if p.Manifest != nil && !p.Manifest.valid(p.DiskGiB) {
+		return errManifest
 	}
 	if p.VMID < 100 || p.VMID > 999999999 || p.TemplateID < 100 || p.TemplateID > 999999999 ||
 		p.TemplateID == p.VMID || p.VLAN < 0 || p.VLAN > 4094 || p.DiskGiB < 1 || p.DiskGiB > 65536 ||
@@ -410,14 +430,46 @@ func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name s
 		Label: value(r, "label"), MaxInstances: numberField(r, "max_instances"),
 		MaxCreating: numberField(r, "max_creating"), MinReady: numberField(r, "min_ready"),
 		CloneSeconds: numberField(r, "clone_seconds"), InstanceID: "vm-" + strings.ToLower(rand.Text())}
+	if value(r, "sockets") != "" {
+		cfg.Resources.Sockets = numberField(r, "sockets")
+	}
+	if value(r, "reserve_gib") != "" {
+		cfg.Resources.ReserveGiB = numberField(r, "reserve_gib")
+	}
+	cfg.Resources.CPUModel = value(r, "cpu_model")
+	cfg.Resources.RequireFirewall = value(r, "require_firewall") == "yes"
+	if !cfg.Resources.ValidHardware(cfg.Kind) || value(r, "require_firewall") != "" && !cfg.Resources.RequireFirewall {
+		return errVMInvalid
+	}
+	cfg.Automatic = value(r, "automatic") == "yes"
+	cfg.GuestTrust = p.guestTrust()
+	if value(r, "guest_rights") != cfg.GuestTrust {
+		return errGuestTrust
+	}
+	if cfg.GuestTrust != "" {
+		cfg.RepositoryKey = next.guestRepositories(cfg)
+		if !next.trustedRoute(cfg) {
+			return errGuestTrust
+		}
+	}
+	cfg.ManifestKey = p.manifestKey()
+	cfg.TemplateTest = value(r, "template_test") == "yes"
+	if p.Manifest != nil && !p.Manifest.fits(cfg.Resources) {
+		return errManifest
+	}
+	if r.PostForm.Has("template_test") && (!cfg.TemplateTest || p.Manifest == nil || p.Approved) {
+		return errVMInvalid
+	}
+	if cfg.TemplateTest && p.Kind != "libvirt" && p.ACLTokenID == "" {
+		return errVMRole
+	}
 	if value(r, "priority") != "" {
 		cfg.Priority = numberField(r, "priority")
 		if cfg.Priority < 0 || cfg.Priority > 100 {
 			return errVMInvalid
 		}
 	}
-	if value(r, "automatic") == "yes" {
-		cfg.Automatic = true
+	if cfg.Automatic {
 		cfg.VMIDEnd = max(p.VMID, p.LastVMID)
 		cfg.IdleSeconds = numberField(r, "idle_seconds")
 	}
@@ -467,6 +519,9 @@ func (m *managedServer) saveWebPool(r *http.Request, next *managedConfig, name s
 }
 
 func (c managedConfig) routeAllowed(name string, cfg pool.Config) error {
+	if !c.trustedRoute(cfg) {
+		return errGuestTrust
+	}
 	for profile := range c.Profiles {
 		if strings.EqualFold("rr-"+profile, cfg.Label) || "vm-"+name == profile {
 			return errVMRoute
@@ -499,6 +554,9 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	action, name := value(r, "action"), value(r, "name")
+	if action == "infra-inventory" {
+		return m.providerInventory(w, r)
+	}
 	if action == "infra-ca" {
 		w.Header().Set("Content-Type", "application/x-pem-file")
 		w.Header().Set("Content-Disposition", `attachment; filename="bootstrap-ca.pem"`)
@@ -527,6 +585,8 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	}
 	allowed := " action name revision version infra_revision csrf "
 	switch action {
+	case "infra-provider-manifest":
+		allowed += "trust timezone free_ram min_cpu min_ram min_disk free_disk git curl jq tar unzip nodejs agent_sha256 runner_sha256 "
 	case "infra-provider-libvirt":
 		allowed += "remote node template sha256 bridge disk_limit runner_version agent_version "
 	case "infra-provider":
@@ -534,7 +594,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 	case "infra-budget":
 		allowed += "instances creating cpus memory disk ips "
 	case "infra-preview":
-		allowed += "priority provider installation group label cores memory disk max_instances max_creating min_ready automatic idle_seconds clone_seconds "
+		allowed += "cpu_model sockets reserve_gib require_firewall guest_rights template_test priority provider installation group label cores memory disk max_instances max_creating min_ready automatic idle_seconds clone_seconds "
 	case "infra-machine":
 		allowed += "operation instance "
 	}
@@ -562,6 +622,9 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		err = m.saveLocal(r, &next, name)
 	case "infra-provider":
 		err = m.saveProvider(r, &next, name)
+	case "infra-provider-manifest":
+		page = "templates"
+		err = m.saveManifest(r, &next, p)
 	case "infra-provider-check", "infra-provider-approve":
 		if p.Name == "" || p.Locked {
 			return errVMProvider
@@ -575,6 +638,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 				return e
 			}
 			p.TemplateGiB = size
+			p.DiskSlot = "vda"
 		} else {
 			plan, checkErr := m.checkVM(r.Context(), p, pool.Config{InstanceID: "probe", Resources: provider.Resources{DiskGiB: p.DiskGiB}})
 			if checkErr != nil {
@@ -583,6 +647,7 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 			if p.Checked && p.Digest != plan.Template.Digest {
 				return errors.New("Template changed. Save the provider again and repeat verification.")
 			}
+			p.DiskSlot = plan.Template.DiskSlot
 			p.Permissions = plan.Permissions
 			p.Digest = plan.Template.Digest
 			p.TemplateGiB = (plan.Template.DiskBytes + (1 << 30) - 1) >> 30
@@ -590,6 +655,12 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 		p.Checked = true
 		p.CheckedAt = time.Now().UTC().Format(time.RFC3339)
 		if action == "infra-provider-approve" {
+			if p.Manifest != nil {
+				trial := m.latestTrial(r.Context(), p)
+				if trial == nil || trial.State != "deleted" || trial.Result != "Passed" {
+					return errTrial
+				}
+			}
 			p.Approved = true
 		}
 		next.Providers[name] = p
@@ -621,6 +692,9 @@ func (m *managedServer) infrastructureChange(w http.ResponseWriter, r *http.Requ
 				return errVMConflict
 			}
 			target := next.Providers[item.Connection.ID]
+			if item.TemplateTest && m.livePool(r.Context(), name) {
+				return errVMBusy
+			}
 			if !target.matches(item) {
 				return errVMProvider
 			}

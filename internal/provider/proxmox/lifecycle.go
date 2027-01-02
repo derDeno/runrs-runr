@@ -114,19 +114,22 @@ func (c *Client) Mutate(ctx context.Context, p Preview, pinned Machine, action s
 	case "configure":
 		method = http.MethodPut
 		path += "/config"
-		form = url.Values{"digest": {vm.Digest}, "cores": {strconv.Itoa(cores)}, "sockets": {"1"}, "memory": {strconv.Itoa(memory)}, "onboot": {"0"}}
+		form = url.Values{"digest": {vm.Digest}, "cores": {strconv.Itoa(cores / max(t.Sockets, 1))}, "sockets": {strconv.Itoa(max(t.Sockets, 1))}, "memory": {strconv.Itoa(memory)}, "onboot": {"0"}}
+		if t.CPUModel != "" {
+			form.Set("cpu", t.CPUModel)
+		}
 	case "resize":
 		if vm.DiskBytes >= t.DiskGiB<<30 {
 			return empty, provider.ErrConflict
 		}
-		if err := c.capacity(ctx, t, (t.DiskGiB<<30)-vm.DiskBytes); err != nil {
+		if err := c.capacity(ctx, t, ((t.DiskGiB+int64(t.ReserveGiB))<<30)-vm.DiskBytes); err != nil {
 			return empty, err
 		}
 		method = http.MethodPut
 		path += "/resize"
 		form = url.Values{"disk": {p.Template.DiskSlot}, "size": {strconv.FormatInt(t.DiskGiB, 10) + "G"}, "digest": {vm.Digest}}
 	case "start":
-		if vm.DiskBytes != t.DiskGiB<<30 || vm.Cores != cores || vm.MemoryMiB != memory {
+		if vm.DiskBytes != t.DiskGiB<<30 || !vm.matchesCPU(p.Target, cores) || vm.MemoryMiB != memory {
 			return empty, provider.ErrConflict
 		}
 		path += "/status/start"
@@ -262,11 +265,11 @@ func (c *Client) VerifyAction(ctx context.Context, p Preview, pinned Machine, ac
 		if action == "resize" {
 			wantDisk = t.DiskGiB << 30
 		}
-		if vm.Status != "stopped" || vm.Cores != cores || vm.MemoryMiB != memory || vm.DiskBytes != wantDisk {
+		if vm.Status != "stopped" || !vm.matchesCPU(p.Target, cores) || vm.MemoryMiB != memory || vm.DiskBytes != wantDisk {
 			return Machine{}, provider.ErrUnknown
 		}
 	case "start":
-		if vm.Status != "running" {
+		if !vm.matchesCPU(p.Target, cores) || vm.MemoryMiB != memory || vm.DiskBytes != p.Target.DiskGiB<<30 || vm.Status != "running" {
 			return Machine{}, provider.ErrUnknown
 		}
 	case "stop", "force-stop":
@@ -277,4 +280,8 @@ func (c *Client) VerifyAction(ctx context.Context, p Preview, pinned Machine, ac
 		return Machine{}, provider.ErrInvalid
 	}
 	return vm, nil
+}
+
+func (vm Machine) matchesCPU(t Target, total int) bool {
+	return vm.Cores == total && vm.Sockets == max(1, t.Sockets) && (t.CPUModel == "" || t.CPUModel == vm.CPUModel)
 }

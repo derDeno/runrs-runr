@@ -12,7 +12,7 @@ import (
 )
 
 func TestNativeGuestReservation(t *testing.T) {
-	for _, scenario := range []string{"normal", "manifest", "privileges", "lost POST", "policy", "busy", "consumed", "canceled", "lost delivery", "expired", "mirror", "fallback", "required", "certificate", "forbidden", "interrupted", "invalid result"} {
+	for _, scenario := range []string{"normal", "trusted", "unverified", "changed trust", "manifest", "privileges", "lost POST", "policy", "busy", "consumed", "canceled", "lost delivery", "expired", "mirror", "fallback", "required", "certificate", "forbidden", "interrupted", "invalid result"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			f := newFixture(t, demand(200, 1), demand(100, 2))
@@ -33,6 +33,14 @@ func TestNativeGuestReservation(t *testing.T) {
 					cfg.Cache.Mode = "required"
 				}
 			}
+			if scenario == "trusted" || scenario == "unverified" || scenario == "changed trust" {
+				cfg.Manifest.Trust = "docker-sudo"
+				if scenario != "unverified" {
+					if _, err := db.Exec("UPDATE vm_instances SET manifest_key=lower(hex(randomblob(32))),template_result='Passed'"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			checks := 0
 			pilot, err := NewGuestPilot(db, nil, f.remote, cfg, b, func(context.Context) error {
 				checks++
@@ -45,6 +53,7 @@ func TestNativeGuestReservation(t *testing.T) {
 				t.Fatal(err)
 			}
 			report := host.GuestReport{Manifest: cfg.Manifest, CPUs: 2, FreeRAM: 100, TotalRAM: 150, FreeDisk: 100}
+			report.Sudo, report.Docker = cfg.Manifest.Trust.Sudo(), cfg.Manifest.Trust.Docker()
 			if scenario == "manifest" {
 				report.Manifest.RunnerVersion = "other"
 			}
@@ -102,7 +111,7 @@ func TestNativeGuestReservation(t *testing.T) {
 					reply, err = pilot.Poll(ctx, report)
 				}
 			}
-			if scenario == "manifest" || scenario == "privileges" || scenario == "expired" {
+			if scenario == "unverified" || scenario == "manifest" || scenario == "privileges" || scenario == "expired" {
 				if err == nil || f.remote.creates != 0 {
 					t.Fatal("unsafe admission")
 				}
@@ -112,6 +121,14 @@ func TestNativeGuestReservation(t *testing.T) {
 				t.Fatal("missing prepare", err)
 			}
 			report.ID, report.Phase = reply.Assignment.ID, host.Prepared
+			if scenario == "changed trust" {
+				report.Docker = false
+				reply, err = pilot.Poll(ctx, report)
+				if err == nil || reply.Assignment != nil || f.remote.creates != 0 {
+					t.Fatal("issued JIT after trust drift")
+				}
+				return
+			}
 			f.remote.loseResponse = scenario == "lost POST"
 			if scenario == "consumed" {
 				if _, err = db.Exec("UPDATE vm_instances SET consumed_at=1"); err != nil {

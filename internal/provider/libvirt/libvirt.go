@@ -36,7 +36,7 @@ var uuid = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a
 
 func New(c Config) (*Client, error) {
 	r := c.Resources
-	if !hostname.MatchString(c.Node) || !name.MatchString(c.Pool) || !name.MatchString(r.Network) || !uuid.MatchString(c.UUID) ||
+	if !r.ValidHardware("libvirt") || !hostname.MatchString(c.Node) || !name.MatchString(c.Pool) || !name.MatchString(r.Network) || !uuid.MatchString(c.UUID) ||
 		!filepath.IsAbs(c.Directory) || !filepath.IsAbs(c.Template) || len(c.SHA256) != 64 || r.CPUs < 1 || r.CPUs > 256 || r.MemoryMiB < 512 || r.MemoryMiB > 1048576 || r.DiskGiB < 1 || r.DiskGiB > 65536 {
 		return nil, provider.ErrInvalid
 	}
@@ -77,7 +77,11 @@ func (p *Client) Probe(ctx context.Context) (provider.Capabilities, error) {
 	if node != p.cfg.Node {
 		return empty, provider.ErrConflict
 	}
-	if _, err = p.run(ctx, "domcapabilities", "--virttype", "kvm", "--arch", "x86_64", "--machine", "q35"); err != nil {
+	raw, err := p.run(ctx, "domcapabilities", "--virttype", "kvm", "--arch", "x86_64", "--machine", "q35")
+	if err != nil {
+		return empty, err
+	}
+	if err := checkCPU(raw, p.cfg.Resources); err != nil {
 		return empty, err
 	}
 	dir := p.cfg.Directory
@@ -93,6 +97,11 @@ func (p *Client) Validate(ctx context.Context, s provider.Spec) (provider.Plan, 
 	var plan provider.Plan
 	if s != p.Spec() {
 		return plan, provider.ErrInvalid
+	}
+	if p.cfg.Resources.ReserveGiB > 0 {
+		if err := CheckSpace(p.cfg, 1); err != nil {
+			return plan, err
+		}
 	}
 	inv, err := p.Inventory(ctx, provider.Filter{})
 	if err != nil {

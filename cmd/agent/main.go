@@ -27,13 +27,14 @@ func main() {
 	version := flag.Bool("version", false, "print build version and exit")
 	checkCache := flag.Bool("check-playwright-cache", false, "check Playwright cache support and exit")
 	checkLinux := flag.Bool("check-universal-linux", false, "check universal Linux profile support and exit")
+	guestTrust := flag.String("guest-trust", "", "native guest only: docker, sudo or docker-sudo (default unprivileged)")
 	nativeGuest := flag.Bool("native-guest", false, "run one native Linux VM assignment")
 	bootstrapMode := flag.Bool("guest-bootstrap", false, "prove a Linux pilot guest identity once and exit")
 	guestCA := flag.String("guest-ca", "", "trusted CA bundle for guest bootstrap")
 	flag.Parse()
 	guestMode := *bootstrapMode || *nativeGuest
 	incompatible := runtime.GOOS != "linux" || *hostConfig != "" || *nativeJob != "" || *selfUpdate || *checkCache || *checkLinux || *version
-	if (*bootstrapMode && *nativeGuest) || (guestMode && incompatible) || (!guestMode && *guestCA != "") {
+	if !host.GuestTrust(*guestTrust).Valid() || *guestTrust != "" && !*nativeGuest || (*bootstrapMode && *nativeGuest) || (guestMode && incompatible) || (!guestMode && *guestCA != "") {
 		slog.Error("invalid guest bootstrap options")
 		os.Exit(2)
 	}
@@ -58,7 +59,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *nativeGuest {
-		if err := host.RunNativeGuest(ctx, *url, *guestCA); err != nil {
+		if err := host.RunNativeGuestWithTrust(ctx, *url, *guestCA, host.GuestTrust(*guestTrust)); err != nil {
 			logger.Error("native guest failed", "error", err)
 			os.Exit(1)
 		}

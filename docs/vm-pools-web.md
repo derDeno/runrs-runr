@@ -1,8 +1,10 @@
 # Proxmox-Pools in der Weboberfläche
 
-Für den lokalen Anbieter gilt die [Anleitung für libvirt/KVM](libvirt-pilot.md#webverwaltung-und-automatische-skalierung). Beide Anbieter nutzen die gemeinsame Poolsteuerung und getrennte Infrastrukturzugänge.
+Für lokale und entfernte KVM-Hosts gilt die [Anleitung für libvirt/KVM](libvirt-pilot.md#webverwaltung-und-automatische-skalierung). Beide Anbieter nutzen die gemeinsame Poolsteuerung und getrennte Infrastrukturzugänge.
 
 Im Managed Controller (`-managed`) als Administrator **Einstellungen → Infrastruktur** öffnen. Jede Verbindung verwendet eine feste Vorlage. Bestehende Pools bleiben im manuellen Modus. Die automatische Skalierung muss pro Pool ausdrücklich aktiviert werden. In beiden Modi erhält jede VM höchstens eine JIT-Konfiguration.
+
+Mit einem [erweiterten Manifest](template-pruefung.md) steht vor der regulären Freigabe ein Testpool ohne JIT zur Verfügung. Dafür den aktuellen Linux-Agenten und automatischen Gastdateizugriff einrichten. Die folgenden Schritte beschreiben den Ablauf mit Basismanifest.
 
 ## Voraussetzungen
 

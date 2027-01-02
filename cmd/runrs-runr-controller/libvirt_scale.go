@@ -31,6 +31,11 @@ func (w *realPool) createLocal(ctx context.Context, count int) error {
 	if err = client.VerifyTemplate(ctx); err != nil {
 		return err
 	}
+	if plan.Machine.Resources.ReserveGiB > 0 {
+		if err := w.p.checkSpace(ctx, plan.Machine, count); err != nil {
+			return err
+		}
+	}
 	var wg sync.WaitGroup
 	errs := make([]error, count)
 	for i := range count {
@@ -182,7 +187,7 @@ func (w *realPool) localSession(ctx context.Context, p kvmPlan, job pool.PilotCl
 	n.Cache = m.config.guestCache(w.name)
 	cfg := nativeConfig{Native: n, Bootstrap: bootstrapConfig{Listen: ":9443"}}
 	bg, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
-	g := &webGuest{local: true, pool: w.name, id: job.InstanceID, listener: &m.guestPort, done: make(chan struct{}), cancel: cancel}
+	g := &webGuest{check: w.p.checkFor(w.item), local: true, pool: w.name, id: job.InstanceID, listener: &m.guestPort, done: make(chan struct{}), cancel: cancel}
 	g.progress.Store("Waiting for guest")
 	if m.guests == nil {
 		m.guests = map[string]*webGuest{}

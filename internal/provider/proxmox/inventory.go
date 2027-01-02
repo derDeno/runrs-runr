@@ -13,7 +13,11 @@ import (
 	"github.com/derDeno/runrs-runr/internal/provider"
 )
 
-type Node struct{ Node, Status string }
+type Node struct {
+	Node, Status string
+	MaxCPU       int
+	MaxMem       int64
+}
 type Guest struct {
 	Type, Node, Status, Pool string
 	VMID                     int
@@ -75,6 +79,9 @@ func (c *Client) inventory(ctx context.Context, r *Report) error {
 	for _, n := range inv.Nodes {
 		if n.Node == t.Node && n.Status == "online" {
 			online = true
+			if n.MaxCPU > 0 && t.Cores > n.MaxCPU || n.MaxMem > 0 && int64(t.MemoryMiB) > n.MaxMem>>20 {
+				r.Issues = append(r.Issues, "hardware exceeds node capacity")
+			}
 		}
 	}
 	if !online {
@@ -126,6 +133,24 @@ func (c *Client) inventory(ctx context.Context, r *Report) error {
 		return nil
 	}
 	base := "/nodes/" + t.Node
+	if t.CPUModel != "" {
+		var models []struct {
+			Name   string
+			Custom Flag
+		}
+		if err := c.get(ctx, base+"/capabilities/qemu/cpu", nil, &models); err != nil {
+			return err
+		}
+		ok := false
+		for _, model := range models {
+			if model.Name == t.CPUModel && !model.Custom {
+				ok = true
+			}
+		}
+		if !ok {
+			r.Issues = append(r.Issues, "CPU model unavailable")
+		}
+	}
 	var stores []Storage
 	if err := c.get(ctx, base+"/storage", nil, &stores); err != nil {
 		return fmt.Errorf("storage: %w", err)
@@ -138,7 +163,7 @@ func (c *Client) inventory(ctx context.Context, r *Report) error {
 	s := inv.Storage
 	if s == nil || !bool(s.Enabled) || !bool(s.Active) || !slices.Contains(strings.Split(s.Content, ","), "images") {
 		r.Issues = append(r.Issues, "image storage unavailable")
-	} else if s.Avail < t.DiskGiB<<30 {
+	} else if s.Avail < (t.DiskGiB+int64(t.ReserveGiB))<<30 {
 		r.Issues = append(r.Issues, "insufficient free storage")
 	}
 	var networks []Network
@@ -175,6 +200,10 @@ func checkTemplate(r *Report, raw map[string]json.RawMessage) {
 	if json.Unmarshal(raw["template"], &template) != nil || !template || raw["lock"] != nil {
 		r.Issues = append(r.Issues, "template changed or locked")
 	}
+	// A separate hotplug count could leave only part of the selected topology online.
+	if (r.Target.Sockets != 0 || r.Target.CPUModel != "") && raw["vcpus"] != nil {
+		r.Issues = append(r.Issues, "explicit CPU hotplug count conflicts with managed topology")
+	}
 	r.template = hardware(raw)
 	checkDevices(r, raw)
 }
@@ -194,13 +223,16 @@ func checkDevices(r *Report, raw map[string]json.RawMessage) {
 			opts := map[string]string{}
 			for _, opt := range strings.Split(spec, ",") {
 				k, v, _ := strings.Cut(opt, "=")
+				if _, dup := opts[k]; dup {
+					r.Issues = append(r.Issues, "ambiguous NIC options")
+				}
 				opts[k] = v
 			}
 			tag := ""
 			if r.Target.VLAN != 0 {
 				tag = strconv.Itoa(r.Target.VLAN)
 			}
-			if opts["bridge"] != r.Target.Bridge || opts["tag"] != tag || opts["trunks"] != "" {
+			if r.Target.RequireFirewall && opts["firewall"] != "1" || opts["bridge"] != r.Target.Bridge || opts["tag"] != tag || opts["trunks"] != "" {
 				r.Issues = append(r.Issues, "template NIC outside checked network")
 			}
 			continue

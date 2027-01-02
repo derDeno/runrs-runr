@@ -37,6 +37,8 @@ Der Managed Controller verwaltet lokale und entfernte KVM-Pools parallel zu Prox
 4. Im Anbieterdialog **SSH / lab** auswählen. Die Vorlage, die VM-Dateien und der VirtIO-Socket bleiben auf dem KVM-Host. Der Gast muss den Controller direkt über TLS erreichen. Alle Anbieter desselben SSH-Hosts teilen das Budget unter `libvirt-ssh-<Hash des Hostschlüssels>`.
 5. Nach einem Restore die gleiche Zielzuordnung und das Schlüsselmaterial bereitstellen. Bei geänderten Aliasen, Adressen, Konten, Hostschlüsseln, Hostnamen oder Pfaden blockiert der bestehende Anbieter. Vor geplanten Änderungen Pools leerlaufen lassen und anschließend einen neuen Anbieter prüfen und freigeben. Der private Client-Schlüssel kann separat rotiert werden. Nach einem Verbindungsabbruch während einer Änderung zuerst Journal und Inventar abgleichen.
 
+Für [erweiterte Manifeste](template-pruefung.md) vor der Freigabe einen einmaligen Testpool anlegen. Der folgende Ablauf beschreibt das Basismanifest.
+
 ### Vom Anbieter zum laufenden Pool
 
 1. Bei pausiertem Scheduling **Einstellungen → Infrastruktur → Anbieter → Anbieter hinzufügen → libvirt/KVM** öffnen. Den von `virsh -c qemu:///system hostname` gemeldeten Namen, das aktive libvirt-Netzwerk, den Vorlagennamen `linux` ohne Erweiterung, die unabhängig bestätigte SHA-256-Prüfsumme, die Disk-Obergrenze und beide Versionsangaben eintragen.

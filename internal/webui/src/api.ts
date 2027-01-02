@@ -1,3 +1,5 @@
+import type { GuestTrust } from './guestTrust'
+
 export interface Link {
   Title: string
   URL: string
@@ -186,6 +188,41 @@ export interface Config extends Page {
 }
 
 export interface VMProvider {
+  Manifest?: {
+    Trust?: GuestTrust
+    FreeRAMMiB?: number
+    Timezone?: string
+    CPUs: number
+    MemoryMiB: number
+    DiskGiB: number
+    FreeMiB: number
+    Git: boolean
+    Curl: boolean
+    JQ: boolean
+    Tar: boolean
+    Unzip: boolean
+    Node: boolean
+    AgentSHA256: string
+    RunnerSHA256: string
+  }
+  Trial?: {
+    Metrics?: {
+      Docker?: boolean
+      Sudo?: boolean
+      FreeRAMMiB?: number
+      Timezone?: string
+      CPUs: number
+      RAMMiB: number
+      FreeMiB: number
+      Tools: string[] | null
+    }
+    Instance: string
+    Pool: string
+    State: string
+    Result: string
+    CheckedAt: number
+  }
+  DiskSlot?: string
   Remote?: string
   Kind?: string
   CheckedAt: string
@@ -217,6 +254,8 @@ export interface VMProvider {
   TemplateGiB: number
 }
 export interface VMPool {
+  GuestTrust?: GuestTrust
+  TemplateTest?: boolean
   Priority?: number
   Automatic?: boolean
   VMIDEnd?: number
@@ -227,7 +266,16 @@ export interface VMPool {
   Storage: string
   ResourcePool: string
   TemplateRevision: string
-  Resources: { CPUs: number; MemoryMiB: number; DiskGiB: number; Network: string }
+  Resources: {
+    Sockets?: number
+    CPUModel?: string
+    ReserveGiB?: number
+    RequireFirewall?: boolean
+    CPUs: number
+    MemoryMiB: number
+    DiskGiB: number
+    Network: string
+  }
   Installation: number
   RunnerGroupID: number
   Label: string
@@ -244,6 +292,9 @@ export interface VMPool {
   InstanceID: string
 }
 export interface VMInstance {
+  TemplateTest?: boolean
+  TemplateResult?: string
+  TemplateCheckedAt?: number
   CacheMode?: string
   CacheResult?: string
   CacheDecision?: string

@@ -31,10 +31,11 @@ func (f kvmFixture) Identity(context.Context, provider.InstanceRequest) (bootstr
 }
 
 func TestWebLibvirtScaling(t *testing.T) {
-	t.Run("local", func(t *testing.T) { webKVM(t, false) })
-	t.Run("SSH", func(t *testing.T) { webKVM(t, true) })
+	t.Run("local", func(t *testing.T) { webKVM(t, false, false) })
+	t.Run("SSH", func(t *testing.T) { webKVM(t, true, false) })
 }
-func webKVM(t *testing.T, remote bool) {
+func TestTemplateWorkflow(t *testing.T) { webKVM(t, true, true) }
+func webKVM(t *testing.T, remote, trial bool) {
 	ctx := t.Context()
 	m := webPoolServer(t, true)
 	registry, e := host.OpenRegistry(ctx, filepath.Join(m.data, "hosts.db"))
@@ -60,6 +61,12 @@ func webKVM(t *testing.T, remote bool) {
 	if err = os.WriteFile(filepath.Join(root, "templates", "linux.raw"), make([]byte, 512), 0600); err != nil {
 		t.Fatal(err)
 	}
+	m.kvmCatalog = func(_ context.Context, dir string) (provider.Catalog, error) {
+		if dir != root {
+			return provider.Catalog{}, provider.ErrInvalid
+		}
+		return provider.Catalog{Targets: []provider.Placement{{Node: "kvm01", Template: "linux", Bridge: "isolated"}}}, nil
+	}
 	var clusters sync.Map
 	m.kvmOpen = func(cfg libvirt.Config) (localVM, error) {
 		c, _ := clusters.LoadOrStore(cfg.UUID, simulation.New(simulation.Config{Node: cfg.Node, Storage: cfg.Directory, ResourcePool: cfg.Pool}, time.Now))
@@ -72,15 +79,22 @@ func webKVM(t *testing.T, remote bool) {
 		for k, v := range fields {
 			r.PostForm[k] = v
 		}
-		if err := m.change(httptest.NewRecorder(), r); err != want {
+		res := httptest.NewRecorder()
+		if err := m.change(res, r); err != want {
 			t.Fatalf("%s: %v, want %v", action, err, want)
+		}
+		if action == "inventory" && want == nil {
+			var inv provider.Catalog
+			if json.Unmarshal(res.Body.Bytes(), &inv) != nil || len(inv.Targets) != 1 || inv.Targets[0].Template != "linux" || strings.Contains(res.Body.String(), root) {
+				t.Fatal("invalid inventory", inv)
+			}
 		}
 	}
 	fields := url.Values{"template": {"linux"}, "node": {"kvm01"}, "bridge": {"isolated"}, "disk_limit": {"64"}, "agent_version": {"devel"}, "runner_version": {"2.339.1"}, "sha256": {strings.Repeat("a", 64)}}
 	t.Setenv("RUNRS_LIBVIRT_ROOT", "")
 	call("provider-libvirt", "kvm", 0, fields, errVMInvalid)
 	if remote {
-		setupKVMSSH(t, root, &managedServer{kvmOpen: m.kvmOpen})
+		setupKVMSSH(t, root, &managedServer{kvmOpen: m.kvmOpen, kvmCatalog: m.kvmCatalog})
 		m.kvmOpen = nil
 		fields.Set("remote", "missing")
 		call("provider-libvirt", "kvm", 0, fields, errVMInvalid)
@@ -88,17 +102,30 @@ func webKVM(t *testing.T, remote bool) {
 	} else {
 		t.Setenv("RUNRS_LIBVIRT_ROOT", root)
 	}
+	call("inventory", "", 0, url.Values{"kind": {"libvirt"}, "remote": {fields.Get("remote")}}, nil)
 	fields.Set("template", "../secret")
 	call("provider-libvirt", "kvm", 0, fields, errVMInvalid)
 	fields.Set("template", "linux")
 	call("provider-libvirt", "kvm", 0, fields, nil)
 	p := m.config.Providers["kvm"]
 	scope := p.Scope
+	probe, err := p.localMachine("medium", localUUID(), provider.Resources{Network: p.Bridge, CPUs: 2, MemoryMiB: 1024, DiskGiB: 1, ReserveGiB: 1})
+	if err != nil || p.checkSpace(ctx, probe, 1) != nil {
+		t.Fatal("cannot check first batch before mkdir", err)
+	}
+	probe.Resources.DiskGiB = 65536
+	if p.checkSpace(ctx, probe, 10000) != provider.ErrCapacity {
+		t.Fatal("oversized batch accepted")
+	}
 	if remote && (!strings.HasPrefix(scope, remoteScopePrefix) || p.RemotePin == "") {
 		t.Fatal("unbound remote")
 	}
 	call("provider-approve", "kvm", 1, nil, errVMProvider)
 	call("provider-check", "kvm", 1, nil, nil)
+	if trial {
+		testTemplateWorkflow(t, m, call)
+		return
+	}
 	call("provider-approve", "kvm", 1, nil, nil)
 	call("budget", "kvm", 1, url.Values{"instances": {"2"}, "creating": {"2"}, "cpus": {"4"}, "memory": {"8192"}, "disk": {"64"}, "ips": {"2"}}, nil)
 	form := url.Values{"provider": {"kvm"}, "installation": {"100"}, "group": {"10"}, "label": {"rr-vm-local"}, "cores": {"2"}, "memory": {"4096"}, "disk": {"32"}, "max_instances": {"3"}, "max_creating": {"2"}, "min_ready": {"1"}, "idle_seconds": {"60"}, "clone_seconds": {"900"}, "priority": {"60"}}

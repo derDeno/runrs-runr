@@ -6,6 +6,8 @@ Dieser Versuch verwendet einen festen [Proxmox-Pilotklon](proxmox-pruefung.md), 
 
 ## Linux-Template
 
+Der CLI-Pilot verwendet ein unprivilegiertes Abbild. Für verwaltete VM-Pools mit Docker oder sudo gelten zusätzlich die [Vertrauensklassen für Linux-Gäste](gast-vertrauen.md).
+
 1. Auf einem sauberen Ubuntu-Gast systemd, QEMU Guest Agent, Git, curl, jq, CA-Zertifikate, tar und die Laufzeitbibliotheken des Runners installieren. Den QEMU Guest Agent auch in Proxmox aktivieren. Netzwerk, DNS, synchronisierte Uhr und ausgehenden TLS-Zugang zum Controller und zu GitHub sicherstellen.
 2. Den Linux-Agenten als root-eigene ausführbare Datei unter `/usr/local/bin/runrs-runr-agent` installieren. Die öffentliche Bootstrap-CA nach `/etc/runrs-runr/bootstrap-ca.pem` kopieren. Für den Runner ein gesperrtes Dienstkonto ohne Zusatzgruppen, sudo, Docker oder Podman verwenden. Beispiel für Linux x64 vom Repository-Stamm aus, als root im Template ausführen.
 

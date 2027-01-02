@@ -2,7 +2,10 @@ package host
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -19,17 +22,13 @@ import (
 const guestDir = "/opt/runrs-runr/runner"
 
 func RunNativeGuest(ctx context.Context, origin, ca string) error {
-	raw, err := os.ReadFile("/proc/self/status")
-	groups, groupErr := os.Getgroups()
-	if err != nil || groupErr != nil || os.Geteuid() == 0 || !strings.Contains(string(raw), "\nNoNewPrivs:\t1\n") || !strings.Contains(string(raw), "\nCapEff:\t0000000000000000\n") {
-		return errors.New("native guest requires an unprivileged service with NoNewPrivileges")
+	return RunNativeGuestWithTrust(ctx, origin, ca, "")
+}
+func RunNativeGuestWithTrust(ctx context.Context, origin, ca string, trust GuestTrust) error {
+	if err := verifyGuestRights(ctx, trust); err != nil {
+		return err
 	}
-	for _, group := range groups {
-		if group != os.Getegid() {
-			return errors.New("unexpected supplementary group")
-		}
-	}
-	for _, path := range []string{"/var/run/docker.sock", "/run/podman/podman.sock", filepath.Join(guestDir, ".runner"), filepath.Join(guestDir, ".credentials"), filepath.Join(guestDir, "_work")} {
+	for _, path := range []string{"/run/podman/podman.sock", filepath.Join(guestDir, ".runner"), filepath.Join(guestDir, ".credentials"), filepath.Join(guestDir, "_work")} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			return errors.New("native guest requires a clean runner without container sockets")
 		}
@@ -41,7 +40,7 @@ func RunNativeGuest(ctx context.Context, origin, ca string) error {
 	if err != nil || len(version) > 128 || strings.TrimSpace(string(version)) == "" {
 		return errors.New("runner version check failed")
 	}
-	manifest := GuestManifest{OS: runtime.GOOS, Arch: runtime.GOARCH, AgentVersion: buildinfo.Current().Version, RunnerVersion: strings.TrimSpace(string(version)), RunnerDir: guestDir}
+	manifest := GuestManifest{Trust: trust, OS: runtime.GOOS, Arch: runtime.GOARCH, AgentVersion: buildinfo.Current().Version, RunnerVersion: strings.TrimSpace(string(version)), RunnerDir: guestDir}
 	return guest.Native(ctx, origin, ca, func(c net.Conn) error { return runGuestSession(ctx, c, manifest) })
 }
 
@@ -74,7 +73,8 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	stream := NewGuestStream(c)
-	report := GuestReport{Manifest: manifest}
+	report := GuestReport{Manifest: manifest, Docker: manifest.Trust.Docker(), Sudo: manifest.Trust.Sudo()}
+	var timezone string
 	var process *guestProcess
 	defer func() {
 		if process != nil {
@@ -83,7 +83,7 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 	}()
 	var profile string
 	var cacheEnv []string
-	var cacheBlocked bool
+	var cacheBlocked, probed bool
 	for {
 		if process != nil {
 			select {
@@ -104,6 +104,24 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 		var reply GuestReply
 		if err := stream.Receive(&reply, 40*time.Second); err != nil {
 			return err
+		}
+		if reply.Timezone != "" && (!reply.Probe || !ValidGuestTimezone(reply.Timezone)) {
+			return errors.New("invalid guest timezone")
+		}
+		wasProbe := report.Probe != nil
+		report.Probe = nil
+		if reply.Probe || reply.ProbeDone {
+			if reply.Finished || reply.Assignment != nil || reply.Cache != nil || report.ID != "" || reply.Probe == reply.ProbeDone || reply.Probe && probed || reply.ProbeDone && !wasProbe {
+				return errors.New("unexpected template check")
+			}
+			if reply.ProbeDone {
+				return nil
+			}
+			probed = true
+			timezone = reply.Timezone
+			report.Probe = probeTemplate(manifest.RunnerDir)
+			report.Probe.Timezone = timezone
+			continue
 		}
 		report.CacheResult = ""
 		if policy := reply.Cache; policy != nil {
@@ -126,6 +144,9 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 			return nil
 		}
 		if a := reply.Assignment; a != nil {
+			if manifest.Trust != "" && !probed {
+				return errors.New("guest privileges require a template probe")
+			}
 			if cacheBlocked || !a.Valid() || report.ID != "" && (report.ID != a.ID || profile != a.Profile) {
 				return errors.New("invalid guest assignment")
 			}
@@ -134,12 +155,23 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 				if report.ID != "" {
 					return errors.New("duplicate preparation")
 				}
+				if manifest.Trust != "" {
+					if err := verifyGuestRights(ctx, manifest.Trust); err != nil {
+						return err
+					}
+				}
 				report.ID, report.Phase, profile = a.ID, Prepared, a.Profile
 			case Start:
 				if report.Phase != Prepared {
 					return errors.New("unexpected runner launch")
 				}
 				cmd := guestCommand(context.Background(), manifest.RunnerDir, "run")
+				if timezone != "" {
+					cmd.Env = append(cmd.Env, "TZ="+timezone)
+				}
+				if manifest.Trust.Docker() {
+					cmd.Env = append(cmd.Env, "DOCKER_HOST="+guestDockerHost)
+				}
 				cmd.Env = append(cmd.Env, cacheEnv...)
 				cmd.Env = append(cmd.Env, "ACTIONS_RUNNER_INPUT_JITCONFIG="+a.JIT)
 				if err := cmd.Start(); err != nil {
@@ -170,4 +202,40 @@ func runGuestSession(ctx context.Context, c net.Conn, manifest GuestManifest) er
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+func probeTemplate(dir string) *TemplateProbe {
+	has := func(tool string) bool {
+		for _, base := range []string{"/usr/local/bin", "/usr/bin", "/bin"} {
+			if _, err := exec.LookPath(filepath.Join(base, tool)); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+	hash := func(path string) string {
+		f, err := os.Open(path)
+		if err != nil {
+			return ""
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 512<<20 {
+			return ""
+		}
+		h := sha256.New()
+		if n, e := io.Copy(h, io.LimitReader(f, info.Size()+1)); e != nil || n != info.Size() {
+			return ""
+		}
+		return fmt.Sprintf("%x", h.Sum(nil))
+	}
+	p := &TemplateProbe{Git: has("git"), Curl: has("curl"), JQ: has("jq"), Tar: has("tar"), Unzip: has("unzip"), Node: has("node"),
+		AgentSHA256: hash("/proc/self/exe"), RunnerSHA256: hash(filepath.Join(dir, "bin", "Runner.Listener"))}
+	if f, err := os.CreateTemp(dir, ".rr-probe-"); err == nil {
+		_, writeErr := f.WriteString("ok")
+		closeErr := f.Close()
+		p.Writable = os.Remove(f.Name()) == nil && writeErr == nil && closeErr == nil
+	}
+	p.Unix = time.Now().Unix()
+	return p
 }

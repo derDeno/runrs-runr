@@ -64,7 +64,7 @@ func (s *Scheduler) SetOperator(store *control.Store) { s.operator = store }
 
 // OpenStore also supports VM reconciliation without any permanent runner hosts.
 func OpenStore(ctx context.Context, path string) (*sql.DB, error) {
-	return sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema, vmClonesSchema, clonePlanSchema, pilotIdentitySchema, vmIdleSchema, guestAccessSchema, guestCacheSchema)
+	return sqlite.Open(ctx, path, schema, fifoSchema, historySchema, hostProfilesSchema, runnerSlotsSchema, vmClonesSchema, clonePlanSchema, pilotIdentitySchema, vmIdleSchema, guestAccessSchema, guestCacheSchema, templateSchema)
 }
 
 // Store is shared by reservations and VM provisioning. Scheduler owns its lifetime.

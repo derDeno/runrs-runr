@@ -312,7 +312,7 @@ Der [vorhandene Cache](cache-pilot.md) bleibt ein eigener Dienst. Der Controller
 - Keine Token, privaten Registries, Signierschlüssel oder internen Scopes über den öffentlichen Cache leiten. Job-Container und Docker-Builds separat prüfen. Flutter, Android und Maven/Gradle erst nach den bisherigen Projekt- und Lizenzprüfungen aktivieren.
 - Je Quelle direkte, kalte und warme Läufe auf zwei unterschiedlichen Gastinstanzen messen. Externe Antwortbytes, Treffer, Fehlzugriffe, Ausfälle, Fallbacks und Gesamtjobzeit erfassen. VM-Startzeit und Toolinstallation getrennt ausweisen.
 
-## 10. Umsetzung in neun Phasen
+## 10. Umsetzung und Erweiterungen
 
 Jede Phase endet mit einer eigenen Abnahme. Entwicklungs- und CI-Tests laufen standardmäßig ohne produktive Provider-Zugangsdaten. Ein realer Infrastrukturtest erfordert einen ausdrücklich freigegebenen Testbereich.
 
@@ -374,6 +374,20 @@ Jede Phase endet mit einer eigenen Abnahme. Entwicklungs- und CI-Tests laufen st
 - Einen zweiten echten Adapter anhand der Infrastrukturpriorität auswählen, etwa libvirt oder vSphere. Die gemeinsame Testsuite ohne Änderungen am Scheduler ausführen. Abweichende Netz-, Storage-, Identitäts- und Taskmodelle im Adapter behandeln.
 - Für macOS auf Apple-Hardware einen getrennten Versuch mit einer geeigneten VM-Lösung planen. Lizenzbedingungen, Gerätebindung, VM-Parallelität, Xcode, Simulatoren, Signierung und Wiederherstellung vor einer Entscheidung prüfen.
 - **Abnahme** Zwei unterschiedliche echte Provider können zeitgleich Pools bedienen. Der Ausfall eines Adapters führt weder zum Löschen fremder Gäste noch zur unerlaubten Umleitung eines Jobs. Physisches macOS bleibt bis zur vollständigen Abnahme verfügbar.
+
+### Phase 10 – Template-Verwaltung und automatische Prüfung
+
+[Erweiterte Linux-Manifeste und Vorlagentests](template-pruefung.md) sind für Proxmox und libvirt umgesetzt. Ein explizit aktivierter Testpool prüft eine einzelne VM ohne JIT. Die Freigabe erfordert einen erfolgreichen Bericht und bestätigte Entsorgung. Der Gastcheck wird vor der regulären Reservierung wiederholt. Die Live-Abnahme steht aus.
+
+### Phase 11 – Vertrauensklassen, Docker, sudo und Gastkonfiguration
+
+Die [Vertrauensklassen](gast-vertrauen.md) für verwaltete Linux-VMs binden die Rechte im Gast an die Manifestrevision und die bestätigte Repository-Auswahl im Pool. Der Controller prüft die Klasse vor der Reservierung und bei jeder Statusmeldung. Verfügbarer RAM und Runner-Zeitzone sind konfigurierbar. Die Live-Abnahme der privilegierten Gastabbilder steht aus.
+
+### Phase 12 – Provider-Inventar, automatische Ressourcenauswahl und Hardware
+
+Das [Provider-Inventar](provider-inventar.md) liefert Vorschläge für Proxmox und lokales oder per SSH angebundenes libvirt/KVM. Die Auswahl wird vor der Freigabe geprüft und bleibt während der Skalierung fest. Pools unterstützen Sockelzahl, Host-CPU, Speicherreserve und bei Proxmox die Firewall-Option der Netzwerkkarte.
+
+Die Offline-Tests umfassen TLS- und SSH-Testserver, Rechtefilter, Speichermangel, geänderte CPU-Topologie und die Auswahl im Webdialog. Die Abnahme auf echten Hosts steht aus.
 
 ## 11. Teststrategie und Freigabe
 

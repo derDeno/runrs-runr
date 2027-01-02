@@ -93,6 +93,10 @@ func hardware(raw map[string]json.RawMessage) Hardware {
 	return h
 }
 
+func (h Hardware) supported() bool {
+	return digestPattern.MatchString(h.Digest) && h.Cores > 0 && h.Sockets == 1 && h.MemoryMiB > 0 && h.NICs == 1 && !h.AutoStart && !h.Unsupported
+}
+
 func (c *Client) Preview(ctx context.Context, t Target, p Pilot) (Preview, error) {
 	if !segment.MatchString(p.Owner) || !segment.MatchString(p.InstanceID) || !segment.MatchString(p.ClusterScope) ||
 		p.FirstVMID < 100 || p.LastVMID > 999999999 || t.VMID < p.FirstVMID || t.VMID > p.LastVMID ||
@@ -108,7 +112,7 @@ func (c *Client) Preview(ctx context.Context, t Target, p Pilot) (Preview, error
 	}
 	h := r.template
 	h.DiskBytes = r.Inventory.TemplateDiskBytes
-	if !digestPattern.MatchString(h.Digest) || h.Cores <= 0 || h.Sockets != 1 || h.MemoryMiB <= 0 || h.NICs != 1 || h.AutoStart || h.Unsupported {
+	if !h.supported() {
 		return Preview{}, errors.New("unsupported pilot template configuration")
 	}
 	name, description := markers(p, t, h)
@@ -217,6 +221,8 @@ func (c *Client) task(ctx context.Context, t Target, ref provider.OperationRef, 
 type Machine struct {
 	UUID, Volume, Digest, Status string
 	Cores, MemoryMiB             int
+	Sockets                      int
+	CPUModel                     string
 	DiskBytes                    int64
 }
 
@@ -225,7 +231,7 @@ func (c *Client) VerifyClone(ctx context.Context, p Preview) (Machine, error) {
 	if err != nil {
 		return Machine{}, err
 	}
-	if m.Status != "stopped" || m.Cores != p.Template.Cores || m.MemoryMiB != p.Template.MemoryMiB || m.DiskBytes != p.Template.DiskBytes {
+	if m.Sockets != 1 || m.Status != "stopped" || m.Cores != p.Template.Cores || m.MemoryMiB != p.Template.MemoryMiB || m.DiskBytes != p.Template.DiskBytes {
 		return Machine{}, provider.ErrConflict
 	}
 	return m, nil
@@ -284,12 +290,20 @@ func (c *Client) inspect(ctx context.Context, p Preview) (Machine, error) {
 	r := Report{Target: t}
 	checkDevices(&r, raw)
 	h := hardware(raw)
+	if (t.Sockets != 0 || t.CPUModel != "") && raw["vcpus"] != nil {
+		return Machine{}, provider.ErrConflict
+	}
 	if len(r.Issues) > 0 || r.Inventory.TemplateDiskBytes < p.Template.DiskBytes || h.NICs != 1 || h.AutoStart || h.Unsupported ||
-		h.Cores <= 0 || h.Sockets != 1 || h.MemoryMiB <= 0 || !digestPattern.MatchString(h.Digest) ||
+		h.Cores <= 0 || (h.Sockets != 1 && h.Sockets != max(1, t.Sockets)) || h.MemoryMiB <= 0 || !digestPattern.MatchString(h.Digest) ||
 		h.SourceUUID == "" || strings.EqualFold(h.SourceUUID, p.Template.SourceUUID) || h.SourceUUID == "00000000-0000-0000-0000-000000000000" {
 		return Machine{}, provider.ErrConflict
 	}
 	vm.Volume, _, _ = strings.Cut(strings.TrimPrefix(disk, "file="), ",")
-	vm.Digest, vm.UUID, vm.Cores, vm.MemoryMiB, vm.DiskBytes = h.Digest, h.SourceUUID, h.Cores, h.MemoryMiB, r.Inventory.TemplateDiskBytes
+	vm.Sockets = h.Sockets
+	var cpu string
+	if json.Unmarshal(raw["cpu"], &cpu) == nil && (cpu == "host" || cpu == "cputype=host") {
+		vm.CPUModel = "host"
+	}
+	vm.Digest, vm.UUID, vm.Cores, vm.MemoryMiB, vm.DiskBytes = h.Digest, h.SourceUUID, h.Cores*h.Sockets, h.MemoryMiB, r.Inventory.TemplateDiskBytes
 	return vm, nil
 }

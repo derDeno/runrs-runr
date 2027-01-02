@@ -60,7 +60,18 @@ type ChangeRequest struct {
 type Resources struct {
 	CPUs, MemoryMiB, DiskGiB int
 	Network                  string
+	Sockets                  int    `json:",omitempty"`
+	CPUModel                 string `json:",omitempty"`
+	ReserveGiB               int    `json:",omitempty"`
+	RequireFirewall          bool   `json:",omitempty"`
 }
+
+// CPUs always counts virtual processors across all sockets.
+func (r Resources) ValidHardware(kind string) bool {
+	return (r.Sockets == 0 || (r.Sockets == 1 || r.Sockets == 2 || r.Sockets == 4) && r.CPUs > 0 && r.CPUs%r.Sockets == 0) &&
+		(r.CPUModel == "" || r.CPUModel == "host") && r.ReserveGiB >= 0 && r.ReserveGiB <= 65536 && (!r.RequireFirewall || kind == "proxmox")
+}
+
 type Observation struct {
 	Resources                            Resources
 	Ref                                  InstanceRef

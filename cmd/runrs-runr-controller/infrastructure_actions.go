@@ -15,6 +15,7 @@ import (
 )
 
 type webGuest struct {
+	check    *templateCheck
 	id, pool string
 	local    bool
 	listener *guestListener
@@ -129,6 +130,11 @@ func (m *managedServer) webSession(ctx context.Context, a *managedRuntime, journ
 		Budget: scheduler.Profile{CPUs: 1, Parallel: 1, MemoryBytes: 256 << 20,
 			MinFreeBytes: 1 << 30},
 		Manifest: host.GuestManifest{OS: "linux", Arch: p.Arch, RunnerVersion: p.RunnerVersion, AgentVersion: p.AgentVersion, RunnerDir: "/opt/runrs-runr/runner"}}
+	if p.Manifest != nil {
+		n.Manifest.Trust = p.Manifest.Trust
+		n.Budget.MemoryBytes = uint64(max(256, p.Manifest.FreeRAMMiB)) << 20
+		n.Budget.MinFreeBytes = uint64(p.Manifest.FreeMiB) << 20
+	}
 	if err := n.Validate(); err != nil {
 		return errVMInvalid
 	}
@@ -185,7 +191,7 @@ func (m *managedServer) webSession(ctx context.Context, a *managedRuntime, journ
 	cfg.Native = n
 	cfg.Bootstrap.Listen = ":9443"
 	background, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
-	g := &webGuest{listener: &m.guestPort, id: item.InstanceID, pool: name, cancel: cancel, done: make(chan struct{})}
+	g := &webGuest{check: p.checkFor(item), listener: &m.guestPort, id: item.InstanceID, pool: name, cancel: cancel, done: make(chan struct{})}
 	var manager *proxmox.Client
 	if p.ACLTokenID != "" {
 		manager, err = p.aclClient(m.data)
